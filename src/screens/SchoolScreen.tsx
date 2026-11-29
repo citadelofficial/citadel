@@ -190,30 +190,7 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
           // class_codes column may not exist
         }
 
-        // Source 2: class_code_registry table (classes with school field in class_data)
-        try {
-          const { data: registryData } = await supabase
-            .from('class_code_registry')
-            .select('class_code, class_data, owner_id');
-
-          if (registryData) {
-            for (const row of registryData) {
-              const classData = row.class_data as any;
-              if (!classData) continue;
-              const classSchool = classData.school || '';
-              if (classSchool.toLowerCase() !== schoolName.toLowerCase()) continue;
-              const code = row.class_code;
-              if (!classMap[code]) {
-                classMap[code] = { title: classData.title || 'Untitled', block: classData.block || '', code, color: classData.color || '', count: 0, teacher: classData.teacher || '', fullClassData: classData as ClassData };
-              }
-              classMap[code].count++;
-            }
-          }
-        } catch {
-          // Registry table may not exist
-        }
-
-        // Source 3: Also include the user's own local classes that belong to this school
+        // Source 2: User's own local classes that belong to this school
         for (const cls of classes) {
           if (cls.school && cls.school.toLowerCase() === schoolName.toLowerCase()) {
             const code = cls.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
@@ -289,11 +266,13 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
         const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(data.path);
         const imageUrl = `${urlData.publicUrl}?t=${Date.now()}`;
         setSchoolImage(imageUrl);
-        await supabase.from('schools_meta').upsert({
+        const { error: bannerError } = await supabase.rpc('update_school_banner', {
           school_name: schoolName,
-          image_url: imageUrl,
-          updated_at: new Date().toISOString(),
+          new_image_url: imageUrl,
         });
+        if (bannerError) {
+          console.log('Error updating school banner:', bannerError.message);
+        }
       }
     } catch (e) {
       console.log('School image upload error:', e);
@@ -335,17 +314,6 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
       for (let i = 0; i < 6; i++) {
         code += chars[h % chars.length];
         h = Math.floor(h / chars.length);
-      }
-
-      // Store the code mapping in schools_meta
-      try {
-        await supabase.from('schools_meta').upsert({
-          school_name: schoolName,
-          invite_code: code,
-          updated_at: new Date().toISOString(),
-        });
-      } catch (e) {
-        console.log('Error saving invite code:', e);
       }
 
       await Share.share({

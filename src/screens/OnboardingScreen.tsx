@@ -232,11 +232,9 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
     setUsernameStatus('checking');
     usernameTimerRef.current = setTimeout(async () => {
       try {
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('username')
-          .eq('username', trimmed)
-          .maybeSingle();
+        const { data, error } = await supabase.rpc('username_available', {
+          check_username: trimmed,
+        });
 
         if (error) {
           console.error('Username check error:', error.message);
@@ -244,7 +242,7 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
           return;
         }
 
-        setUsernameStatus(data ? 'taken' : 'available');
+        setUsernameStatus(data === true ? 'available' : 'taken');
       } catch {
         setUsernameStatus('idle');
       }

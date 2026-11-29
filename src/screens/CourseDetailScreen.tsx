@@ -1547,15 +1547,22 @@ export function CourseDetailScreen({
     }
   };
 
-  // Sync notes to class_code_registry for cross-user sharing
+  // Sync notes to class_notes for cross-user sharing (member-only)
   const syncNotesToRegistry = async (updatedClassData: ClassData) => {
     try {
       const normalized = updatedClassData.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-      await supabase.from('class_code_registry')
-        .update({ class_data: updatedClassData })
-        .eq('class_code', normalized);
+      const { data: userData } = await supabase.auth.getUser();
+      const currentUserId = userData?.user?.id;
+      if (!currentUserId || !normalized) return;
+
+      await supabase.from('class_notes').upsert({
+        class_code: normalized,
+        user_id: currentUserId,
+        class_data: updatedClassData,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'class_code,user_id' });
     } catch (e) {
-      // Registry may not exist, that's ok
+      // Silently catch
     }
   };
 
@@ -1571,8 +1578,8 @@ export function CourseDetailScreen({
       const currentUserId = userData?.user?.id;
 
       const { data, error } = await supabase
-        .from('class_code_registry')
-        .select('class_data, owner_id')
+        .from('class_notes')
+        .select('class_data, user_id')
         .eq('class_code', normalized);
 
       if (error || !data || data.length === 0) {
@@ -1583,7 +1590,7 @@ export function CourseDetailScreen({
       // Collect all remote class data from classmates
       const remoteClasses: ClassData[] = [];
       for (const row of data) {
-        if (currentUserId && (row as any).owner_id === currentUserId) continue;
+        if (currentUserId && (row as any).user_id === currentUserId) continue;
         const rc = row.class_data as ClassData;
         if (rc) remoteClasses.push(rc);
       }
@@ -1721,7 +1728,7 @@ export function CourseDetailScreen({
         .on('postgres_changes', {
           event: '*',
           schema: 'public',
-          table: 'class_code_registry',
+          table: 'class_notes',
           filter: `class_code=eq.${normalized}`,
         }, () => {
           syncClassFromPeers(true);

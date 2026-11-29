@@ -1052,85 +1052,32 @@ export function HomeScreen({
     setJoinClassStatus('Looking up class code...');
 
     try {
-      // Strategy 1: Check class_code_registry table (publicly readable)
-      try {
-        const { data: registryData, error: registryError } = await supabase
-          .from('class_code_registry')
-          .select('class_data')
-          .eq('class_code', normalized)
-          .limit(1);
+      // Lookup class metadata via security definer RPC (returns whitelisted public fields only)
+      const { data: classData, error } = await supabase.rpc('lookup_class_by_code', {
+        code: normalized,
+      });
 
-        if (!registryError && registryData && registryData.length > 0) {
-          const classData = registryData[0].class_data as ClassData;
-          const joinedClass: ClassData = {
-            ...classData,
-            id: Date.now().toString(),
-            classmates: (classData.classmates || 0) + 1,
-            classmateNames: [...(classData.classmateNames || []), ...(userName ? [userName] : [])],
-          };
-          addClassWithSchoolGate(joinedClass, () => {
-            setShowJoinClassModal(false);
-            setJoinClassStatus('');
-            showSuccessToast(`Joined ${joinedClass.title}.`);
-          });
-          return;
-        }
-      } catch {
-        // Registry table may not exist, try next strategy
-      }
+      if (!error && classData) {
+        // Formally join the class in class_members
+        await supabase.rpc('join_class', { code: normalized });
 
-      // Strategy 2: Search profiles' class_codes field (profiles are publicly readable)
-      try {
-        const { data: profiles, error: profilesError } = await supabase
-          .from('profiles')
-          .select('class_codes')
-          .not('class_codes', 'is', null);
+        const joinedClass: ClassData = {
+          ...(classData as ClassData),
+          id: Date.now().toString(),
+          units: [],
+          files: [],
+          documents: 0,
+          apPracticeTests: [],
+          classmates: ((classData as any).classmates || 0) + 1,
+          classmateNames: [...((classData as any).classmateNames || []), ...(userName ? [userName] : [])],
+        };
 
-        if (!profilesError && profiles && profiles.length > 0) {
-          for (const profile of profiles) {
-            const codes = profile.class_codes as Record<string, any> | null;
-            if (codes && codes[normalized]) {
-              const classData = codes[normalized] as ClassData;
-              const joinedClass: ClassData = {
-                ...classData,
-                id: Date.now().toString(),
-                classmates: (classData.classmates || 0) + 1,
-                classmateNames: [...(classData.classmateNames || []), ...(userName ? [userName] : [])],
-              };
-              addClassWithSchoolGate(joinedClass, () => {
-                setShowJoinClassModal(false);
-                setJoinClassStatus('');
-                showSuccessToast(`Joined ${joinedClass.title}.`);
-              });
-              return;
-            }
-          }
-        }
-      } catch {
-        // class_codes column may not exist, try next strategy
-      }
-
-      // Strategy 3: Try user_classes table (works if RLS allows cross-user read)
-      try {
-        const { data, error } = await supabase.from('user_classes').select('class_data');
-        if (!error && data && data.length > 0) {
-          const found = data.find((row: any) => {
-            const code = row.class_data?.classCode;
-            return code && normalizeClassCode(code) === normalized;
-          });
-          if (found) {
-            const classData = found.class_data as ClassData;
-            const joinedClass: ClassData = { ...classData, id: Date.now().toString(), classmates: (classData.classmates || 0) + 1, classmateNames: [...(classData.classmateNames || []), ...(userName ? [userName] : [])] };
-            addClassWithSchoolGate(joinedClass, () => {
-              setShowJoinClassModal(false);
-              setJoinClassStatus('');
-              showSuccessToast(`Joined ${joinedClass.title}.`);
-            });
-            return;
-          }
-        }
-      } catch {
-        // RLS may block this, that's ok
+        addClassWithSchoolGate(joinedClass, () => {
+          setShowJoinClassModal(false);
+          setJoinClassStatus('');
+          showSuccessToast(`Joined ${joinedClass.title}.`);
+        });
+        return;
       }
 
       setJoinClassStatus('Class code not found. Double-check the code and try again.');

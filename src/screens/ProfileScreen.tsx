@@ -451,11 +451,25 @@ export function ProfileScreen({
         if (!userData.schools || userData.schools.length === 0 || !session?.user?.id) return;
         (async () => {
             try {
-                // Fetch all profiles with school data, then filter client-side
-                // (avoids PostgREST filter issues with school names containing commas/quotes)
-                const { data } = await supabase
-                    .from('profiles')
-                    .select('id, username, display_name, school, schools, avatar_url');
+                // Fetch only profiles from the user's schools
+                const schoolPromises = userData.schools.map(async (s) => {
+                    const { data: bySchool } = await supabase
+                        .from('profiles')
+                        .select('id, username, display_name, school, schools, avatar_url')
+                        .eq('school', s);
+                    const { data: bySchools } = await supabase
+                        .from('profiles')
+                        .select('id, username, display_name, school, schools, avatar_url')
+                        .contains('schools', [s]);
+                    return [...(bySchool || []), ...(bySchools || [])];
+                });
+                const fetched = (await Promise.all(schoolPromises)).flat();
+                const seen = new Set<string>();
+                const data = fetched.filter(p => {
+                    if (seen.has(p.id)) return false;
+                    seen.add(p.id);
+                    return true;
+                });
                 if (data) {
                     const mySchoolsLower = userData.schools.map(s => s.toLowerCase());
                     const matching = data.filter((p: any) => {

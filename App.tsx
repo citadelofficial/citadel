@@ -487,63 +487,42 @@ export default function App() {
   // Sync class codes to publicly-readable locations so other users can join by code
   const syncClassCodes = async (userId: string, classesData: ClassData[]) => {
     try {
-      // Strategy 1: Try dedicated class_code_registry table
-      const registryRows = classesData.map((cls) => ({
-        class_code: cls.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase(),
-        class_data: cls,
-        owner_id: userId,
-      }));
-
-      // Delete old entries for this user, then insert new ones
-      await supabase.from('class_code_registry').delete().eq('owner_id', userId);
-      if (registryRows.length > 0) {
-        await supabase.from('class_code_registry').insert(registryRows);
-      }
-
-      // Count how many users have each class code (read-only, no state update here
-      // to avoid re-triggering the classes useEffect → saveClasses → syncClassCodes loop)
-      try {
-        for (const cls of classesData) {
-          const normalized = cls.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-          const { data: countData } = await supabase
-            .from('class_code_registry')
-            .select('owner_id')
-            .eq('class_code', normalized);
-          // Classmate counts are synced during loadClasses instead
-        }
-      } catch {
-        // Count query failed, that's ok
-      }
-    } catch {
-      // Registry table may not exist yet — fall through to fallback
-    }
-
-    try {
-      // Strategy 2 (fallback): Store class codes in the user's profile as JSON
-      // This works because profiles table is publicly readable
-      const codeLookup = classesData.reduce((acc: Record<string, any>, cls) => {
+      // 1. Sync public metadata only to class_code_registry (for joining/discovery)
+      for (const cls of classesData) {
         const normalized = cls.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-        acc[normalized] = {
+        if (!normalized) continue;
+
+        const publicMeta = {
           title: cls.title,
           block: cls.block,
-          classCode: cls.classCode,
-          color: cls.color,
-          description: cls.description,
-          school: cls.school || '',
-          units: cls.units,
-          apPracticeTests: cls.apPracticeTests || [],
-          files: cls.files,
-          documents: cls.documents,
-          classmates: cls.classmates,
-          classmateNames: cls.classmateNames,
-          image: cls.image,
           teacher: cls.teacher || '',
+          school: cls.school || '',
+          classCode: cls.classCode,
+          color: cls.color || '',
+          description: cls.description || '',
         };
-        return acc;
-      }, {});
-      await supabase.from('profiles').update({ class_codes: codeLookup }).eq('id', userId);
-    } catch {
-      // class_codes column may not exist — that's ok
+
+        // Insert into registry if not already registered
+        await supabase
+          .from('class_code_registry')
+          .upsert(
+            { class_code: normalized, class_data: publicMeta, owner_id: userId },
+            { onConflict: 'class_code', ignoreDuplicates: true }
+          );
+
+        // Ensure user is in class_members
+        await supabase.rpc('join_class', { code: normalized });
+
+        // 2. Sync full notes & units to class_notes (restricted to verified class members)
+        await supabase
+          .from('class_notes')
+          .upsert(
+            { class_code: normalized, user_id: userId, class_data: cls, updated_at: new Date().toISOString() },
+            { onConflict: 'class_code,user_id' }
+          );
+      }
+    } catch (e) {
+      console.log('Error syncing class codes and notes:', e);
     }
   };
 
