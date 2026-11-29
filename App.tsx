@@ -1528,6 +1528,7 @@ export default function App() {
             userGrade={signInOnly ? undefined : userData.grade}
             userSchool={signInOnly ? undefined : userData.primarySchool}
             userSchools={signInOnly ? undefined : userData.schools}
+            supportEmail={SUPPORT_EMAIL}
           />
         )}
         {currentScreen === 'home' && (

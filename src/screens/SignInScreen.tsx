@@ -23,6 +23,7 @@ import { supabase } from '../lib/supabase';
 import { containsObjectionableContent } from '../lib/contentFilter';
 import { AppleSignInButton } from '../components/AppleSignInButton';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
+import { getPrivacyPolicy, getTermsOfService, DEFAULT_SUPPORT_EMAIL } from '../content/legal';
 
 const CURRENT_YEAR = new Date().getFullYear();
 const MIN_AGE = 13;
@@ -40,9 +41,13 @@ interface Props {
   userGrade?: string;
   userSchool?: string;
   userSchools?: string[];
+  supportEmail?: string;
 }
 
-export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, signInOnly, userName, userUsername, userGrade, userSchool, userSchools }: Props) {
+export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, signInOnly, userName, userUsername, userGrade, userSchool, userSchools, supportEmail }: Props) {
+  const effectiveSupportEmail = supportEmail || DEFAULT_SUPPORT_EMAIL;
+  const privacyDoc = getPrivacyPolicy(effectiveSupportEmail);
+  const termsDoc = getTermsOfService(effectiveSupportEmail);
   const [mode, setMode] = useState<'signin' | 'signup'>(signInOnly ? 'signin' : 'signup');
   const [profilePicture, setProfilePicture] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
@@ -896,58 +901,24 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           <Modal visible={showPrivacyModal} animationType="slide" presentationStyle="pageSheet">
             <View style={styles.privacyModalContainer}>
               <View style={styles.privacyModalHeader}>
-                <Text style={styles.privacyModalTitle}>Privacy Policy</Text>
+                <Text style={styles.privacyModalTitle}>{privacyDoc.title}</Text>
                 <TouchableOpacity onPress={() => setShowPrivacyModal(false)} style={styles.privacyModalClose}>
                   <Ionicons name="close" size={22} color={colors.textPrimary} />
                 </TouchableOpacity>
               </View>
               <ScrollView style={styles.privacyModalScroll} contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40 }}>
-                <Text style={styles.privacyModalDate}>Last updated November 29, 2026</Text>
-                <Text style={styles.privacyModalBody}>
-                  Citadel helps students capture, combine, and study their class notes together. This policy covers the Citadel iOS app and mycitadel.us (together, "Citadel"). It explains what we collect, why, and the choices you have. Citadel is run by a small student team. You can reach us at my.citadel.official@gmail.com.
-                </Text>
-                <Text style={styles.privacyModalSub}>What We Collect</Text>
-                <Text style={styles.privacyModalBody}>
-                  • Account info: your name, email, username, grade, school, and profile photo.{'\n'}
-                  • Your content: notes you write or capture, photos, messages, friends, and study sessions.{'\n'}
-                  • Technical data: basic device and connection details necessary to operate the service.
-                </Text>
-                <Text style={styles.privacyModalSub}>How We Use It</Text>
-                <Text style={styles.privacyModalBody}>
-                  We use your information to run Citadel. That means syncing and backing up your content, powering search and AI features, keeping accounts secure, answering support requests, and improving the app. We never sell your personal information, and we don't use your notes for advertising.
-                </Text>
-                <Text style={styles.privacyModalSub}>Your Notes and Uploads</Text>
-                <Text style={styles.privacyModalBody}>
-                  Your content is private to you and the classmates or friends you choose to share it with. It is encrypted in transit and at rest in private cloud storage. You can delete any note or upload at any time.
-                </Text>
-                <Text style={styles.privacyModalSub}>AI Features</Text>
-                <Text style={styles.privacyModalBody}>
-                  Citadel uses Google Gemini as its AI provider for processing scans, merging study notes, generating quizzes, and organizing class materials. Content sent for AI processing is used solely to generate your requested study results and is not used to train models. AI output can be imperfect, so always review it before relying on it for exams.
-                </Text>
-                <Text style={styles.privacyModalSub}>Who We Share With</Text>
-                <Text style={styles.privacyModalBody}>
-                  We share data only with the service providers that run Citadel: Supabase (database, storage, auth), Google Gemini (AI note processing), and Expo (app delivery). Each provider processes data strictly to provide their respective service. We may also disclose information if required by law or to protect user safety.
-                </Text>
-                <Text style={styles.privacyModalSub}>Students and Children</Text>
-                <Text style={styles.privacyModalBody}>
-                  Citadel is for students 13 and older. If you're under 18, use Citadel with a parent or guardian's permission. We don't knowingly collect data from children under 13. If we learn we have, we delete it immediately. Parents can contact us at any time to review or delete their child's data.
-                </Text>
-                <Text style={styles.privacyModalSub}>Keeping and Deleting Data</Text>
-                <Text style={styles.privacyModalBody}>
-                  We keep your content while your account is active. You can delete your account at any time in the app under Settings. When you do, we immediately and permanently remove your data, files, and account.
-                </Text>
-                <Text style={styles.privacyModalSub}>Your Rights</Text>
-                <Text style={styles.privacyModalBody}>
-                  You can access, correct, export, or delete your information, and you can withdraw any consent you've given. To make a request, email my.citadel.official@gmail.com.
-                </Text>
-                <Text style={styles.privacyModalSub}>Security</Text>
-                <Text style={styles.privacyModalBody}>
-                  We use industry-standard technical and organizational safeguards to protect your information.
-                </Text>
-                <Text style={styles.privacyModalSub}>Contact</Text>
-                <Text style={styles.privacyModalBody}>
-                  my.citadel.official@gmail.com
-                </Text>
+                <Text style={styles.privacyModalDate}>{privacyDoc.lastUpdated}</Text>
+                <Text style={styles.privacyModalBody}>{privacyDoc.intro}</Text>
+                {privacyDoc.sections.map((section, idx) => (
+                  <View key={idx}>
+                    <Text style={styles.privacyModalSub}>{section.title}</Text>
+                    {section.body && <Text style={styles.privacyModalBody}>{section.body}</Text>}
+                    {section.bullets?.map((bullet, bIdx) => (
+                      <Text key={bIdx} style={styles.bulletItem}>•  {bullet}</Text>
+                    ))}
+                    {section.footer && <Text style={styles.privacyModalBody}>{section.footer}</Text>}
+                  </View>
+                ))}
               </ScrollView>
               <View style={{ paddingHorizontal: 20, paddingBottom: 34, paddingTop: 12, backgroundColor: '#FFF8F2' }}>
                 <TouchableOpacity
@@ -966,59 +937,24 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           <Modal visible={showTermsModal} animationType="slide" presentationStyle="pageSheet">
             <View style={styles.privacyModalContainer}>
               <View style={styles.privacyModalHeader}>
-                <Text style={styles.privacyModalTitle}>Terms of Service</Text>
+                <Text style={styles.privacyModalTitle}>{termsDoc.title}</Text>
                 <TouchableOpacity onPress={() => setShowTermsModal(false)} style={styles.privacyModalClose}>
                   <Ionicons name="close" size={22} color={colors.textPrimary} />
                 </TouchableOpacity>
               </View>
               <ScrollView style={styles.privacyModalScroll} contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40 }}>
-                <Text style={styles.privacyModalDate}>Last updated November 29, 2026</Text>
-                <Text style={styles.privacyModalBody}>
-                  These Terms cover your use of the Citadel iOS app and mycitadel.us (together, "Citadel"). By creating an account or using Citadel, you agree to them and to our Privacy Policy.
-                </Text>
-                <Text style={styles.privacyModalSub}>Zero Tolerance for Objectionable Content</Text>
-                <Text style={styles.privacyModalBody}>
-                  Citadel has zero tolerance for objectionable content or abusive users. We review reports within 24 hours and remove violating content and accounts.
-                </Text>
-                <Text style={styles.privacyModalSub}>Who Can Use Citadel</Text>
-                <Text style={styles.privacyModalBody}>
-                  You must be at least 13 years of age. If you're under 18, a parent or guardian must agree to these Terms for you. Keep your account details accurate and your login secure. You're responsible for activity on your account.
-                </Text>
-                <Text style={styles.privacyModalSub}>Your Content</Text>
-                <Text style={styles.privacyModalBody}>
-                  You own the notes and files you add. You give Citadel a limited license to store, process, and display that content only to run the service for you and for the classmates you share it with. Only upload material you have the right to share.
-                </Text>
-                <Text style={styles.privacyModalSub}>Acceptable Use</Text>
-                <Text style={styles.privacyModalBody}>
-                  Don't use Citadel to:{'\n'}
-                  • Cheat or break your school's academic integrity rules{'\n'}
-                  • Upload illegal, harassing, hateful, sexual, or violent content{'\n'}
-                  • Share other people's personal information without their consent{'\n'}
-                  • Spam, spread malware, or try to hack, disrupt, or reverse engineer Citadel
-                </Text>
-                <Text style={styles.privacyModalBody}>
-                  You can report content or users directly in the app or by emailing my.citadel.official@gmail.com. We review reports within 24 hours and will remove content or suspend accounts that break these rules.
-                </Text>
-                <Text style={styles.privacyModalSub}>AI Features</Text>
-                <Text style={styles.privacyModalBody}>
-                  AI-generated study guides, summaries, and quizzes are powered by Google Gemini. AI output can be inaccurate or incomplete. Check them before relying on them for coursework.
-                </Text>
-                <Text style={styles.privacyModalSub}>College Board Disclaimer</Text>
-                <Text style={styles.privacyModalBody}>
-                  AP and SAT are trademarks of the College Board, which is not affiliated with and does not endorse Citadel.
-                </Text>
-                <Text style={styles.privacyModalSub}>Third-Party Services</Text>
-                <Text style={styles.privacyModalBody}>
-                  Citadel relies on third-party infrastructure including Supabase and Google Gemini.
-                </Text>
-                <Text style={styles.privacyModalSub}>Ending Your Account</Text>
-                <Text style={styles.privacyModalBody}>
-                  You can delete your account at any time in Settings. Deleting your account permanently erases your personal data, files, and login.
-                </Text>
-                <Text style={styles.privacyModalSub}>Contact</Text>
-                <Text style={styles.privacyModalBody}>
-                  my.citadel.official@gmail.com
-                </Text>
+                <Text style={styles.privacyModalDate}>{termsDoc.lastUpdated}</Text>
+                <Text style={styles.privacyModalBody}>{termsDoc.intro}</Text>
+                {termsDoc.sections.map((section, idx) => (
+                  <View key={idx}>
+                    <Text style={styles.privacyModalSub}>{section.title}</Text>
+                    {section.body && <Text style={styles.privacyModalBody}>{section.body}</Text>}
+                    {section.bullets?.map((bullet, bIdx) => (
+                      <Text key={bIdx} style={styles.bulletItem}>•  {bullet}</Text>
+                    ))}
+                    {section.footer && <Text style={styles.privacyModalBody}>{section.footer}</Text>}
+                  </View>
+                ))}
               </ScrollView>
               <View style={{ paddingHorizontal: 20, paddingBottom: 34, paddingTop: 12, backgroundColor: '#FFF8F2' }}>
                 <TouchableOpacity
@@ -1379,6 +1315,10 @@ const styles = StyleSheet.create({
   privacyModalBody: {
     fontSize: 13, fontFamily: fonts.regular, color: colors.textSecondary,
     lineHeight: 21, marginBottom: 4,
+  },
+  bulletItem: {
+    fontSize: 13, fontFamily: fonts.regular, color: colors.textSecondary,
+    lineHeight: 21, paddingLeft: 12, marginBottom: 4,
   },
 
   // OTP Verification Styles
