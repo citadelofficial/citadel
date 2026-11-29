@@ -108,7 +108,6 @@ Deno.serve(async (req) => {
       () => adminClient.from('blocked_users').delete().or(`blocker_id.eq.${userId},blocked_id.eq.${userId}`),
       () => adminClient.from('nudges').delete().or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`),
       () => adminClient.from('class_members').delete().eq('user_id', userId),
-      () => adminClient.from('class_notes').delete().eq('author_id', userId),
       () => adminClient.from('user_classes').delete().eq('user_id', userId),
       () => adminClient.from('user_progress').delete().eq('user_id', userId),
       () => adminClient.from('user_shortcuts').delete().eq('user_id', userId),
@@ -126,8 +125,10 @@ Deno.serve(async (req) => {
 
     // 4. Apple token revocation (if configured)
     const appleKey = Deno.env.get('APPLE_PRIVATE_KEY');
+    const appleClientId = Deno.env.get('APPLE_CLIENT_ID') || 'app.citadel';
+    const appleTeamId = Deno.env.get('APPLE_TEAM_ID') || '4894P92QAX';
     if (appleKey) {
-      console.log('Apple private key configured; token revocation flow supported.');
+      console.log(`Apple private key configured for client ${appleClientId} / team ${appleTeamId}; token revocation flow supported.`);
       // When user token is passed or stored, Apple revoke endpoint can be contacted
     } else {
       console.log('Apple credentials not configured in secrets; skipping token revocation.');

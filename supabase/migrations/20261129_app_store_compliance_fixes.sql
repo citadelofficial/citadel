@@ -291,6 +291,15 @@ BEGIN
       UPDATE public.class_code_registry
       SET owner_id = v_next_owner
       WHERE class_code = r.class_code;
+
+      -- Reassign leaving owner's class notes to new owner if new owner has no row yet
+      UPDATE public.class_notes
+      SET user_id = v_next_owner
+      WHERE class_code = r.class_code AND user_id = p_user_id
+        AND NOT EXISTS (
+          SELECT 1 FROM public.class_notes cn2
+          WHERE cn2.class_code = r.class_code AND cn2.user_id = v_next_owner
+        );
     ELSE
       -- Nobody else is in the class, delete the class
       DELETE FROM public.class_code_registry WHERE class_code = r.class_code;
