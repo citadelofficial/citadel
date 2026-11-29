@@ -9,13 +9,11 @@
     "web": "expo start --web"
   },
   "dependencies": {
-    "@expo-google-fonts/dm-sans": "^0.4.2",
-    "@expo-google-fonts/manrope": "^0.4.2",
     "@expo-google-fonts/space-grotesk": "^0.4.1",
     "@expo/vector-icons": "^15.0.2",
-    "@google/genai": "^1.50.1",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-community/datetimepicker": "9.2.1",
+    "@react-native-google-signin/google-signin": "^17.0.0",
     "@react-navigation/bottom-tabs": "^7.0.0",
     "@react-navigation/native": "^7.0.0",
     "@react-navigation/native-stack": "^7.0.0",
@@ -23,6 +21,7 @@
     "babel-preset-expo": "~58.0.0",
     "base64-arraybuffer": "^1.0.2",
     "expo": "^58.0.0",
+    "expo-apple-authentication": "~58.0.2",
     "expo-blur": "~58.0.5",
     "expo-clipboard": "~58.0.4",
     "expo-device": "~58.0.5",

@@ -28,7 +28,8 @@ import { FormattedText } from '../components/FormattedText';
 import { colors, fonts } from '../theme';
 import { friendsDirectory } from '../data/friends';
 import { getAPCourseFramework } from '../data/apCourseFrameworks';
-import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits } from '../lib/gemini';
+import { resolveClassImage } from '../data/classImages';
+import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, generateClassSummary } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
 import * as FileSystemLegacy from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
@@ -137,6 +138,44 @@ export function CourseDetailScreen({
   ];
 
   const [selectedUnit, setSelectedUnit] = useState<UnitData | null>(null);
+
+  // AI-generated class summary
+  const [classSummary, setClassSummary] = useState<string | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+
+  useEffect(() => {
+    const totalNotes = classData.units.reduce((a, u) => a + u.subUnits.reduce((b, s) => b + s.notes.length, 0), 0);
+    const totalSections = classData.units.reduce((a, u) => a + u.subUnits.length, 0);
+    const completedSects = classData.units.reduce((a, u) =>
+      a + u.subUnits.filter((s) => unitProgress[`${classData.id}-${u.id}-${s.id}`]).length, 0);
+    const cacheKey = `citadel_class_summary_${classData.id}-${totalNotes}-${totalSections}-${completedSects}`;
+
+    const loadSummary = async () => {
+      try {
+        const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+        const cached = await AsyncStorage.getItem(cacheKey);
+        if (cached) { setClassSummary(cached); return; }
+      } catch {}
+
+      setSummaryLoading(true);
+      try {
+        const result = await generateClassSummary(
+          classData.title, classData.teacher, classData.units,
+          totalNotes, completedSects, totalSections,
+        );
+        if (result.success && result.summary) {
+          setClassSummary(result.summary);
+          try {
+            const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+            await AsyncStorage.setItem(cacheKey, result.summary);
+          } catch {}
+        }
+      } catch {}
+      setSummaryLoading(false);
+    };
+
+    loadSummary();
+  }, [classData.id, classData.units, classData.title]);
 
   // Refs to avoid stale closures in setTimeout callbacks
   const classDataRef = useRef(classData);
@@ -274,6 +313,7 @@ export function CourseDetailScreen({
   type AutoSortPage = { uri: string; base64: string; mimeType: string };
   const [showAutoSortCapture, setShowAutoSortCapture] = useState(false);
   const [autoSortPages, setAutoSortPages] = useState<AutoSortPage[]>([]);
+  const [pickingImage, setPickingImage] = useState(false);
   const [autoSortProcessing, setAutoSortProcessing] = useState(false);
   const [autoSortProgress, setAutoSortProgress] = useState({ current: 0, total: 0, phase: '' });
   const [autoSortResults, setAutoSortResults] = useState<{ noteTitle: string; unitTitle: string; isNew: boolean }[] | null>(null);
@@ -896,7 +936,7 @@ export function CourseDetailScreen({
       block: draftBlock.trim() || classData.block,
       description: draftDescription.trim() || classData.description,
       classCode: draftCode.trim().toUpperCase() || classData.classCode,
-      image: draftImage || classData.image,
+      image: resolveClassImage(draftImage, draftTitle.trim() || classData.title),
       color: draftColor || classData.color,
     });
     setShowEditModal(false);
@@ -1003,16 +1043,21 @@ export function CourseDetailScreen({
       Alert.alert('Permission Needed', 'Photo library access is required.');
       return;
     }
-    const result = await ImagePicker.launchImageLibraryAsync({ quality: 0.7, mediaTypes: ['images'], base64: true });
-    if (result.canceled || !result.assets?.[0]) return;
-    const asset = result.assets[0];
-    let base64 = asset.base64 || '';
-    if (!base64 && asset.uri) {
-      const { default: FileSystem } = await import('expo-file-system');
-      base64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+    setPickingImage(true);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({ quality: 0.7, mediaTypes: ['images'], base64: true });
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      let base64 = asset.base64 || '';
+      if (!base64 && asset.uri) {
+        const { default: FileSystem } = await import('expo-file-system');
+        base64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+      }
+      const mimeType = asset.uri?.includes('.png') ? 'image/png' : 'image/jpeg';
+      setAutoSortPages((prev) => [...prev, { uri: asset.uri, base64, mimeType }]);
+    } finally {
+      setPickingImage(false);
     }
-    const mimeType = asset.uri?.includes('.png') ? 'image/png' : 'image/jpeg';
-    setAutoSortPages((prev) => [...prev, { uri: asset.uri, base64, mimeType }]);
   };
 
   const handleAutoSort = async () => {
@@ -1199,15 +1244,20 @@ export function CourseDetailScreen({
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) return;
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      quality: 0.9,
-      aspect: [3, 2],
-    });
+    setPickingImage(true);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        quality: 0.9,
+        aspect: [3, 2],
+      });
 
-    if (!result.canceled && result.assets[0]) {
-      setDraftImage(result.assets[0].uri);
+      if (!result.canceled && result.assets[0]) {
+        setDraftImage(result.assets[0].uri);
+      }
+    } finally {
+      setPickingImage(false);
     }
   };
 
@@ -1283,28 +1333,33 @@ export function CourseDetailScreen({
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) return;
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      quality: 0.85,
-      mediaTypes: ['images'],
-      base64: true,
-    });
+    setPickingImage(true);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        quality: 0.85,
+        mediaTypes: ['images'],
+        base64: true,
+      });
 
-    if (result.canceled || !result.assets[0]) return;
-    const asset = result.assets[0];
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
 
-    let base64Data = asset.base64 || undefined;
-    if (!base64Data && asset.uri) {
-      try {
-        base64Data = await FileSystemLegacy.readAsStringAsync(asset.uri, {
-          encoding: FileSystemLegacy.EncodingType.Base64,
-        });
-      } catch { /* fallback */ }
-    }
+      let base64Data = asset.base64 || undefined;
+      if (!base64Data && asset.uri) {
+        try {
+          base64Data = await FileSystemLegacy.readAsStringAsync(asset.uri, {
+            encoding: FileSystemLegacy.EncodingType.Base64,
+          });
+        } catch { /* fallback */ }
+      }
 
-    if (base64Data) {
-      const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
-      setScannedNotePages([{ uri: asset.uri, base64: base64Data, mimeType }]);
-      setNoteStep(2); // Go to multi-page staging step
+      if (base64Data) {
+        const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
+        setScannedNotePages([{ uri: asset.uri, base64: base64Data, mimeType }]);
+        setNoteStep(2); // Go to multi-page staging step
+      }
+    } finally {
+      setPickingImage(false);
     }
   };
 
@@ -1336,23 +1391,28 @@ export function CourseDetailScreen({
   const addNotePageFromLibrary = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) return;
-    const result = await ImagePicker.launchImageLibraryAsync({
-      quality: 0.85,
-      mediaTypes: ['images'],
-      base64: true,
-    });
-    if (!result.canceled && result.assets[0]) {
-      const asset = result.assets[0];
-      let base64Data = asset.base64 || undefined;
-      if (!base64Data && asset.uri) {
-        try {
-          base64Data = await FileSystemLegacy.readAsStringAsync(asset.uri, { encoding: FileSystemLegacy.EncodingType.Base64 });
-        } catch { /* fallback */ }
+    setPickingImage(true);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        quality: 0.85,
+        mediaTypes: ['images'],
+        base64: true,
+      });
+      if (!result.canceled && result.assets[0]) {
+        const asset = result.assets[0];
+        let base64Data = asset.base64 || undefined;
+        if (!base64Data && asset.uri) {
+          try {
+            base64Data = await FileSystemLegacy.readAsStringAsync(asset.uri, { encoding: FileSystemLegacy.EncodingType.Base64 });
+          } catch { /* fallback */ }
+        }
+        if (base64Data) {
+          const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
+          setScannedNotePages(prev => [...prev, { uri: asset.uri, base64: base64Data!, mimeType }]);
+        }
       }
-      if (base64Data) {
-        const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
-        setScannedNotePages(prev => [...prev, { uri: asset.uri, base64: base64Data!, mimeType }]);
-      }
+    } finally {
+      setPickingImage(false);
     }
   };
 
@@ -1401,23 +1461,23 @@ export function CourseDetailScreen({
     const wordCount = noteContent.trim().split(/\s+/).filter(Boolean).length;
     const readTime = Math.max(1, Math.ceil(wordCount / 180));
 
-    // Upload first page image to Supabase so classmates can view it
-    let thumbnailUrl = scannedNotePages[0].uri;
+    // Upload first page image to private 'notes' bucket so owner and classmates can view it
+    let storagePath = scannedNotePages[0].uri;
     try {
-      const publicUrl = await uploadScanImage(scannedNotePages[0].uri, `note_${Date.now()}`);
-      if (publicUrl) {
-        thumbnailUrl = publicUrl;
+      const uploadedPath = await uploadScanImage(scannedNotePages[0].uri, `note_${Date.now()}`);
+      if (uploadedPath) {
+        storagePath = uploadedPath;
       }
     } catch (e) {
       console.log('Note image upload failed, using local URI:', e);
     }
 
-    // Save as file in class files tab
+    // Save as file in class files tab (stores private storage path)
     const file = {
       id: Date.now(),
       name: scanName,
       date: formatToday(),
-      thumbnail: thumbnailUrl,
+      thumbnail: storagePath,
       pages: scannedNotePages.length,
       size: '1.0MB',
       readTime: `${readTime} Min Read`,
@@ -1500,12 +1560,11 @@ export function CourseDetailScreen({
   };
 
   // ─── Comprehensive Sync: merge ALL data from classmates ────────────────
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [lastSyncTime, setLastSyncTime] = useState<string | null>(null);
+  const isSyncingRef = useRef(false);
 
   const syncClassFromPeers = useCallback(async (silent = false) => {
-    if (isSyncing) return;
-    if (!silent) setIsSyncing(true);
+    if (isSyncingRef.current) return;
+    isSyncingRef.current = true;
     try {
       const normalized = classData.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
       const { data: userData } = await supabase.auth.getUser();
@@ -1517,7 +1576,7 @@ export function CourseDetailScreen({
         .eq('class_code', normalized);
 
       if (error || !data || data.length === 0) {
-        if (!silent) setIsSyncing(false);
+        isSyncingRef.current = false;
         return;
       }
 
@@ -1530,8 +1589,7 @@ export function CourseDetailScreen({
       }
 
       if (remoteClasses.length === 0) {
-        if (!silent) setIsSyncing(false);
-        setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        isSyncingRef.current = false;
         return;
       }
 
@@ -1640,22 +1698,37 @@ export function CourseDetailScreen({
           units: mergedUnits,
           files: mergedFiles,
           apPracticeTests: mergedAP,
-          classmates: Math.max(totalMembers, classData.classmates),
+          classmates: totalMembers,
           classmateNames: Array.from(classmateNames),
         });
       }
 
-      setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     } catch (e) {
       // Silently fail
     } finally {
-      if (!silent) setIsSyncing(false);
+      isSyncingRef.current = false;
     }
-  }, [classData, onUpdateClass, isSyncing]);
+  }, [classData, onUpdateClass]);
 
-  // Sync on mount
+  // Sync on mount + live real-time sync
   useEffect(() => {
     syncClassFromPeers(true);
+
+    const normalized = classData.classCode?.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (normalized) {
+      const channel = supabase
+        .channel(`class-live-sync-${normalized}`)
+        .on('postgres_changes', {
+          event: '*',
+          schema: 'public',
+          table: 'class_code_registry',
+          filter: `class_code=eq.${normalized}`,
+        }, () => {
+          syncClassFromPeers(true);
+        })
+        .subscribe();
+      return () => { supabase.removeChannel(channel); };
+    }
   }, []);
 
   const saveSectionNote = () => {
@@ -3155,7 +3228,7 @@ export function CourseDetailScreen({
     <View style={styles.container}>
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         <View style={styles.hero}>
-          <Image source={{ uri: classData.image }} style={styles.heroImage} />
+          <Image source={{ uri: resolveClassImage(classData.image, classData.title) }} style={styles.heroImage} />
           <View style={styles.heroOverlay} />
           <View style={styles.heroBar}>
             <TouchableOpacity onPress={onBack} style={styles.heroBtn}>
@@ -3221,30 +3294,6 @@ export function CourseDetailScreen({
             );
           })()}
 
-          {/* Sync with classmates button */}
-          {!isNewClass && (
-            <TouchableOpacity
-              style={{
-                flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
-                gap: 6, marginTop: 10, paddingVertical: 10, paddingHorizontal: 16,
-                borderRadius: 14, backgroundColor: `${classAccent}08`,
-                borderWidth: 1.5, borderColor: `${classAccent}20`,
-              }}
-              onPress={() => syncClassFromPeers(false)}
-              disabled={isSyncing}
-              activeOpacity={0.7}
-            >
-              <Ionicons name={isSyncing ? 'sync' : 'sync-outline'} size={15} color={classAccent} />
-              <Text style={{ fontSize: 12, fontFamily: fonts.semiBold, color: classAccent }}>
-                {isSyncing ? 'Syncing...' : 'Sync with Classmates'}
-              </Text>
-              {lastSyncTime && !isSyncing && (
-                <Text style={{ fontSize: 10, fontFamily: fonts.regular, color: colors.textTertiary, marginLeft: 4 }}>
-                  · {lastSyncTime}
-                </Text>
-              )}
-            </TouchableOpacity>
-          )}
 
           {/* Teacher row */}
           {!isNewClass && (
@@ -3376,27 +3425,13 @@ export function CourseDetailScreen({
                 <Text style={styles.inviteBtnText}>Invite Classmates</Text>
               </TouchableOpacity>
             </View>
-          ) : (() => {
-            const totalNotes = classData.units.reduce((a, u) => a + u.subUnits.reduce((b, s) => b + s.notes.length, 0), 0);
-            const totalSections = classData.units.reduce((a, u) => a + u.subUnits.length, 0);
-            const completedSects = classData.units.reduce((a, u) =>
-              a + u.subUnits.filter((s) => unitProgress[`${classData.id}-${u.id}-${s.id}`]).length, 0);
-            const unitsWithNotes = classData.units.filter((u) => u.subUnits.some((s) => s.notes.length > 0)).length;
-            const pct = totalSections > 0 ? Math.round((completedSects / totalSections) * 100) : 0;
-
-            let msg = '';
-            if (totalNotes === 0) {
-              msg = `Getting started with ${classData.description}. Add your first notes to begin tracking progress.`;
-            } else if (pct === 100) {
-              msg = `All ${totalSections} sections complete across ${classData.units.length} units with ${totalNotes} notes. Great job mastering ${classData.description}!`;
-            } else if (pct >= 60) {
-              msg = `Strong progress — ${completedSects}/${totalSections} sections done (${pct}%). ${totalNotes} notes across ${unitsWithNotes} unit${unitsWithNotes !== 1 ? 's' : ''}. Keep pushing through ${classData.description}.`;
-            } else {
-              msg = `Building momentum — ${totalNotes} note${totalNotes !== 1 ? 's' : ''} across ${unitsWithNotes} unit${unitsWithNotes !== 1 ? 's' : ''}, ${completedSects}/${totalSections} sections marked complete. Focus on ${classData.description}.`;
-            }
-
-            return <Text style={styles.desc}>{msg}</Text>;
-          })()}
+          ) : classSummary ? (
+            <Text style={styles.desc}>{classSummary}</Text>
+          ) : summaryLoading ? (
+            <Text style={[styles.desc, { color: colors.textTertiary }]}>Loading summary...</Text>
+          ) : (
+            <Text style={styles.desc}>{classData.title} — {classData.units.length} units</Text>
+          )}
 
           <View style={styles.sectionHeader}>
             <Text style={[styles.sectionTitle, { marginBottom: 4 }]}>Path</Text>
@@ -3957,7 +3992,7 @@ export function CourseDetailScreen({
               <Ionicons name="image" size={16} color={classAccent} />
               <Text style={[styles.imagePickerBtnText, { color: classAccent }]}>Upload / Change Background</Text>
             </TouchableOpacity>
-            <Image source={{ uri: draftImage }} style={styles.editImagePreview} />
+            <Image source={{ uri: resolveClassImage(draftImage, draftTitle || classData.title) }} style={styles.editImagePreview} />
 
             <Text style={styles.modalLabel}>Theme Color</Text>
             <View style={styles.colorGrid}>
@@ -4382,6 +4417,15 @@ export function CourseDetailScreen({
             >
               <Text style={{ color: 'white', fontFamily: fonts.bold, fontSize: 15 }}>Done ✓</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
+      {pickingImage && (
+        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.3)', alignItems: 'center', justifyContent: 'center', zIndex: 9999 }}>
+          <View style={{ backgroundColor: 'white', borderRadius: 20, padding: 24, alignItems: 'center', gap: 12 }}>
+            <ActivityIndicator size="large" color={colors.maroon} />
+            <Text style={{ fontSize: 14, fontFamily: fonts.medium, color: colors.textPrimary }}>Opening photos...</Text>
           </View>
         </View>
       )}

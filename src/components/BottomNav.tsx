@@ -44,6 +44,10 @@ export function BottomNav({ active, onHome, onScan, onFriends, onFiles, onTabLay
               key={item.id}
               onPress={actions[item.id]}
               activeOpacity={0.7}
+              accessibilityRole="tab"
+              accessibilityLabel={`${item.label} tab`}
+              accessibilityState={{ selected: active === item.id }}
+              accessibilityHint={`Navigate to ${item.label}`}
               onLayout={(e) => {
                 if (onTabLayout) {
                   e.target.measureInWindow((x: number, y: number, width: number, height: number) => {

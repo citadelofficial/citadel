@@ -18,6 +18,8 @@ import { colors, fonts } from '../theme';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { supabase } from '../lib/supabase';
 import * as ImagePicker from 'expo-image-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import { decode } from 'base64-arraybuffer';
 import type { FriendData, ClassData } from '../types';
 
 interface SchoolMember {
@@ -261,33 +263,41 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
 
     setUploadingImage(true);
     try {
-      const fileName = `school_${schoolName.replace(/\s/g, '_')}_${Date.now()}.jpg`;
-      const response = await fetch(result.assets[0].uri);
-      const blob = await response.blob();
+      // Get authenticated user ID (required by RLS policies on avatars bucket)
+      const { data: userData } = await supabase.auth.getUser();
+      const userId = userData?.user?.id;
+      if (!userId) {
+        Alert.alert('Upload Failed', 'You must be logged in to upload a photo.');
+        setUploadingImage(false);
+        return;
+      }
+
+      const fileName = `${userId}/school_${schoolName.replace(/\s/g, '_')}_${Date.now()}.jpg`;
+      const base64 = await FileSystem.readAsStringAsync(result.assets[0].uri, {
+        encoding: 'base64',
+      });
+      const buffer = decode(base64);
+      // Use 'avatars' bucket — it already has working RLS policies
       const { data, error } = await supabase.storage
-        .from('school-images')
-        .upload(fileName, blob, { contentType: 'image/jpeg', upsert: true });
+        .from('avatars')
+        .upload(fileName, buffer, { contentType: 'image/jpeg', upsert: true });
 
       if (error) {
-        // Fallback: store the local URI
-        setSchoolImage(result.assets[0].uri);
-        await supabase.from('schools_meta').upsert({
-          school_name: schoolName,
-          image_url: result.assets[0].uri,
-          updated_at: new Date().toISOString(),
-        });
+        console.log('School image upload error:', error.message);
+        Alert.alert('Upload Failed', 'Could not upload the school photo. Please try again.');
       } else {
-        const { data: urlData } = supabase.storage.from('school-images').getPublicUrl(data.path);
-        setSchoolImage(urlData.publicUrl);
+        const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(data.path);
+        const imageUrl = `${urlData.publicUrl}?t=${Date.now()}`;
+        setSchoolImage(imageUrl);
         await supabase.from('schools_meta').upsert({
           school_name: schoolName,
-          image_url: urlData.publicUrl,
+          image_url: imageUrl,
           updated_at: new Date().toISOString(),
         });
       }
     } catch (e) {
       console.log('School image upload error:', e);
-      setSchoolImage(result.assets[0].uri);
+      Alert.alert('Upload Failed', 'Could not upload the school photo. Please try again.');
     } finally {
       setUploadingImage(false);
     }
@@ -353,7 +363,7 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
         {/* Header */}
         <Animated.View style={{ opacity: headerFade, transform: [{ translateY: headerSlide }] }}>
           <View style={styles.topRow}>
-            <AnimatedPressable onPress={onBack} style={styles.backBtn} scaleDown={0.88}>
+            <AnimatedPressable onPress={onBack} style={styles.backBtn} scaleDown={0.88} accessibilityRole="button" accessibilityLabel="Go back">
               <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
             </AnimatedPressable>
             <Text style={styles.pageTitle}>School</Text>

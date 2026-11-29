@@ -1,3 +1,5 @@
+import type { ClassData } from '../types';
+
 /**
  * Maps class titles/subjects to relevant Unsplash background images.
  * Each entry has keywords to match against and a curated image URL.
@@ -72,7 +74,7 @@ const SUBJECT_IMAGES: SubjectImage[] = [
 
   // ── History / Social Studies ──────────────────────────
   {
-    keywords: ['us history', 'united states history', 'apush', 'american history'],
+    keywords: ['us history', 'united states history', 'apush', 'american history', 'u.s. history', 'ap u.s. history', 'ap us history', 'u.s. hist', 'us hist', 'u.s.a. history'],
     url: 'https://images.unsplash.com/photo-1569974507005-6dc61f97fb5c?w=800&h=600&fit=crop', // American history / old documents
   },
   {
@@ -230,4 +232,74 @@ export function getClassImage(title: string): string {
     hash = ((hash << 5) - hash + normalized.charCodeAt(i)) | 0;
   }
   return FALLBACK_IMAGES[Math.abs(hash) % FALLBACK_IMAGES.length];
+}
+
+const WORD_NUMBERS: Record<string, number> = {
+  first: 1, '1st': 1,
+  second: 2, '2nd': 2,
+  third: 3, '3rd': 3,
+  fourth: 4, '4th': 4,
+  fifth: 5, '5th': 5,
+  sixth: 6, '6th': 6,
+  seventh: 7, '7th': 7,
+  eighth: 8, '8th': 8,
+  ninth: 9, '9th': 9,
+  tenth: 10, '10th': 10,
+};
+
+/**
+ * Extract block/period number from strings like "Block 1", "7th Block", "Period 3", "First Block"
+ */
+export function parseBlockNumber(block: string | undefined | null): number | null {
+  if (!block) return null;
+  const str = block.toLowerCase().trim();
+
+  // Check digits first: e.g. "Block 1", "7th Block", "Period 3", "1"
+  const digitMatch = str.match(/\d+/);
+  if (digitMatch) {
+    return parseInt(digitMatch[0], 10);
+  }
+
+  // Check word numbers: e.g. "first block", "seventh block"
+  for (const [word, val] of Object.entries(WORD_NUMBERS)) {
+    if (str.includes(word)) {
+      return val;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Sort classes chronologically by their block/period (Block 1 -> Block 2 -> ... -> Block 8).
+ */
+export function sortClassesByBlock(classes: ClassData[]): ClassData[] {
+  return [...classes].sort((a, b) => {
+    const numA = parseBlockNumber(a.block);
+    const numB = parseBlockNumber(b.block);
+
+    if (numA !== null && numB !== null) {
+      if (numA !== numB) return numA - numB;
+    } else if (numA !== null) {
+      return -1; // Classes with parsed block numbers come first
+    } else if (numB !== null) {
+      return 1;
+    }
+
+    // Secondary sort: alphabetical by block string, then by title
+    const blockCompare = (a.block || '').localeCompare(b.block || '');
+    if (blockCompare !== 0) return blockCompare;
+    return (a.title || '').localeCompare(b.title || '');
+  });
+}
+
+/**
+ * Ensures a class always has a working, non-empty, non-ephemeral image URL.
+ * Automatically recovers from missing, blank, or expired temporary local file:// URIs.
+ */
+export function resolveClassImage(image: string | undefined | null, title: string): string {
+  if (image && typeof image === 'string' && image.trim().length > 0 && !image.startsWith('file://')) {
+    return image;
+  }
+  return getClassImage(title);
 }

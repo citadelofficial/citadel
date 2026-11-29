@@ -12,11 +12,12 @@ import {
   Easing,
   ActivityIndicator,
   Alert,
+  Keyboard,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts, spacing } from '../theme';
 import { supabase } from '../lib/supabase';
-import { normalizeSchoolName, findBestMatch, capitalizeSchoolName } from '../lib/schoolUtils';
+import { normalizeSchoolName } from '../lib/schoolUtils';
 
 interface Props {
   onGetStarted: (userData: { name: string; username: string; grade: string; schools: string[] }) => void;
@@ -38,9 +39,12 @@ const grades = [
   'Graduate Student',
 ];
 
-// Schools will be fetched dynamically from Supabase
+// Schools fetched from NCES EDGE API by zip code
+const NCES_API_URL = 'https://nces.ed.gov/opengis/rest/services/K12_School_Locations/EDGE_GEOCODE_PUBLICSCH_2324/MapServer/0/query';
 
 const TOTAL_STEPS = 4;
+
+type NCESSchool = { name: string; city: string; state: string };
 
 export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
   const [step, setStep] = useState(0);
@@ -48,43 +52,73 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
   const [username, setUsername] = useState('');
   const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
   const [grade, setGrade] = useState('');
-  const [school, setSchool] = useState('');
+  const [zipCode, setZipCode] = useState('');
   const [selectedSchools, setSelectedSchools] = useState<string[]>([]);
   const [showGradePicker, setShowGradePicker] = useState(false);
-  const [customSchools, setCustomSchools] = useState<string[]>([]);
-  const [dbSchools, setDbSchools] = useState<string[]>([]);
-  const [hasTypedSchool, setHasTypedSchool] = useState(false);
-  const [inviteCode, setInviteCode] = useState('');
+  const [ncesSchools, setNcesSchools] = useState<NCESSchool[]>([]);
+  const [zipLoading, setZipLoading] = useState(false);
+  const [zipSearched, setZipSearched] = useState(false);
+  const [customSchoolName, setCustomSchoolName] = useState('');
+  const scrollRef = useRef<any>(null);
 
-  // "Did you mean?" state
-  const [suggestedMatch, setSuggestedMatch] = useState<{ match: string; score: number } | null>(null);
-
-  // Fetch existing schools from profiles (both primary and secondary)
+  // Fetch schools from NCES EDGE API when zip code is 5 digits
+  const zipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    (async () => {
+    if (zipTimerRef.current) clearTimeout(zipTimerRef.current);
+    setZipSearched(false);
+    setNcesSchools([]);
+
+    const zip = zipCode.trim();
+    if (zip.length !== 5 || !/^\d{5}$/.test(zip)) return;
+
+    setZipLoading(true);
+    zipTimerRef.current = setTimeout(async () => {
       try {
-        const { data } = await supabase
-          .from('profiles')
-          .select('school, schools');
-        if (data) {
-          const allNames: string[] = [];
-          for (const row of data) {
-            const r = row as any;
-            if (r.school && typeof r.school === 'string') allNames.push(r.school);
-            if (Array.isArray(r.schools)) {
-              for (const s of r.schools) {
-                if (s && typeof s === 'string') allNames.push(s);
-              }
-            }
-          }
-          const unique = [...new Set(allNames.filter(Boolean))];
-          setDbSchools(unique.sort());
+        const url = `${NCES_API_URL}?where=ZIP+%3D+%27${zip}%27&outFields=NAME,CITY,STATE&returnGeometry=false&f=json&resultRecordCount=100`;
+        const res = await fetch(url);
+        const json = await res.json();
+        if (json.features && Array.isArray(json.features)) {
+          const schools: NCESSchool[] = json.features
+            .map((f: any) => ({
+              name: (f.attributes?.NAME || '').trim(),
+              city: (f.attributes?.CITY || '').trim(),
+              state: (f.attributes?.STATE || '').trim(),
+            }))
+            .filter((s: NCESSchool) => s.name.length > 0);
+
+          // Sort: high schools first, then middle schools, then everything else
+          const getSchoolPriority = (n: string) => {
+            const lower = n.toLowerCase();
+            if (lower.includes('high') || lower.includes('senior')) return 0;
+            if (lower.includes('middle') || lower.includes('junior')) return 1;
+            return 2;
+          };
+          schools.sort((a, b) => {
+            const pa = getSchoolPriority(a.name);
+            const pb = getSchoolPriority(b.name);
+            if (pa !== pb) return pa - pb;
+            return a.name.localeCompare(b.name);
+          });
+
+          setNcesSchools(schools);
+
+          // Dismiss keyboard so the button drops back to the bottom
+          Keyboard.dismiss();
+          // Gentle scroll to show the school list (not all the way to bottom)
+          setTimeout(() => {
+            scrollRef.current?.scrollTo?.({ y: 180, animated: true });
+          }, 300);
         }
       } catch (e) {
-        console.log('Error fetching schools:', e);
+        console.log('Error fetching schools from NCES:', e);
+      } finally {
+        setZipLoading(false);
+        setZipSearched(true);
       }
-    })();
-  }, []);
+    }, 400);
+
+    return () => { if (zipTimerRef.current) clearTimeout(zipTimerRef.current); };
+  }, [zipCode]);
 
   const usernameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -183,7 +217,7 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
 
     return () => pulse.stop();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, name, username, usernameStatus, grade, school, ctaScale]);
+  }, [step, name, username, usernameStatus, grade, zipCode, ctaScale]);
 
   // Debounced username uniqueness check
   useEffect(() => {
@@ -221,22 +255,26 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
     };
   }, [username]);
 
-  const allSchools = useMemo(() => [...new Set([...dbSchools, ...customSchools])], [dbSchools, customSchools]);
+  const addSchoolToList = (schoolName: string) => {
+    const normalized = normalizeSchoolName(schoolName);
+    if (!normalized) return;
+    if (!selectedSchools.some(s => s.toLowerCase() === normalized.toLowerCase())) {
+      setSelectedSchools(prev => [...prev, normalized]);
+    }
+  };
 
-  const filteredSchools = useMemo(() => {
-    const query = school.trim().toLowerCase();
+  const removeSchoolFromList = (schoolName: string) => {
+    setSelectedSchools(prev => prev.filter(s => s !== schoolName));
+  };
 
-    if (!query) return allSchools.slice(0, 6);
-
-    return allSchools.filter((s) => s.toLowerCase().includes(query)).slice(0, 8);
-  }, [school, allSchools]);
-
-  const exactSchoolMatch = useMemo(
-    () => allSchools.some((s) => s.toLowerCase() === school.trim().toLowerCase()),
-    [allSchools, school]
-  );
-
-  const canAddNewSchool = school.trim().length > 1 && !exactSchoolMatch;
+  const addCustomSchoolToList = () => {
+    const trimmed = customSchoolName.trim();
+    if (trimmed.length < 2) return;
+    const normalized = normalizeSchoolName(trimmed);
+    if (!normalized) return;
+    addSchoolToList(normalized);
+    setCustomSchoolName('');
+  };
 
   const goNext = () => {
     if (step === TOTAL_STEPS) {
@@ -257,94 +295,6 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
     return false;
   };
 
-  const addSchoolToList = (schoolName: string) => {
-    const normalized = normalizeSchoolName(schoolName);
-    if (!normalized) return;
-    if (!selectedSchools.some(s => s.toLowerCase() === normalized.toLowerCase())) {
-      setSelectedSchools(prev => [...prev, normalized]);
-    }
-    setSchool('');
-    setHasTypedSchool(false);
-    setSuggestedMatch(null);
-  };
-
-  const removeSchoolFromList = (schoolName: string) => {
-    setSelectedSchools(prev => prev.filter(s => s !== schoolName));
-  };
-
-  const addCustomSchool = () => {
-    const normalized = normalizeSchoolName(school);
-    if (!normalized) return;
-    if (!allSchools.some((item) => item.toLowerCase() === normalized.toLowerCase())) {
-      setCustomSchools((prev) => [...prev, normalized]);
-    }
-    addSchoolToList(normalized);
-  };
-
-  // Handle selecting an existing school from suggestions
-  const handleSelectExistingSchool = (schoolName: string) => {
-    addSchoolToList(schoolName);
-  };
-
-  // Handle school input change with "Did you mean?" matching
-  const handleSchoolInputChange = (text: string) => {
-    setSchool(text);
-    setHasTypedSchool(true);
-
-    // Check for fuzzy match
-    const trimmed = text.trim();
-    if (trimmed.length >= 3) {
-      const match = findBestMatch(trimmed, allSchools);
-      setSuggestedMatch(match);
-    } else {
-      setSuggestedMatch(null);
-    }
-  };
-
-  const applyInviteCode = async () => {
-    const code = inviteCode.trim().toUpperCase();
-    if (!code) return;
-    // Guard against excessively large payloads
-    if (code.length > 500) {
-      Alert.alert('Invalid Code', 'That invite code is too long.');
-      return;
-    }
-
-    // Try looking up as a short invite code in schools_meta (optional table)
-    try {
-      const { data } = await supabase
-        .from('schools_meta')
-        .select('school_name')
-        .eq('invite_code', code)
-        .maybeSingle();
-      if (data?.school_name) {
-        addSchoolToList(data.school_name);
-        setInviteCode('');
-        Alert.alert('School Added!', `You've been invited to ${data.school_name}. Welcome!`);
-        return;
-      }
-    } catch {
-      // Table may not exist, fall through to legacy decode
-    }
-
-    // Fallback: try decoding as legacy base64 code
-    try {
-      const padded = code + '='.repeat((4 - (code.length % 4)) % 4);
-      const decoded = atob(padded);
-      // Sanitize: limit length, strip control characters
-      const sanitized = decoded.replace(/[\x00-\x1F\x7F]/g, '').trim().slice(0, 200);
-      if (sanitized && sanitized.length > 0) {
-        addSchoolToList(sanitized);
-        setInviteCode('');
-        Alert.alert('School Added!', `You've been invited to ${sanitized}. Welcome!`);
-      } else {
-        Alert.alert('Invalid Code', 'That invite code doesn\'t seem to be valid.');
-      }
-    } catch {
-      Alert.alert('Invalid Code', 'That invite code doesn\'t seem to be valid.');
-    }
-  };
-
   const heroPulseScale = heroPulse.interpolate({
     inputRange: [0, 1],
     outputRange: [1, 1.2],
@@ -356,10 +306,10 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
   });
 
   return (
-    <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? 10 : 0}>
       <View style={styles.header}>
         {step > 0 ? (
-          <TouchableOpacity onPress={goBack} style={styles.backBtn}>
+          <TouchableOpacity onPress={goBack} style={styles.backBtn} accessibilityRole="button" accessibilityLabel="Go back">
             <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
           </TouchableOpacity>
         ) : (
@@ -380,9 +330,11 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
       </View>
 
       <ScrollView
+        ref={scrollRef}
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
         <Animated.View
@@ -472,7 +424,7 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
               <View style={styles.iconBox}>
                 <Ionicons name="person-circle" size={34} color={colors.maroon} />
               </View>
-              <Text style={styles.h2}>What should we call you?</Text>
+              <Text style={styles.h2}>What's your name?</Text>
               <Text style={styles.p}>Your workspace gets personalized from the start.</Text>
               <Text style={styles.label}>Display Name</Text>
               <View style={styles.inputWithCheck}>
@@ -483,6 +435,7 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
                   value={name}
                   onChangeText={setName}
                   autoCapitalize="words"
+                  accessibilityLabel="Display name"
                 />
                 {name.trim().length > 0 && (
                   <View style={styles.checkWrap}>
@@ -511,6 +464,7 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
                   onChangeText={(text) => setUsername(text.replace(/[^a-zA-Z0-9_.]/g, '').toLowerCase())}
                   autoCapitalize="none"
                   autoCorrect={false}
+                  accessibilityLabel="Username"
                 />
                 {usernameStatus === 'checking' && (
                   <ActivityIndicator size="small" color={colors.maroon} style={styles.usernameStatusIcon} />
@@ -543,7 +497,7 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
               <Text style={styles.p}>This helps us tailor your classes and recommendations.</Text>
               <Text style={styles.label}>Grade or Year</Text>
 
-              <TouchableOpacity style={styles.input} onPress={() => setShowGradePicker(!showGradePicker)}>
+              <TouchableOpacity style={styles.input} onPress={() => setShowGradePicker(!showGradePicker)} accessibilityRole="button" accessibilityLabel={grade ? `Grade: ${grade}. Tap to change` : 'Select your grade level'}>
                 <Text style={[styles.inputText, !grade && styles.inputPlaceholder]}>{grade || 'Select your level'}</Text>
                 <Ionicons name={showGradePicker ? 'chevron-up' : 'chevron-down'} size={20} color={colors.textTertiary} />
               </TouchableOpacity>
@@ -558,6 +512,9 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
                         setGrade(g);
                         setShowGradePicker(false);
                       }}
+                      accessibilityRole="radio"
+                      accessibilityLabel={g}
+                      accessibilityState={{ selected: grade === g }}
                     >
                       <Text style={[styles.pickerText, grade === g && styles.pickerTextActive]}>{g}</Text>
                       {grade === g && <Ionicons name="checkmark" size={18} color={colors.maroon} />}
@@ -574,7 +531,7 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
                 <Ionicons name="school" size={30} color={colors.maroon} />
               </View>
               <Text style={styles.h2}>Where do you study?</Text>
-              <Text style={styles.p}>Add one or more schools. Include your city to help others find the right one (e.g. "Lincoln High School, Dallas").</Text>
+              <Text style={styles.p}>Enter your school's zip code to find it.</Text>
 
               {/* Selected schools chips */}
               {selectedSchools.length > 0 && (
@@ -597,80 +554,94 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
                 </View>
               )}
 
-              <Text style={styles.label}>School Name</Text>
+              <Text style={styles.label}>Zip Code</Text>
               <View style={styles.searchInputWrap}>
-                <Ionicons name="search" size={18} color={colors.textTertiary} />
+                <Ionicons name="location" size={18} color={colors.textTertiary} />
                 <TextInput
                   style={styles.searchInput}
-                  placeholder="e.g. Lincoln High School, Dallas"
+                  placeholder="e.g. 22030"
                   placeholderTextColor={colors.textTertiary}
-                  value={school}
-                  onChangeText={handleSchoolInputChange}
-                  autoCapitalize="words"
+                  value={zipCode}
+                  onChangeText={(t) => setZipCode(t.replace(/[^0-9]/g, '').slice(0, 5))}
+                  keyboardType="number-pad"
+                  maxLength={5}
+                  returnKeyType="done"
                 />
-                {school.length > 0 && (
-                  <TouchableOpacity
-                    onPress={() => {
-                      setSchool('');
-                      setHasTypedSchool(false);
-                      setSuggestedMatch(null);
-                    }}
-                  >
+                {zipCode.length > 0 && (
+                  <TouchableOpacity onPress={() => setZipCode('')}>
                     <Ionicons name="close-circle" size={18} color={colors.textTertiary} />
                   </TouchableOpacity>
                 )}
               </View>
 
-              {/* "Did you mean?" suggestion banner */}
-              {suggestedMatch && school.trim().length >= 3 && (
-                <View style={styles.didYouMeanBanner}>
-                  <Ionicons name="help-circle" size={18} color={colors.maroon} />
-                  <Text style={styles.didYouMeanText}>
-                    Did you mean <Text style={{ fontFamily: fonts.bold }}>{suggestedMatch.match}</Text>?
+              {/* Loading indicator */}
+              {zipLoading && (
+                <View style={{ alignItems: 'center', paddingVertical: 20 }}>
+                  <ActivityIndicator size="small" color={colors.maroon} />
+                  <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textSecondary, marginTop: 8 }}>Finding schools...</Text>
+                </View>
+              )}
+
+              {/* NCES school results */}
+              {!zipLoading && zipSearched && ncesSchools.length > 0 && (
+                <View style={{ marginTop: 10 }}>
+                  <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: colors.textSecondary, marginBottom: 8 }}>
+                    {ncesSchools.length} school{ncesSchools.length !== 1 ? 's' : ''} found
                   </Text>
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <TouchableOpacity
-                      style={styles.didYouMeanYes}
-                      onPress={() => {
-                        setSuggestedMatch(null);
-                        handleSelectExistingSchool(suggestedMatch.match);
-                      }}
-                    >
-                      <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: 'white' }}>Yes</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.didYouMeanNo}
-                      onPress={() => setSuggestedMatch(null)}
-                    >
-                      <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: colors.textSecondary }}>No</Text>
-                    </TouchableOpacity>
+                  <View style={styles.suggestionsWrap}>
+                  <ScrollView style={{ maxHeight: 260 }} nestedScrollEnabled showsVerticalScrollIndicator>
+                    {ncesSchools.map((item, idx) => {
+                      const isSelected = selectedSchools.some(s => s.toLowerCase() === item.name.toLowerCase());
+                      return (
+                        <TouchableOpacity
+                          key={`${item.name}-${idx}`}
+                          style={[styles.suggestionItem, isSelected && { backgroundColor: `${colors.maroon}10` }]}
+                          onPress={() => isSelected ? removeSchoolFromList(item.name) : addSchoolToList(item.name)}
+                        >
+                          <Ionicons name={isSelected ? 'checkmark-circle' : 'school-outline'} size={16} color={isSelected ? colors.maroon : colors.textSecondary} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.suggestionText, isSelected && { color: colors.maroon, fontFamily: fonts.semiBold }]}>{item.name}</Text>
+                            <Text style={{ fontSize: 11, fontFamily: fonts.regular, color: colors.textTertiary }}>{item.city}, {item.state}</Text>
+                          </View>
+                          {isSelected ? <Ionicons name="checkmark" size={16} color={colors.maroon} /> : <Ionicons name="add" size={16} color={colors.textTertiary} />}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
                   </View>
                 </View>
               )}
 
-              {/* Suggestions list */}
-              {(hasTypedSchool || school.trim().length > 0) && (filteredSchools.length > 0 || canAddNewSchool) && (
-                <View style={styles.suggestionsWrap}>
-                  {filteredSchools.map((item) => (
-                    <TouchableOpacity
-                      key={item}
-                      style={styles.suggestionItem}
-                      onPress={() => handleSelectExistingSchool(item)}
-                    >
-                      <Ionicons name="school-outline" size={16} color={colors.textSecondary} />
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.suggestionText}>{item}</Text>
-                      </View>
-                      <Ionicons name="chevron-forward" size={14} color={colors.textTertiary} />
-                    </TouchableOpacity>
-                  ))}
+              {/* No results */}
+              {!zipLoading && zipSearched && ncesSchools.length === 0 && (
+                <View style={{ alignItems: 'center', paddingVertical: 16 }}>
+                  <Ionicons name="alert-circle-outline" size={24} color={colors.textTertiary} />
+                  <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textSecondary, marginTop: 6 }}>No schools found for this zip code</Text>
+                </View>
+              )}
 
-                  {canAddNewSchool && (
-                    <TouchableOpacity style={styles.addSchoolItem} onPress={addCustomSchool}>
-                      <Ionicons name="add-circle" size={18} color={colors.maroon} />
-                      <Text style={styles.addSchoolText}>Add a new school: "{normalizeSchoolName(school.trim())}"</Text>
-                    </TouchableOpacity>
-                  )}
+              {/* Can't find school? Add manually */}
+              {zipSearched && (
+                <View style={{ marginTop: 12 }}>
+                  <Text style={{ fontSize: 12, fontFamily: fonts.semiBold, color: colors.textSecondary, marginBottom: 6 }}>Can't find your school?</Text>
+                  <View style={styles.searchInputWrap}>
+                    <Ionicons name="create-outline" size={18} color={colors.textTertiary} />
+                    <TextInput
+                      style={styles.searchInput}
+                      placeholder="Type school name manually"
+                      placeholderTextColor={colors.textTertiary}
+                      value={customSchoolName}
+                      onChangeText={setCustomSchoolName}
+                      autoCapitalize="words"
+                      returnKeyType="done"
+                      onSubmitEditing={addCustomSchoolToList}
+                    />
+                    {customSchoolName.trim().length > 1 && (
+                      <TouchableOpacity onPress={addCustomSchoolToList}>
+                        <Ionicons name="add-circle" size={22} color={colors.maroon} />
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
               )}
 
@@ -680,54 +651,6 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
                   <Text style={styles.checkSchoolText}>{selectedSchools.length} school{selectedSchools.length > 1 ? 's' : ''} added</Text>
                 </View>
               )}
-
-              {/* Invite Code */}
-              <View style={{
-                marginTop: 20,
-                paddingTop: 18,
-                borderTopWidth: 1,
-                borderTopColor: '#F0E0D0',
-              }}>
-                <Text style={{ fontSize: 13, fontFamily: fonts.bold, color: colors.textSecondary, marginBottom: 4 }}>
-                  Have an invite code?
-                </Text>
-                <Text style={{ fontSize: 11, fontFamily: fonts.regular, color: colors.textTertiary, marginBottom: 8 }}>
-                  If someone shared a code with you, paste it here. Otherwise, just skip this.
-                </Text>
-                <View style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 8,
-                }}>
-                  <View style={[styles.searchInputWrap, { flex: 1, marginBottom: 0 }]}>
-                    <Ionicons name="mail-open-outline" size={18} color={colors.textTertiary} />
-                    <TextInput
-                      style={styles.searchInput}
-                      placeholder="Paste invite code"
-                      placeholderTextColor={colors.textTertiary}
-                      value={inviteCode}
-                      onChangeText={setInviteCode}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                  </View>
-                  <TouchableOpacity
-                    style={{
-                      height: 48,
-                      paddingHorizontal: 16,
-                      borderRadius: 16,
-                      backgroundColor: inviteCode.trim() ? colors.maroon : '#E8D5C4',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                    onPress={applyInviteCode}
-                    disabled={!inviteCode.trim()}
-                  >
-                    <Text style={{ fontSize: 13, fontFamily: fonts.bold, color: inviteCode.trim() ? 'white' : colors.textTertiary }}>Apply</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-
             </View>
           )}
         </Animated.View>
@@ -739,6 +662,9 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
             style={[styles.btn, canProceed() ? styles.btnPrimary : styles.btnDisabled]}
             onPress={goNext}
             disabled={!canProceed()}
+            accessibilityRole="button"
+            accessibilityLabel={step === TOTAL_STEPS ? 'Join Citadel' : step === 0 ? 'Get Started' : 'Continue'}
+            accessibilityState={{ disabled: !canProceed() }}
           >
             <Text style={[styles.btnText, canProceed() ? styles.btnTextWhite : styles.btnTextDisabled]}>
               {step === TOTAL_STEPS ? 'Join Citadel' : step === 0 ? 'Get Started' : 'Continue'}
@@ -751,7 +677,7 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
           </TouchableOpacity>
         </Animated.View>
         {step === 0 && onSignIn && (
-          <TouchableOpacity style={{ alignItems: 'center', marginTop: 14 }} onPress={onSignIn}>
+          <TouchableOpacity style={{ alignItems: 'center', marginTop: 14 }} onPress={onSignIn} accessibilityRole="button" accessibilityLabel="Sign in to existing account">
             <Text style={{ fontSize: 14, fontFamily: fonts.medium, color: colors.textSecondary }}>
               Already have an account? <Text style={{ fontFamily: fonts.bold, color: colors.maroon }}>Sign In</Text>
             </Text>
@@ -803,7 +729,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.maroon,
   },
   scroll: { flex: 1 },
-  scrollContent: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxl },
+  scrollContent: { paddingHorizontal: spacing.xl, paddingBottom: 160 },
   stepContent: { marginTop: spacing.md },
   heroCard: {
     borderRadius: 32,
@@ -1006,7 +932,7 @@ const styles = StyleSheet.create({
   addSchoolText: { fontSize: 13, color: colors.maroon, fontFamily: fonts.bold },
   checkWrapSchool: { marginTop: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   checkSchoolText: { fontSize: 13, color: '#047857', fontFamily: fonts.semiBold },
-  footer: { paddingHorizontal: spacing.xl, paddingVertical: spacing.lg, paddingBottom: 40 },
+  footer: { paddingHorizontal: spacing.xl, paddingVertical: spacing.lg, paddingBottom: 40, position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: '#FFF8F2' },
   btn: {
     height: 58,
     borderRadius: 20,

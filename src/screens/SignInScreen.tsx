@@ -20,6 +20,8 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { colors, fonts } from '../theme';
 import { supabase } from '../lib/supabase';
+import { AppleSignInButton } from '../components/AppleSignInButton';
+import { GoogleSignInButton } from '../components/GoogleSignInButton';
 
 interface Props {
   onSignIn: (profilePicture: string | null, displayName?: string, isNewAccount?: boolean) => void;
@@ -50,6 +52,29 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
 
+  // OTP Verification state
+  const [showOtp, setShowOtp] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpLoading, setOtpLoading] = useState(false);
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [resendLoading, setResendLoading] = useState(false);
+  const [showUnconfirmedPrompt, setShowUnconfirmedPrompt] = useState(false);
+  const otpInputRef = useRef<any>(null);
+
+  // H-1: Login rate limiting — brute-force protection
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [lockoutUntil, setLockoutUntil] = useState(0);
+
+  // H-2: Forgot password flow
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [forgotPasswordLoading, setForgotPasswordLoading] = useState(false);
+  const [forgotPasswordMessage, setForgotPasswordMessage] = useState<string | null>(null);
+  const [forgotPasswordCooldown, setForgotPasswordCooldown] = useState(0);
+
+  // H-3: OTP attempt limiting
+  const [otpAttempts, setOtpAttempts] = useState(0);
+
   const introOpacity = useRef(new Animated.Value(0)).current;
   const introTranslate = useRef(new Animated.Value(18)).current;
   const avatarPulse = useRef(new Animated.Value(0)).current;
@@ -72,7 +97,24 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         useNativeDriver: true,
       }),
     ]).start();
-  }, [mode, introOpacity, introTranslate]);
+  }, [mode, showOtp, introOpacity, introTranslate]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const interval = setInterval(() => {
+      setResendCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [resendCooldown]);
+
+  // H-2: Forgot password cooldown timer
+  useEffect(() => {
+    if (forgotPasswordCooldown <= 0) return;
+    const interval = setInterval(() => {
+      setForgotPasswordCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [forgotPasswordCooldown]);
 
   useEffect(() => {
     const pulseLoop = Animated.loop(
@@ -166,7 +208,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         return;
       }
       if (!confirmedAge) {
-        setError('You must be 16 years of age or older to use Citadel.');
+        setError('You must be 13 years of age or older to use Citadel.');
         return;
       }
       if (!agreedToPrivacy) {
@@ -186,6 +228,16 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
       }
     }
 
+    // H-1: Check if user is locked out from too many failed attempts
+    if (mode === 'signin') {
+      const now = Date.now();
+      if (lockoutUntil > now) {
+        const remaining = Math.ceil((lockoutUntil - now) / 1000);
+        setError(`Too many failed attempts. Please wait ${remaining} second${remaining !== 1 ? 's' : ''} and try again.`);
+        return;
+      }
+    }
+
     setLoading(true);
 
     try {
@@ -194,7 +246,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         // before onAuthStateChange fires
         onBeforeSignUp?.();
 
-        const { error: signUpError } = await supabase.auth.signUp({
+        const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
           email: email.trim(),
           password,
           options: {
@@ -214,8 +266,17 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           return;
         }
 
-        // Sign-up successful — onAuthStateChange in App.tsx will handle navigation
-        onSignIn(profilePicture, displayName.trim() || undefined, true);
+        // Check if session was returned immediately (e.g. if email confirmation is disabled in Supabase)
+        if (signUpData?.session) {
+          onSignIn(profilePicture, displayName.trim() || undefined, true);
+        } else {
+          // Show 6-digit input for email OTP verification
+          setShowOtp(true);
+          setOtpCode('');
+          setOtpError(null);
+          setResendCooldown(60);
+          setOtpAttempts(0);
+        }
       } else {
         const { error: signInError } = await supabase.auth.signInWithPassword({
           email: email.trim(),
@@ -223,11 +284,27 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         });
 
         if (signInError) {
-          setError(signInError.message);
+          if (signInError.message?.toLowerCase().includes('email not confirmed')) {
+            setError(signInError.message);
+            setShowUnconfirmedPrompt(true);
+          } else {
+            setError(signInError.message);
+          }
+          // H-1: Track failed login attempts with exponential backoff
+          setFailedAttempts(prev => {
+            const next = prev + 1;
+            if (next >= 8) setLockoutUntil(Date.now() + 300_000);      // 5 min
+            else if (next >= 5) setLockoutUntil(Date.now() + 60_000);  // 1 min
+            else if (next >= 3) setLockoutUntil(Date.now() + 30_000);  // 30 sec
+            return next;
+          });
           setLoading(false);
           return;
         }
 
+        // H-1: Reset on successful sign-in
+        setFailedAttempts(0);
+        setLockoutUntil(0);
         // Sign-in successful — onAuthStateChange in App.tsx will handle navigation
         onSignIn(profilePicture, undefined, false);
       }
@@ -235,6 +312,105 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
       setError(err?.message || 'An unexpected error occurred.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleOtpChange = (text: string) => {
+    const cleaned = text.replace(/[^0-9]/g, '').slice(0, 6);
+    setOtpCode(cleaned);
+    setOtpError(null);
+    if (cleaned.length === 6) {
+      verifyOtpCode(cleaned);
+    }
+  };
+
+  const verifyOtpCode = async (codeToVerify: string) => {
+    if (otpLoading) return;
+    // H-3: Block after too many failed OTP attempts
+    if (otpAttempts >= 5) {
+      setOtpError('Too many failed attempts. Please request a new code.');
+      return;
+    }
+    setOtpLoading(true);
+    setOtpError(null);
+    try {
+      let { data, error: verifyError } = await supabase.auth.verifyOtp({
+        email: email.trim(),
+        token: codeToVerify.trim(),
+        type: 'email',
+      });
+
+      if (verifyError && verifyError.message?.toLowerCase().includes('type')) {
+        const fallback = await supabase.auth.verifyOtp({
+          email: email.trim(),
+          token: codeToVerify.trim(),
+          type: 'signup' as any,
+        });
+        data = fallback.data;
+        verifyError = fallback.error;
+      }
+
+      if (verifyError) {
+        setOtpAttempts(prev => prev + 1); // H-3: Track failed OTP attempts
+        setOtpError(verifyError.message || 'Invalid or expired code. Please try again.');
+        setOtpLoading(false);
+        return;
+      }
+
+      // Successful verification! onAuthStateChange will trigger in App.tsx
+      onSignIn(profilePicture, displayName.trim() || undefined, true);
+    } catch (err: any) {
+      setOtpError(err?.message || 'Verification failed. Please try again.');
+    } finally {
+      setOtpLoading(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    if (resendCooldown > 0 || resendLoading) return;
+    setResendLoading(true);
+    setOtpError(null);
+    try {
+      const { error: resendError } = await supabase.auth.resend({
+        type: 'signup',
+        email: email.trim(),
+      });
+      if (resendError) {
+        setOtpError(resendError.message);
+      } else {
+        setResendCooldown(60);
+        setOtpAttempts(0);
+        Alert.alert('Code Sent', 'A new 6-digit confirmation code has been sent to your email.');
+      }
+    } catch (err: any) {
+      setOtpError(err?.message || 'Could not resend code. Please try again.');
+    } finally {
+      setResendLoading(false);
+    }
+  };
+
+  // H-2: Forgot password handler with cooldown
+  const handleForgotPassword = async () => {
+    if (forgotPasswordCooldown > 0 || forgotPasswordLoading) return;
+    const resetEmail = email.trim();
+    if (!resetEmail) {
+      setForgotPasswordMessage('Please enter your email address above first.');
+      return;
+    }
+    setForgotPasswordLoading(true);
+    setForgotPasswordMessage(null);
+    try {
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(resetEmail);
+      if (resetError) {
+        setForgotPasswordMessage(resetError.message);
+      } else {
+        setForgotPasswordMessage('Password reset link sent! Check your email.');
+        setForgotPasswordCooldown(60);
+      }
+    } catch (err: any) {
+      setForgotPasswordMessage(err?.message || 'Failed to send reset email.');
+    } finally {
+      setForgotPasswordLoading(false);
     }
   };
 
@@ -254,7 +430,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
       <View style={styles.blobBottom} />
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-        <TouchableOpacity onPress={onBack} style={styles.backBtn}>
+        <TouchableOpacity onPress={showOtp ? () => setShowOtp(false) : onBack} style={styles.backBtn} accessibilityRole="button" accessibilityLabel={showOtp ? 'Go back to sign in form' : 'Go back'}>
           <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
         </TouchableOpacity>
 
@@ -263,12 +439,12 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           <Text style={styles.logoText}>Citadel</Text>
         </View>
 
-        {!signInOnly && (
+        {!signInOnly && !showOtp && (
           <View style={styles.toggleRow}>
-            <TouchableOpacity style={[styles.toggleBtn, mode === 'signup' && styles.toggleActive]} onPress={() => { setMode('signup'); setError(null); }}>
+            <TouchableOpacity style={[styles.toggleBtn, mode === 'signup' && styles.toggleActive]} onPress={() => { setMode('signup'); setError(null); }} accessibilityRole="tab" accessibilityLabel="Sign Up" accessibilityState={{ selected: mode === 'signup' }}>
               <Text style={[styles.toggleText, mode === 'signup' && styles.toggleTextActive]}>Sign Up</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.toggleBtn, mode === 'signin' && styles.toggleActive]} onPress={() => { setMode('signin'); setError(null); }}>
+            <TouchableOpacity style={[styles.toggleBtn, mode === 'signin' && styles.toggleActive]} onPress={() => { setMode('signin'); setError(null); }} accessibilityRole="tab" accessibilityLabel="Sign In" accessibilityState={{ selected: mode === 'signin' }}>
               <Text style={[styles.toggleText, mode === 'signin' && styles.toggleTextActive]}>Sign In</Text>
             </TouchableOpacity>
           </View>
@@ -280,11 +456,128 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
             transform: [{ translateY: introTranslate }],
           }}
         >
-          <Text style={styles.h1}>
-            {mode === 'signup'
-              ? `Create your account${userName ? `, ${userName}` : ''}`
-              : 'Welcome back'}
-          </Text>
+          {showOtp ? (
+            <View>
+              <View style={styles.otpHeaderCard}>
+                <View style={styles.otpIconBadge}>
+                  <Ionicons name="mail-unread" size={30} color={colors.maroon} />
+                </View>
+                <Text style={styles.h1}>Check your email</Text>
+                <Text style={styles.subtitle}>
+                  We sent a 6-digit confirmation code to{'\n'}
+                  <Text style={{ fontFamily: fonts.bold, color: colors.textPrimary }}>{email.trim()}</Text>
+                </Text>
+              </View>
+
+              <View style={styles.otpCard}>
+                <Text style={styles.otpInstructions}>
+                  Enter the 6-digit code to verify your email and finish creating your account.
+                </Text>
+
+                <View style={styles.otpInputContainer}>
+                  <View style={styles.otpBoxesRow}>
+                    {[0, 1, 2, 3, 4, 5].map((index) => {
+                      const char = otpCode[index] || '';
+                      const isCurrent = otpCode.length === index;
+                      return (
+                        <View
+                          key={index}
+                          style={[
+                            styles.otpBox,
+                            char ? styles.otpBoxFilled : null,
+                            isCurrent ? styles.otpBoxActive : null,
+                          ]}
+                        >
+                          <Text style={styles.otpBoxText}>{char}</Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+
+                  <TextInput
+                    ref={otpInputRef}
+                    style={styles.otpHiddenInput}
+                    value={otpCode}
+                    onChangeText={handleOtpChange}
+                    keyboardType="number-pad"
+                    maxLength={6}
+                    textContentType="oneTimeCode"
+                    autoFocus={true}
+                    accessibilityLabel="Enter 6-digit verification code"
+                    accessibilityHint="Type the code sent to your email"
+                  />
+                </View>
+
+                {otpError && (
+                  <View style={styles.errorBox}>
+                    <Ionicons name="alert-circle" size={16} color="#dc2626" />
+                    <Text style={styles.errorText}>{otpError}</Text>
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  style={[
+                    styles.submitBtn,
+                    otpLoading && styles.submitBtnLoading,
+                    otpCode.length < 6 && { opacity: 0.6 },
+                  ]}
+                  onPress={() => verifyOtpCode(otpCode)}
+                  activeOpacity={0.88}
+                  disabled={otpLoading || otpCode.length < 6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Verify and continue"
+                  accessibilityState={{ disabled: otpLoading || otpCode.length < 6 }}
+                >
+                  {otpLoading ? (
+                    <ActivityIndicator size="small" color="white" />
+                  ) : (
+                    <>
+                      <Text style={styles.submitText}>Verify & Continue</Text>
+                      <Ionicons name="arrow-forward" size={18} color="white" />
+                    </>
+                  )}
+                </TouchableOpacity>
+
+                <View style={{ alignItems: 'center', marginTop: 18 }}>
+                  <TouchableOpacity
+                    onPress={handleResendOtp}
+                    disabled={resendCooldown > 0 || resendLoading}
+                    style={{ paddingVertical: 8, paddingHorizontal: 12 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={resendCooldown > 0 ? `Resend code in ${resendCooldown} seconds` : 'Resend verification code'}
+                  >
+                    {resendLoading ? (
+                      <ActivityIndicator size="small" color={colors.maroon} />
+                    ) : (
+                      <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textSecondary }}>
+                        Didn't receive the code?{' '}
+                        <Text style={{ fontFamily: fonts.bold, color: resendCooldown > 0 ? colors.textTertiary : colors.maroon }}>
+                          {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend Code'}
+                        </Text>
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => { setShowOtp(false); setOtpError(null); }}
+                    style={{ marginTop: 6, paddingVertical: 8 }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Change email address"
+                  >
+                    <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: colors.maroon }}>
+                      Change email address
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          ) : (
+            <>
+              <Text style={styles.h1}>
+                {mode === 'signup'
+                  ? `Create your account${userName ? `, ${userName}` : ''}`
+                  : 'Welcome back'}
+              </Text>
           <Text style={styles.subtitle}>
             {mode === 'signup' ? 'Build your study identity in seconds.' : 'Sign in to pick up where you left off.'}
           </Text>
@@ -344,6 +637,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                 placeholderTextColor={colors.textTertiary}
                 value={displayName}
                 onChangeText={setDisplayName}
+                accessibilityLabel="Full name"
               />
             </View>
           )}
@@ -358,6 +652,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
               onChangeText={(t) => { setEmail(t); setError(null); }}
               keyboardType="email-address"
               autoCapitalize="none"
+              accessibilityLabel="Email address"
             />
           </View>
 
@@ -371,12 +666,50 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                 value={password}
                 onChangeText={(t) => { setPassword(t); setError(null); }}
                 secureTextEntry={!showPassword}
+                accessibilityLabel="Password"
               />
-              <TouchableOpacity onPress={() => setShowPassword(!showPassword)} style={styles.eyeBtn}>
+              <TouchableOpacity onPress={() => setShowPassword(!showPassword)} style={styles.eyeBtn} accessibilityRole="button" accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}>
                 <Ionicons name={showPassword ? 'eye-off' : 'eye'} size={18} color={colors.textTertiary} />
               </TouchableOpacity>
             </View>
           </View>
+
+          {/* H-2: Forgot Password link (sign-in mode only) */}
+          {mode === 'signin' && (
+            <View style={{ marginTop: 4, marginBottom: 8 }}>
+              <TouchableOpacity onPress={() => { setShowForgotPassword(!showForgotPassword); setForgotPasswordMessage(null); }}>
+                <Text style={{ color: colors.maroon, fontSize: 13, fontFamily: fonts.medium, textAlign: 'right' }}>
+                  Forgot Password?
+                </Text>
+              </TouchableOpacity>
+              {showForgotPassword && (
+                <View style={{ marginTop: 10, padding: 14, backgroundColor: colors.bgSecondary, borderRadius: 12, borderWidth: 1, borderColor: colors.warmBorder }}>
+                  <Text style={{ color: colors.textSecondary, fontSize: 13, fontFamily: fonts.regular, marginBottom: 10 }}>
+                    We'll send a reset link to: {email.trim() || '(enter your email above)'}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={handleForgotPassword}
+                    disabled={forgotPasswordLoading || forgotPasswordCooldown > 0}
+                    style={{
+                      backgroundColor: forgotPasswordCooldown > 0 ? colors.warmBorder : colors.maroon,
+                      paddingVertical: 10,
+                      borderRadius: 10,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Text style={{ color: '#fff', fontFamily: fonts.semiBold, fontSize: 14 }}>
+                      {forgotPasswordLoading ? 'Sending...' : forgotPasswordCooldown > 0 ? `Resend in ${forgotPasswordCooldown}s` : 'Send Reset Link'}
+                    </Text>
+                  </TouchableOpacity>
+                  {forgotPasswordMessage && (
+                    <Text style={{ color: forgotPasswordMessage.includes('sent') ? '#4CAF50' : '#dc2626', fontSize: 12, fontFamily: fonts.regular, marginTop: 8, textAlign: 'center' }}>
+                      {forgotPasswordMessage}
+                    </Text>
+                  )}
+                </View>
+              )}
+            </View>
+          )}
 
           {mode === 'signup' && (
             <View style={styles.field}>
@@ -388,6 +721,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                 value={confirmPassword}
                 onChangeText={(t) => { setConfirmPassword(t); setError(null); }}
                 secureTextEntry
+                accessibilityLabel="Confirm password"
               />
             </View>
           )}
@@ -398,17 +732,23 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                 style={styles.checkboxRow}
                 onPress={() => setConfirmedAge(!confirmedAge)}
                 activeOpacity={0.7}
+                accessibilityRole="checkbox"
+                accessibilityLabel="I am 13 years of age or older"
+                accessibilityState={{ checked: confirmedAge }}
               >
                 <View style={[styles.checkbox, confirmedAge && styles.checkboxChecked]}>
                   {confirmedAge && <Ionicons name="checkmark" size={14} color="white" />}
                 </View>
-                <Text style={styles.checkboxLabel}>I am 16 years of age or older</Text>
+                <Text style={styles.checkboxLabel}>I am 13 years of age or older</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 style={styles.checkboxRow}
                 onPress={() => setAgreedToPrivacy(!agreedToPrivacy)}
                 activeOpacity={0.7}
+                accessibilityRole="checkbox"
+                accessibilityLabel="I agree to the Privacy Policy"
+                accessibilityState={{ checked: agreedToPrivacy }}
               >
                 <View style={[styles.checkbox, agreedToPrivacy && styles.checkboxChecked]}>
                   {agreedToPrivacy && <Ionicons name="checkmark" size={14} color="white" />}
@@ -423,6 +763,9 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                 style={styles.checkboxRow}
                 onPress={() => setAgreedToTerms(!agreedToTerms)}
                 activeOpacity={0.7}
+                accessibilityRole="checkbox"
+                accessibilityLabel="I agree to the Terms of Service"
+                accessibilityState={{ checked: agreedToTerms }}
               >
                 <View style={[styles.checkbox, agreedToTerms && styles.checkboxChecked]}>
                   {agreedToTerms && <Ionicons name="checkmark" size={14} color="white" />}
@@ -441,6 +784,9 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                 style={styles.checkboxRow}
                 onPress={() => setAgreedToTerms(!agreedToTerms)}
                 activeOpacity={0.7}
+                accessibilityRole="checkbox"
+                accessibilityLabel="I agree to the Terms of Service"
+                accessibilityState={{ checked: agreedToTerms }}
               >
                 <View style={[styles.checkbox, agreedToTerms && styles.checkboxChecked]}>
                   {agreedToTerms && <Ionicons name="checkmark" size={14} color="white" />}
@@ -458,6 +804,19 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
               <Ionicons name="alert-circle" size={16} color="#dc2626" />
               <Text style={styles.errorText}>{error}</Text>
             </View>
+          )}
+
+          {showUnconfirmedPrompt && mode === 'signin' && (
+            <TouchableOpacity
+              style={styles.unconfirmedBtn}
+              onPress={() => {
+                setShowOtp(true);
+                setOtpCode('');
+                setOtpError(null);
+              }}
+            >
+              <Text style={styles.unconfirmedBtnText}>Enter 6-digit confirmation code →</Text>
+            </TouchableOpacity>
           )}
 
           {/* Privacy Policy Modal */}
@@ -632,6 +991,9 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
             onPress={handleAuth}
             activeOpacity={0.88}
             disabled={loading}
+            accessibilityRole="button"
+            accessibilityLabel={mode === 'signup' ? 'Create Account' : 'Sign In'}
+            accessibilityState={{ disabled: loading }}
           >
             {loading ? (
               <ActivityIndicator size="small" color="white" />
@@ -643,6 +1005,24 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
             )}
           </TouchableOpacity>
 
+          <View style={styles.socialDividerRow}>
+            <View style={styles.socialDividerLine} />
+            <Text style={styles.socialDividerText}>or</Text>
+            <View style={styles.socialDividerLine} />
+          </View>
+
+          <View style={styles.socialButtonsContainer}>
+            {Platform.OS === 'ios' && (
+              <AppleSignInButton
+                onSuccess={() => onSignIn(profilePicture, undefined, false)}
+              />
+            )}
+            <GoogleSignInButton
+              style={Platform.OS === 'ios' ? { marginTop: 10 } : undefined}
+              onSuccess={() => onSignIn(profilePicture, undefined, false)}
+            />
+          </View>
+
           {signInOnly && onGoToSignUp && (
             <TouchableOpacity style={{ alignItems: 'center', marginTop: 20, paddingVertical: 8 }} onPress={onGoToSignUp}>
               <Text style={{ fontSize: 13, fontFamily: fonts.regular, color: colors.textSecondary }}>
@@ -650,6 +1030,8 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                 <Text style={{ fontFamily: fonts.bold, color: colors.maroon }}>Create an account</Text>
               </Text>
             </TouchableOpacity>
+          )}
+            </>
           )}
         </Animated.View>
       </ScrollView>
@@ -877,5 +1259,117 @@ const styles = StyleSheet.create({
   privacyModalBody: {
     fontSize: 13, fontFamily: fonts.regular, color: colors.textSecondary,
     lineHeight: 21, marginBottom: 4,
+  },
+
+  // OTP Verification Styles
+  otpHeaderCard: {
+    marginBottom: 6,
+  },
+  otpIconBadge: {
+    width: 60,
+    height: 60,
+    borderRadius: 20,
+    backgroundColor: '#FFF0E5',
+    borderWidth: 2,
+    borderColor: '#F0D8C8',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  otpCard: {
+    backgroundColor: 'white',
+    borderRadius: 28,
+    borderWidth: 2,
+    borderColor: '#F0E0D0',
+    padding: 22,
+    marginTop: 8,
+    marginBottom: 20,
+  },
+  otpInstructions: {
+    fontSize: 13,
+    fontFamily: fonts.regular,
+    color: colors.textSecondary,
+    marginBottom: 18,
+    lineHeight: 19,
+  },
+  otpInputContainer: {
+    position: 'relative',
+    marginBottom: 18,
+  },
+  otpBoxesRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  otpBox: {
+    flex: 1,
+    height: 56,
+    borderRadius: 16,
+    borderWidth: 2,
+    borderColor: '#F0E0D0',
+    backgroundColor: '#FFFBF7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  otpBoxFilled: {
+    borderColor: colors.maroon,
+    backgroundColor: 'white',
+  },
+  otpBoxActive: {
+    borderColor: colors.maroon,
+    backgroundColor: '#FFF5ED',
+    borderWidth: 2.5,
+  },
+  otpBoxText: {
+    fontSize: 22,
+    fontFamily: fonts.bold,
+    color: colors.textPrimary,
+  },
+  otpHiddenInput: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    opacity: 0.01,
+    fontSize: 1,
+    color: 'transparent',
+  },
+  unconfirmedBtn: {
+    marginTop: 8,
+    marginBottom: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    backgroundColor: '#FFF0E5',
+    borderWidth: 1.5,
+    borderColor: '#F0D8C8',
+    alignItems: 'center',
+  },
+  unconfirmedBtnText: {
+    fontSize: 13,
+    fontFamily: fonts.bold,
+    color: colors.maroon,
+  },
+  socialDividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginVertical: 18,
+    gap: 12,
+  },
+  socialDividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: '#E8D5C4',
+  },
+  socialDividerText: {
+    fontSize: 12,
+    fontFamily: fonts.semiBold,
+    color: colors.textTertiary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  socialButtonsContainer: {
+    width: '100%',
   },
 });

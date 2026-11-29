@@ -19,7 +19,7 @@ import { colors, fonts } from '../theme';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 
 import { supabase } from '../lib/supabase';
-import { uploadAvatar } from '../lib/storage';
+import { uploadAvatar, deleteUserNotes } from '../lib/storage';
 import { normalizeSchoolName } from '../lib/schoolUtils';
 import type { UserData, ClassData, FriendData } from '../types';
 import { Session } from '@supabase/supabase-js';
@@ -54,9 +54,14 @@ function SchoolEditField({ value, onChange, onSave, saveScale, saveSpinInterp }:
     useEffect(() => {
         (async () => {
             try {
+                // Fetch only the school column with a limit to avoid
+                // pulling every profile row from the database (H-4 fix).
+                // Ideally this should be a dedicated Supabase RPC or view
+                // that returns DISTINCT school names server-side.
                 const { data } = await supabase
                     .from('profiles')
-                    .select('school, schools');
+                    .select('school, schools')
+                    .limit(200);
                 if (data) {
                     const allNames: string[] = [];
                     for (const row of data) {
@@ -167,6 +172,7 @@ export function ProfileScreen({
     const [editingField, setEditingField] = useState<string | null>(null);
 
     const [uploadingAvatar, setUploadingAvatar] = useState(false);
+    const [pickingImage, setPickingImage] = useState(false);
     const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
     const usernameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -253,15 +259,20 @@ export function ProfileScreen({
             Alert.alert('Permission Needed', 'Please allow access to your photo library in Settings.');
             return;
         }
-        const result = await ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ['images'],
-            allowsEditing: true,
-            aspect: [1, 1],
-            quality: 0.7,
-            allowsMultipleSelection: false,
-        });
-        if (!result.canceled && result.assets[0]?.uri) {
-            await handlePickedImage(result.assets[0].uri);
+        setPickingImage(true);
+        try {
+            const result = await ImagePicker.launchImageLibraryAsync({
+                mediaTypes: ['images'],
+                allowsEditing: true,
+                aspect: [1, 1],
+                quality: 0.7,
+                allowsMultipleSelection: false,
+            });
+            if (!result.canceled && result.assets[0]?.uri) {
+                await handlePickedImage(result.assets[0].uri);
+            }
+        } finally {
+            setPickingImage(false);
         }
     };
 
@@ -308,23 +319,45 @@ export function ProfileScreen({
             }
         }
 
-        const updates: Partial<UserData> = {};
-        if (field === 'name') updates.name = editName.trim();
-        if (field === 'username') updates.username = editUsername.trim().toLowerCase();
-        if (field === 'email') updates.email = editEmail.trim().toLowerCase();
-        if (field === 'grade') updates.grade = editGrade.trim();
-        if (field === 'school') {
-            const newSchool = normalizeSchoolName(editSchool);
-            // Replace the school being edited, or add if new
-            const existingSchools = userData.schools || [];
-            if (!existingSchools.includes(newSchool) && newSchool) {
-                updates.schools = [...existingSchools, newSchool];
-                if (!userData.primarySchool) updates.primarySchool = newSchool;
+        // For email changes, trigger Supabase Auth confirmation email
+        if (field === 'email') {
+            const newEmail = editEmail.trim().toLowerCase();
+            if (newEmail && newEmail !== userData.email) {
+                try {
+                    const { error } = await supabase.auth.updateUser({ email: newEmail });
+                    if (error) {
+                        Alert.alert('Error', error.message || 'Could not update email. Please try again.');
+                        return;
+                    }
+                    Alert.alert(
+                        'Check Your Inbox',
+                        'We sent a confirmation link to your new email address. Please confirm it to complete the change.'
+                    );
+                } catch (e) {
+                    Alert.alert('Error', 'Something went wrong. Please try again.');
+                    return;
+                }
             }
-        }
+            setEditingField(null);
+            // Don't update local profile email yet — it will update after confirmation
+        } else {
+            const updates: Partial<UserData> = {};
+            if (field === 'name') updates.name = editName.trim();
+            if (field === 'username') updates.username = editUsername.trim().toLowerCase();
+            if (field === 'grade') updates.grade = editGrade.trim();
+            if (field === 'school') {
+                const newSchool = normalizeSchoolName(editSchool);
+                // Replace the school being edited, or add if new
+                const existingSchools = userData.schools || [];
+                if (!existingSchools.includes(newSchool) && newSchool) {
+                    updates.schools = [...existingSchools, newSchool];
+                    if (!userData.primarySchool) updates.primarySchool = newSchool;
+                }
+            }
 
-        setEditingField(null);
-        await onUpdateProfile(updates);
+            setEditingField(null);
+            await onUpdateProfile(updates);
+        }
 
         // Save button fold-in: scale pop + rotation
         saveScale.setValue(0.3);
@@ -360,6 +393,56 @@ export function ProfileScreen({
             { text: 'Cancel', style: 'cancel' },
             { text: 'Log Out', style: 'destructive', onPress: onLogout },
         ]);
+    };
+
+    const handleDeleteAccount = () => {
+        Alert.alert(
+            'Delete Account',
+            'This will permanently delete your account and all your data. This action cannot be undone.',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                    text: 'Delete My Account',
+                    style: 'destructive',
+                    onPress: () => {
+                        Alert.alert(
+                            'Are you absolutely sure?',
+                            'All your classes, notes, messages, and profile data will be permanently deleted.',
+                            [
+                                { text: 'Go Back', style: 'cancel' },
+                                {
+                                    text: 'Yes, Delete Everything',
+                                    style: 'destructive',
+                                    onPress: async () => {
+                                        try {
+                                            const { data: authData } = await supabase.auth.getUser();
+                                            const userId = authData?.user?.id;
+                                            if (userId) {
+                                                // Delete user's private note files from storage
+                                                await deleteUserNotes(userId);
+                                                // Delete user's classes
+                                                await supabase.from('user_classes').delete().eq('user_id', userId);
+                                                // Delete user's messages
+                                                await supabase.from('messages').delete().or(`sender_id.eq.${userId},receiver_id.eq.${userId}`);
+                                                // Delete user's friend requests
+                                                await supabase.from('friend_requests').delete().or(`from_id.eq.${userId},to_id.eq.${userId}`);
+                                                // Delete user's profile
+                                                await supabase.from('profiles').delete().eq('id', userId);
+                                            }
+                                            // Sign out (this will reset the app state)
+                                            onLogout();
+                                        } catch (e) {
+                                            console.log('Account deletion error:', e);
+                                            Alert.alert('Error', 'There was an issue deleting your account. Please contact support@mycitadel.us for help.');
+                                        }
+                                    },
+                                },
+                            ]
+                        );
+                    },
+                },
+            ]
+        );
     };
 
     // Fetch real schoolmates from Supabase (including self for accurate count)
@@ -405,7 +488,7 @@ export function ProfileScreen({
                 {/* Header */}
                 <Animated.View style={{ opacity: headerFade, transform: [{ translateY: headerSlide }] }}>
                     <View style={styles.topRow}>
-                        <AnimatedPressable onPress={onBack} style={styles.backBtn} scaleDown={0.88}>
+                        <AnimatedPressable onPress={onBack} style={styles.backBtn} scaleDown={0.88} accessibilityRole="button" accessibilityLabel="Go back">
                             <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
                         </AnimatedPressable>
                         <Text style={styles.pageTitle}>Profile</Text>
@@ -414,7 +497,7 @@ export function ProfileScreen({
 
                     {/* Avatar & Basic Info */}
                     <View style={styles.avatarSection}>
-                        <TouchableOpacity style={styles.avatarWrap} onPress={pickProfilePicture} disabled={uploadingAvatar}>
+                        <TouchableOpacity style={styles.avatarWrap} onPress={pickProfilePicture} disabled={uploadingAvatar} accessibilityRole="button" accessibilityLabel="Change profile picture">
                             {userData.profilePicture ? (
                                 <Image source={{ uri: userData.profilePicture }} style={styles.avatar} />
                             ) : (
@@ -470,7 +553,7 @@ export function ProfileScreen({
                     <View style={styles.card}>
 
                         {/* Name */}
-                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('name')}>
+                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('name')} accessibilityRole="button" accessibilityLabel="Edit name">
                             <View style={styles.infoIcon}><Ionicons name="person-outline" size={18} color={colors.maroon} /></View>
                             <View style={styles.infoContent}>
                                 <Text style={styles.infoLabel}>Name</Text>
@@ -493,7 +576,7 @@ export function ProfileScreen({
                         <View style={styles.separator} />
 
                         {/* Username */}
-                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('username')}>
+                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('username')} accessibilityRole="button" accessibilityLabel="Edit username">
                             <View style={styles.infoIcon}><Ionicons name="at-outline" size={18} color={colors.maroon} /></View>
                             <View style={styles.infoContent}>
                                 <Text style={styles.infoLabel}>Username</Text>
@@ -536,7 +619,7 @@ export function ProfileScreen({
                         <View style={styles.separator} />
 
                         {/* Email */}
-                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('email')}>
+                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('email')} accessibilityRole="button" accessibilityLabel="Edit email">
                             <View style={styles.infoIcon}><Ionicons name="mail-outline" size={18} color={colors.maroon} /></View>
                             <View style={styles.infoContent}>
                                 <Text style={styles.infoLabel}>Email</Text>
@@ -559,7 +642,7 @@ export function ProfileScreen({
                         <View style={styles.separator} />
 
                         {/* Grade */}
-                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('grade')}>
+                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('grade')} accessibilityRole="button" accessibilityLabel="Edit grade">
                             <View style={styles.infoIcon}><Ionicons name="school-outline" size={18} color={colors.maroon} /></View>
                             <View style={styles.infoContent}>
                                 <Text style={styles.infoLabel}>Grade / Year</Text>
@@ -710,7 +793,7 @@ export function ProfileScreen({
                     {/* Settings */}
                     <Text style={styles.sectionTitle}>Settings</Text>
                     <View style={styles.card}>
-                        <TouchableOpacity style={styles.menuRow} onPress={onReplayTutorial}>
+                        <TouchableOpacity style={styles.menuRow} onPress={onReplayTutorial} accessibilityRole="button" accessibilityLabel="Replay Tutorial">
                             <View style={styles.infoIcon}><Ionicons name="play-circle-outline" size={18} color={colors.maroon} /></View>
                             <Text style={styles.menuLabel}>Replay Tutorial</Text>
                             <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
@@ -720,7 +803,7 @@ export function ProfileScreen({
                     {/* More Options */}
                     <Text style={styles.sectionTitle}>More</Text>
                     <View style={styles.card}>
-                        <TouchableOpacity style={styles.menuRow} onPress={() => onInfoPage?.('help')}>
+                        <TouchableOpacity style={styles.menuRow} onPress={() => onInfoPage?.('help')} accessibilityRole="button" accessibilityLabel="Help and Support">
                             <View style={styles.infoIcon}><Ionicons name="help-circle-outline" size={18} color={colors.maroon} /></View>
                             <Text style={styles.menuLabel}>Help & Support</Text>
                             <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
@@ -728,7 +811,7 @@ export function ProfileScreen({
 
                         <View style={styles.separator} />
 
-                        <TouchableOpacity style={styles.menuRow} onPress={() => onInfoPage?.('terms')}>
+                        <TouchableOpacity style={styles.menuRow} onPress={() => onInfoPage?.('terms')} accessibilityRole="button" accessibilityLabel="Terms of Service">
                             <View style={styles.infoIcon}><Ionicons name="document-text-outline" size={18} color={colors.maroon} /></View>
                             <Text style={styles.menuLabel}>Terms of Service</Text>
                             <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
@@ -736,7 +819,7 @@ export function ProfileScreen({
 
                         <View style={styles.separator} />
 
-                        <TouchableOpacity style={styles.menuRow} onPress={() => onInfoPage?.('privacy')}>
+                        <TouchableOpacity style={styles.menuRow} onPress={() => onInfoPage?.('privacy')} accessibilityRole="button" accessibilityLabel="Privacy Policy">
                             <View style={styles.infoIcon}><Ionicons name="shield-outline" size={18} color={colors.maroon} /></View>
                             <Text style={styles.menuLabel}>Privacy Policy</Text>
                             <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
@@ -744,7 +827,7 @@ export function ProfileScreen({
 
                         <View style={styles.separator} />
 
-                        <TouchableOpacity style={styles.menuRow} onPress={onShareApp}>
+                        <TouchableOpacity style={styles.menuRow} onPress={onShareApp} accessibilityRole="button" accessibilityLabel="Share with Friends">
                             <View style={styles.infoIcon}><Ionicons name="share-social-outline" size={18} color={colors.maroon} /></View>
                             <Text style={styles.menuLabel}>Share with Friends</Text>
                             <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
@@ -752,10 +835,26 @@ export function ProfileScreen({
                     </View>
 
                     {/* Log Out */}
-                    <AnimatedPressable style={styles.logoutBtn} onPress={handleLogout} scaleDown={0.96}>
+                    <AnimatedPressable style={styles.logoutBtn} onPress={handleLogout} scaleDown={0.96} accessibilityRole="button" accessibilityLabel="Log Out">
                         <Ionicons name="log-out-outline" size={18} color="#dc2626" />
                         <Text style={styles.logoutText}>Log Out</Text>
                     </AnimatedPressable>
+
+                    {/* Delete Account */}
+                    <TouchableOpacity
+                        style={{
+                            alignItems: 'center',
+                            marginTop: 20,
+                            paddingVertical: 12,
+                        }}
+                        onPress={handleDeleteAccount}
+                        accessibilityRole="button"
+                        accessibilityLabel="Delete Account"
+                    >
+                        <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textTertiary }}>
+                            Delete Account
+                        </Text>
+                    </TouchableOpacity>
 
                     {/* Version */}
                     <Text style={styles.versionText}>Citadel v1.0.0</Text>
@@ -794,6 +893,15 @@ export function ProfileScreen({
                         <Text style={{ color: 'white', fontFamily: fonts.bold, fontSize: 13 }}>Saved!</Text>
                     </View>
                 </Animated.View>
+            )}
+
+            {pickingImage && (
+                <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.3)', alignItems: 'center', justifyContent: 'center', zIndex: 9999 }}>
+                    <View style={{ backgroundColor: 'white', borderRadius: 20, padding: 24, alignItems: 'center', gap: 12 }}>
+                        <ActivityIndicator size="large" color={colors.maroon} />
+                        <Text style={{ fontSize: 14, fontFamily: fonts.medium, color: colors.textPrimary }}>Opening photos...</Text>
+                    </View>
+                </View>
             )}
         </View>
     );

@@ -10,6 +10,11 @@ interface AnimatedPressableProps {
     scaleDown?: number;
     /** Whether the component is disabled */
     disabled?: boolean;
+    /** Accessibility props */
+    accessibilityLabel?: string;
+    accessibilityRole?: 'button' | 'link' | 'tab' | 'menuitem' | 'none';
+    accessibilityHint?: string;
+    accessibilityState?: { disabled?: boolean; selected?: boolean; checked?: boolean | 'mixed'; busy?: boolean; expanded?: boolean };
 }
 
 export function AnimatedPressable({
@@ -19,6 +24,10 @@ export function AnimatedPressable({
     children,
     scaleDown = 0.95,
     disabled = false,
+    accessibilityLabel,
+    accessibilityRole,
+    accessibilityHint,
+    accessibilityState,
 }: AnimatedPressableProps) {
     const scale = useRef(new Animated.Value(1)).current;
 
@@ -43,7 +52,7 @@ export function AnimatedPressable({
     // Extract flex from style so Pressable wrapper also flexes properly
     const flatStyle = StyleSheet.flatten(style) || {};
     const { flex, flexGrow, flexShrink, flexBasis, alignSelf, ...innerStyle } = flatStyle as ViewStyle;
-    const wrapperStyle: ViewStyle = {};
+    const wrapperStyle: any = {};
     if (flex !== undefined) wrapperStyle.flex = flex;
     if (flexGrow !== undefined) wrapperStyle.flexGrow = flexGrow;
     if (flexShrink !== undefined) wrapperStyle.flexShrink = flexShrink;
@@ -58,6 +67,10 @@ export function AnimatedPressable({
             onPressOut={handlePressOut}
             disabled={disabled}
             style={wrapperStyle}
+            accessibilityLabel={accessibilityLabel}
+            accessibilityRole={accessibilityRole}
+            accessibilityHint={accessibilityHint}
+            accessibilityState={accessibilityState}
         >
             <Animated.View style={[innerStyle, { transform: [{ scale }] }]}>
                 {children}

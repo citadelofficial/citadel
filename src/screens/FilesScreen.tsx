@@ -22,6 +22,7 @@ import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { FormattedText } from '../components/FormattedText';
 import { colors, fonts } from '../theme';
 import { mergeNotesWithAI, generateNoteSummary } from '../lib/gemini';
+import { getNoteSignedUrls, deleteNoteFiles } from '../lib/storage';
 import type { ClassData, FileData, UnitData } from '../types';
 
 interface Props {
@@ -108,13 +109,56 @@ export function FilesScreen({
   const [aiSummaryError, setAiSummaryError] = useState<string | null>(null);
   const summaryCache = useRef<Record<number, string[]>>({});
 
+  // Signed URLs cache for private note images
+  const [signedUrlMap, setSignedUrlMap] = useState<Record<string, string>>({});
+
+  // Resolve and refresh signed URLs for private files in the 'notes' bucket
+  useEffect(() => {
+    let isMounted = true;
+    const pathsToResolve = new Set<string>();
+
+    files.forEach((f) => {
+      if (f.thumbnail) pathsToResolve.add(f.thumbnail);
+      if (f.pageImages) f.pageImages.forEach((p) => pathsToResolve.add(p));
+    });
+
+    if (pathsToResolve.size === 0) return;
+
+    const fetchUrls = () => {
+      getNoteSignedUrls(Array.from(pathsToResolve), 3600).then((urls) => {
+        if (isMounted && Object.keys(urls).length > 0) {
+          setSignedUrlMap((prev) => ({ ...prev, ...urls }));
+        }
+      });
+    };
+
+    fetchUrls();
+
+    // Refresh signed URLs every 50 minutes so they remain valid while screen is open
+    const refreshInterval = setInterval(fetchUrls, 50 * 60 * 1000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(refreshInterval);
+    };
+  }, [files]);
+
+  const resolveImageUri = useCallback((rawUri?: string | null): string => {
+    if (!rawUri) return '';
+    return signedUrlMap[rawUri] || rawUri;
+  }, [signedUrlMap]);
+
   // Memoize page images for stable FlatList data
   const allPages = useMemo(() => {
     if (!selectedFile) return [];
-    if (selectedFile.pageImages && selectedFile.pageImages.length > 0) return selectedFile.pageImages;
-    if (selectedFile.source !== 'document' && selectedFile.thumbnail) return [selectedFile.thumbnail];
-    return [];
-  }, [selectedFile?.id, selectedFile?.pageImages, selectedFile?.thumbnail, selectedFile?.source]);
+    let pages: string[] = [];
+    if (selectedFile.pageImages && selectedFile.pageImages.length > 0) {
+      pages = selectedFile.pageImages;
+    } else if (selectedFile.source !== 'document' && selectedFile.thumbnail) {
+      pages = [selectedFile.thumbnail];
+    }
+    return pages.map((p) => resolveImageUri(p));
+  }, [selectedFile?.id, selectedFile?.pageImages, selectedFile?.thumbnail, selectedFile?.source, resolveImageUri]);
 
   // Batch select
   const [batchMode, setBatchMode] = useState(false);
@@ -216,6 +260,14 @@ export function FilesScreen({
             const filesToDelete = files.filter((f) => selectedFileIds.includes(f.id));
             const titlesToRemove = new Set(filesToDelete.map((f) => f.previewTitle));
             const namesToRemove = new Set(filesToDelete.map((f) => f.name.replace(/\.[^/.]+$/, '')));
+
+            // Delete storage objects from private 'notes' bucket
+            const pathsToDelete: string[] = [];
+            filesToDelete.forEach((f) => {
+              if (f.thumbnail) pathsToDelete.push(f.thumbnail);
+              if (f.pageImages) pathsToDelete.push(...f.pageImages);
+            });
+            deleteNoteFiles(pathsToDelete);
 
             updateCurrentClass((cls) => ({
               ...cls,
@@ -517,6 +569,12 @@ export function FilesScreen({
           text: 'Delete',
           style: 'destructive',
           onPress: () => {
+            // Delete storage objects from private 'notes' bucket
+            const pathsToDelete: string[] = [];
+            if (selectedFile.thumbnail) pathsToDelete.push(selectedFile.thumbnail);
+            if (selectedFile.pageImages) pathsToDelete.push(...selectedFile.pageImages);
+            deleteNoteFiles(pathsToDelete);
+
             updateCurrentClass((cls) => ({
               ...cls,
               files: cls.files.filter((file) => file.id !== selectedFile.id),
@@ -548,14 +606,14 @@ export function FilesScreen({
       <View style={styles.container}>
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
           <View style={styles.header}>
-            <TouchableOpacity onPress={() => setSelectedFile(null)} style={styles.backBtn}>
+            <TouchableOpacity onPress={() => setSelectedFile(null)} style={styles.backBtn} accessibilityRole="button" accessibilityLabel="Go back">
               <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
             </TouchableOpacity>
             <View style={styles.headerRight}>
-              <TouchableOpacity style={styles.iconBtn} onPress={shareFile}>
+              <TouchableOpacity style={styles.iconBtn} onPress={shareFile} accessibilityRole="button" accessibilityLabel="Share file">
                 <Ionicons name="share-outline" size={20} color={colors.textPrimary} />
               </TouchableOpacity>
-              <TouchableOpacity style={styles.iconBtn} onPress={openFileMenu}>
+              <TouchableOpacity style={styles.iconBtn} onPress={openFileMenu} accessibilityRole="button" accessibilityLabel="More options">
                 <Ionicons name="ellipsis-horizontal" size={20} color={colors.textPrimary} />
               </TouchableOpacity>
             </View>
@@ -1229,7 +1287,7 @@ export function FilesScreen({
                       <TouchableOpacity
                         onPress={() => {
                           if (file.source === 'camera' && file.thumbnail && !batchMode && !failedThumbnails.has(file.id)) {
-                            setViewingImage(file.thumbnail);
+                            setViewingImage(resolveImageUri(file.thumbnail));
                           }
                         }}
                         disabled={batchMode || file.source !== 'camera' || failedThumbnails.has(file.id)}
@@ -1240,7 +1298,7 @@ export function FilesScreen({
                           </View>
                         ) : (
                           <Image
-                            source={{ uri: file.thumbnail }}
+                            source={{ uri: resolveImageUri(file.thumbnail) }}
                             style={styles.fileRowThumb}
                             onError={() => onThumbnailError(file.id)}
                           />
@@ -1303,7 +1361,7 @@ export function FilesScreen({
                   <TouchableOpacity
                     onPress={() => {
                       if (file.source === 'camera' && file.thumbnail && !batchMode && !failedThumbnails.has(file.id)) {
-                        setViewingImage(file.thumbnail);
+                        setViewingImage(resolveImageUri(file.thumbnail));
                       }
                     }}
                     disabled={batchMode || file.source !== 'camera' || failedThumbnails.has(file.id)}
@@ -1314,7 +1372,7 @@ export function FilesScreen({
                       </View>
                     ) : (
                       <Image
-                        source={{ uri: file.thumbnail }}
+                        source={{ uri: resolveImageUri(file.thumbnail) }}
                         style={styles.fileRowThumb}
                         onError={() => onThumbnailError(file.id)}
                       />

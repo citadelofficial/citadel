@@ -23,7 +23,9 @@ import { supabase } from './src/lib/supabase';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts } from './src/theme';
 import { uploadAvatar } from './src/lib/storage';
+import { signOutFromGoogle } from './src/lib/googleAuth';
 import { Session } from '@supabase/supabase-js';
+import { sortClassesByBlock, resolveClassImage } from './src/data/classImages';
 
 const SUPPORT_EMAIL = 'my.citadel.official@gmail.com';
 
@@ -242,6 +244,63 @@ export default function App() {
       })
       .subscribe();
 
+    // Subscribe to class_code_registry for join notifications
+    const classJoinChannel = supabase.channel('class-join-notifications')
+      .on('postgres_changes', {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'class_code_registry',
+      }, async (payload: any) => {
+        const entry = payload.new;
+        if (!entry || entry.owner_id === userId) return;
+
+        // Check if this class code matches any of the user's classes
+        const userClassCodes = classes.map(c => c.classCode?.replace(/[^A-Za-z0-9]/g, '').toUpperCase()).filter(Boolean);
+        const entryCode = (entry.class_code || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        if (!userClassCodes.includes(entryCode)) return;
+
+        // Look up who joined
+        try {
+          const { data: joinerProfile } = await supabase
+            .from('profiles')
+            .select('display_name, username')
+            .eq('id', entry.owner_id)
+            .single();
+
+          const joinerName = joinerProfile?.display_name || joinerProfile?.username || 'Someone';
+          const cd = typeof entry.class_data === 'string' ? JSON.parse(entry.class_data) : entry.class_data;
+          const classTitle = cd?.title || 'a class';
+
+          setMessageNotification({ senderName: joinerName, text: `joined ${classTitle}` });
+          setTimeout(() => setMessageNotification(null), 4000);
+        } catch {}
+      })
+      .subscribe();
+
+    // Subscribe to study_sessions for session notifications
+    const sessionsChannel = supabase.channel('study-sessions-realtime')
+      .on('postgres_changes', {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'study_sessions',
+      }, async (payload: any) => {
+        const session_entry = payload.new;
+        if (!session_entry || session_entry.user_id === userId) return;
+
+        // Check if the session's course matches any of the user's classes
+        const userClassTitles = classes.map(c => c.title.toLowerCase());
+        if (!userClassTitles.includes((session_entry.course || '').toLowerCase())) return;
+
+        // Show notification
+        const creatorName = session_entry.attendee_names?.[0] || 'Someone';
+        setMessageNotification({
+          senderName: creatorName,
+          text: `scheduled a study session for ${session_entry.course}`,
+        });
+        setTimeout(() => setMessageNotification(null), 4000);
+      })
+      .subscribe();
+
     // Refresh everything when app comes back to foreground
     const appStateListener = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active' && sessionRef.current?.user?.id) {
@@ -267,6 +326,8 @@ export default function App() {
       supabase.removeChannel(ciChannel);
       supabase.removeChannel(friendsChannel);
       supabase.removeChannel(msgChannel);
+      supabase.removeChannel(classJoinChannel);
+      supabase.removeChannel(sessionsChannel);
       appStateListener.remove();
       clearInterval(pollInterval);
     };
@@ -306,7 +367,7 @@ export default function App() {
 
         const metadata = sessionData.data.session?.user.user_metadata || {};
         const defaultUsername = userData.username || metadata.username || `user_${userId.substring(0, 6)}`;
-        const defaultName = userData.name || metadata.display_name || '';
+        const defaultName = userData.name || metadata.display_name || metadata.full_name || metadata.name || '';
         const defaultGrade = userData.grade || metadata.grade || '';
         const defaultSchools: string[] = userData.schools.length > 0 ? userData.schools : (metadata.school ? [metadata.school] : []);
 
@@ -377,9 +438,16 @@ export default function App() {
         .eq('user_id', userId);
 
       if (data && data.length > 0) {
-        const loaded = data.map((row: any) => row.class_data as ClassData);
+        const loaded = data.map((row: any) => {
+          const cls = row.class_data as ClassData;
+          return {
+            ...cls,
+            image: resolveClassImage(cls.image, cls.title),
+          };
+        });
+        const sorted = sortClassesByBlock(loaded);
         skipClassesSaveRef.current = true;
-        setClasses(loaded);
+        setClasses(sorted);
       } else {
         skipClassesSaveRef.current = true;
         setClasses([]);
@@ -398,7 +466,11 @@ export default function App() {
       await supabase.from('user_classes').delete().eq('user_id', userId);
 
       if (classesData.length > 0) {
-        const rows = classesData.map((cls) => ({
+        const sorted = sortClassesByBlock(classesData.map((cls) => ({
+          ...cls,
+          image: resolveClassImage(cls.image, cls.title),
+        })));
+        const rows = sorted.map((cls) => ({
           user_id: userId,
           class_data: cls,
         }));
@@ -819,6 +891,18 @@ export default function App() {
     const invite = classInvites.find((i) => i.id === inviteId);
     if (!invite) return;
 
+    // Enforce school membership
+    const classSchool = invite.class_data.school;
+    const userSchools = userData.schools || (userData.primarySchool ? [userData.primarySchool] : []);
+    if (classSchool && !userSchools.some(s => s.toLowerCase() === classSchool.toLowerCase())) {
+      Alert.alert(
+        'School Required',
+        `This class belongs to "${classSchool}". You must be a member of this school to join.`,
+        [{ text: 'OK', style: 'cancel' }]
+      );
+      return;
+    }
+
     // Add the class
     const joinedClass: ClassData = {
       ...invite.class_data,
@@ -1090,11 +1174,20 @@ export default function App() {
     if (tutorialStep > 0) {
       setSelectedClassId(newClass.id);
     }
-    setClasses((prev) => [...prev, newClass]);
+    const classWithImage = {
+      ...newClass,
+      image: resolveClassImage(newClass.image, newClass.title),
+    };
+    setClasses((prev) => sortClassesByBlock([...prev, classWithImage]));
   };
   const handleRemoveClass = (id: string) => setClasses((prev) => prev.filter((c) => c.id !== id));
-  const handleUpdateClass = (updatedClass: ClassData) =>
-    setClasses((prev) => prev.map((c) => (c.id === updatedClass.id ? updatedClass : c)));
+  const handleUpdateClass = (updatedClass: ClassData) => {
+    const classWithImage = {
+      ...updatedClass,
+      image: resolveClassImage(updatedClass.image, updatedClass.title),
+    };
+    setClasses((prev) => sortClassesByBlock(prev.map((c) => (c.id === updatedClass.id ? classWithImage : c))));
+  };
 
   const handleUpdateProfile = async (updates: Partial<UserData>) => {
     setUserData((prev) => ({ ...prev, ...updates }));
@@ -1130,6 +1223,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    await signOutFromGoogle();
     await supabase.auth.signOut();
   };
 
@@ -1290,6 +1384,7 @@ export default function App() {
             onTutorialBack={retreatTutorial}
             onTutorialSkip={endTutorial}
             unreadMessageCount={unreadMessageCount}
+            friendsCount={friends.length}
           />
         )}
         {currentScreen === 'profile' && (

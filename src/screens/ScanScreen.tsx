@@ -27,6 +27,7 @@ import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { colors, fonts } from '../theme';
 import type { ClassData, FileData, UnitData } from '../types';
 import { extractTextFromImage, extractTextFromMultipleImages, classifyNotesIntoUnits } from '../lib/gemini';
+import { uploadScanImage } from '../lib/storage';
 import * as FileSystem from 'expo-file-system/legacy';
 
 interface Props {
@@ -128,6 +129,7 @@ export function ScanScreen({
   const [autoSortProcessing, setAutoSortProcessing] = useState(false);
   const [autoSortProgress, setAutoSortProgress] = useState({ current: 0, total: 0, phase: '' });
   const [autoSortResults, setAutoSortResults] = useState<{ noteTitle: string; unitTitle: string; isNew: boolean }[] | null>(null);
+  const [pickingImage, setPickingImage] = useState(false);
   const tutorialGuide = tutorialStep === 5 ? {
     step: 5,
     title: 'Capture the next handout',
@@ -214,23 +216,28 @@ export function ScanScreen({
   const addPageFromLibrary = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) return;
-    const result = await ImagePicker.launchImageLibraryAsync({
-      quality: 0.7,
-      mediaTypes: ['images'],
-      base64: true,
-    });
-    if (!result.canceled && result.assets[0]) {
-      const asset = result.assets[0];
-      let base64Data = asset.base64 || undefined;
-      if (!base64Data && asset.uri) {
-        try {
-          base64Data = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
-        } catch { /* fallback */ }
+    setPickingImage(true);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        quality: 0.7,
+        mediaTypes: ['images'],
+        base64: true,
+      });
+      if (!result.canceled && result.assets[0]) {
+        const asset = result.assets[0];
+        let base64Data = asset.base64 || undefined;
+        if (!base64Data && asset.uri) {
+          try {
+            base64Data = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+          } catch { /* fallback */ }
+        }
+        if (base64Data) {
+          const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
+          setScannedPages(prev => [...prev, { uri: asset.uri, base64: base64Data!, mimeType }]);
+        }
       }
-      if (base64Data) {
-        const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
-        setScannedPages(prev => [...prev, { uri: asset.uri, base64: base64Data!, mimeType }]);
-      }
+    } finally {
+      setPickingImage(false);
     }
   };
 
@@ -287,29 +294,34 @@ export function ScanScreen({
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) return;
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      quality: 0.7,
-      mediaTypes: ['images'],
-      base64: true,
-    });
+    setPickingImage(true);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        quality: 0.7,
+        mediaTypes: ['images'],
+        base64: true,
+      });
 
-    if (!result.canceled && result.assets[0]) {
-      const asset = result.assets[0];
-      let base64Data = asset.base64 || undefined;
-      if (!base64Data && asset.uri) {
-        try {
-          base64Data = await FileSystem.readAsStringAsync(asset.uri, {
-            encoding: FileSystem.EncodingType.Base64,
-          });
-        } catch (e) {
-          console.log('Failed to read base64 from URI:', e);
+      if (!result.canceled && result.assets[0]) {
+        const asset = result.assets[0];
+        let base64Data = asset.base64 || undefined;
+        if (!base64Data && asset.uri) {
+          try {
+            base64Data = await FileSystem.readAsStringAsync(asset.uri, {
+              encoding: FileSystem.EncodingType.Base64,
+            });
+          } catch (e) {
+            console.log('Failed to read base64 from URI:', e);
+          }
+        }
+        if (base64Data) {
+          const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
+          // Add as first page of multi-page scan
+          setScannedPages([{ uri: asset.uri, base64: base64Data, mimeType }]);
         }
       }
-      if (base64Data) {
-        const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
-        // Add as first page of multi-page scan
-        setScannedPages([{ uri: asset.uri, base64: base64Data, mimeType }]);
-      }
+    } finally {
+      setPickingImage(false);
     }
   };
 
@@ -435,14 +447,27 @@ export function ScanScreen({
     const previewTitle = pending.ocrTitle || pending.name.replace(/\.[^/.]+$/, '');
     const previewText = pending.ocrText || 'Scanned content is ready. Add tags, move to a unit, and share with your study group to collaborate faster.';
 
+    let thumbnailPath = pending.source === 'document'
+      ? 'https://images.unsplash.com/photo-1517842645767-c639042777db?w=120&h=80&fit=crop'
+      : pending.uri;
+
+    // Upload to private 'notes' bucket if not an external document
+    if (pending.source !== 'document') {
+      try {
+        const uploadedPath = await uploadScanImage(pending.uri);
+        if (uploadedPath) {
+          thumbnailPath = uploadedPath;
+        }
+      } catch (err) {
+        console.warn('Could not upload scan to private notes bucket:', err);
+      }
+    }
+
     const file: FileData = {
       id: Date.now(),
       name: pending.name,
       date: formatDate(),
-      thumbnail:
-        pending.source === 'document'
-          ? 'https://images.unsplash.com/photo-1517842645767-c639042777db?w=120&h=80&fit=crop'
-          : pending.uri,
+      thumbnail: thumbnailPath,
       pages: pending.pages,
       size: formatSize(pending.sizeBytes),
       readTime: `${Math.max(2, pending.pages * 2)} Min Read`,
@@ -450,8 +475,8 @@ export function ScanScreen({
       previewText,
       source: pending.source,
       pageImages: scannedPages.length > 0
-        ? scannedPages.map(p => p.uri)
-        : (pending.source !== 'document' ? [pending.uri] : undefined),
+        ? [thumbnailPath]
+        : (pending.source !== 'document' ? [thumbnailPath] : undefined),
     };
 
     onSaveScan(destinationClassId, file);
@@ -519,6 +544,17 @@ export function ScanScreen({
         if (!ocrNote) continue;
 
         const noteTitle = cls.suggestedNoteTitle || ocrNote.title;
+        let pageStoragePath = scannedPages[cls.noteIndex]?.uri || '';
+        try {
+          if (pageStoragePath) {
+            const uploadedPath = await uploadScanImage(pageStoragePath);
+            if (uploadedPath) {
+              pageStoragePath = uploadedPath;
+            }
+          }
+        } catch (e) {
+          console.warn('Auto-sort note upload error:', e);
+        }
 
         // Create FileData entry
         const fileId = Date.now() + cls.noteIndex;
@@ -526,14 +562,14 @@ export function ScanScreen({
           id: fileId,
           name: `${noteTitle.replace(/[^a-zA-Z0-9 ]/g, '').slice(0, 30)}.jpg`,
           date: dateStr,
-          thumbnail: scannedPages[cls.noteIndex]?.uri || '',
+          thumbnail: pageStoragePath,
           pages: 1,
           size: '0.5MB',
           readTime: '2 Min Read',
           previewTitle: noteTitle,
           previewText: ocrNote.content,
           source: 'camera' as const,
-          pageImages: [scannedPages[cls.noteIndex]?.uri || ''],
+          pageImages: [pageStoragePath],
         };
         newFiles.push(newFile);
 
@@ -609,7 +645,7 @@ export function ScanScreen({
       <ScrollView style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         {/* Header */}
         <View style={styles.topBar}>
-          <AnimatedPressable onPress={onHome} style={styles.backBtn} scaleDown={0.88}>
+          <AnimatedPressable onPress={onHome} style={styles.backBtn} scaleDown={0.88} accessibilityRole="button" accessibilityLabel="Go back">
             <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
           </AnimatedPressable>
           <Text style={styles.topTitle}>Smart Scan</Text>
@@ -638,6 +674,9 @@ export function ScanScreen({
               key={mode}
               style={[styles.modeBtn, scanMode === mode && styles.modeBtnActive]}
               onPress={() => setScanMode(mode)}
+              accessibilityRole="tab"
+              accessibilityLabel={`${mode[0].toUpperCase() + mode.slice(1)} scan mode`}
+              accessibilityState={{ selected: scanMode === mode }}
             >
               <Ionicons name={modeIcon(mode)} size={16} color={scanMode === mode ? 'white' : colors.textSecondary} />
               <Text style={[styles.modeText, scanMode === mode && styles.modeTextActive]}>
@@ -655,7 +694,7 @@ export function ScanScreen({
             <View style={styles.captureActions}>
               {/* Camera — available in Notes & Whiteboard */}
               {(scanMode === 'notes' || scanMode === 'whiteboard') && (
-                <AnimatedPressable style={styles.captureCard} onPress={handleCameraCapture} scaleDown={0.96}>
+                <AnimatedPressable style={styles.captureCard} onPress={handleCameraCapture} scaleDown={0.96} accessibilityRole="button" accessibilityLabel="Scan with camera">
                   <View style={styles.captureIcon}><Ionicons name="camera" size={22} color={colors.maroon} /></View>
                   <View>
                     <Text style={styles.captureCardTitle}>Camera</Text>
@@ -669,7 +708,7 @@ export function ScanScreen({
 
               {/* Photos — available in Notes & Document */}
               {(scanMode === 'notes' || scanMode === 'document') && (
-                <AnimatedPressable style={styles.captureCard} onPress={handlePickFromLibrary} scaleDown={0.96}>
+                <AnimatedPressable style={styles.captureCard} onPress={handlePickFromLibrary} scaleDown={0.96} accessibilityRole="button" accessibilityLabel="Import from photo library">
                   <View style={styles.captureIcon}><Ionicons name="images" size={22} color={colors.maroon} /></View>
                   <View>
                     <Text style={styles.captureCardTitle}>Photos</Text>
@@ -681,7 +720,7 @@ export function ScanScreen({
 
               {/* Files — available in Document only */}
               {scanMode === 'document' && (
-                <AnimatedPressable style={styles.captureCard} onPress={handlePickDocument} scaleDown={0.96}>
+                <AnimatedPressable style={styles.captureCard} onPress={handlePickDocument} scaleDown={0.96} accessibilityRole="button" accessibilityLabel="Import from files">
                   <View style={styles.captureIcon}><Ionicons name="folder-open" size={22} color={colors.maroon} /></View>
                   <View>
                     <Text style={styles.captureCardTitle}>Files</Text>
@@ -1193,6 +1232,15 @@ export function ScanScreen({
                 <Text style={{ fontSize: 14, fontFamily: fonts.bold, color: 'white' }}>View in Class →</Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      )}
+
+      {pickingImage && (
+        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.3)', alignItems: 'center', justifyContent: 'center', zIndex: 9999 }}>
+          <View style={{ backgroundColor: 'white', borderRadius: 20, padding: 24, alignItems: 'center', gap: 12 }}>
+            <ActivityIndicator size="large" color={colors.maroon} />
+            <Text style={{ fontSize: 14, fontFamily: fonts.medium, color: colors.textPrimary }}>Opening photos...</Text>
           </View>
         </View>
       )}

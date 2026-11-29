@@ -211,7 +211,7 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
                 {/* Header */}
                 <Animated.View style={{ opacity: headerFade, transform: [{ translateY: headerSlide }] }}>
                     <View style={styles.topRow}>
-                        <AnimatedPressable onPress={onBack} style={styles.backBtn} scaleDown={0.88}>
+                        <AnimatedPressable onPress={onBack} style={styles.backBtn} scaleDown={0.88} accessibilityRole="button" accessibilityLabel="Go back">
                             <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
                         </AnimatedPressable>
                         <Text style={styles.pageTitle}>Profile</Text>
@@ -232,7 +232,7 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
 
                     {/* Quick Actions */}
                     <View style={styles.actionsRow}>
-                        <AnimatedPressable style={styles.actionBtn} onPress={onChat} scaleDown={0.92}>
+                        <AnimatedPressable style={styles.actionBtn} onPress={onChat} scaleDown={0.92} accessibilityRole="button" accessibilityLabel="Send message">
                             <Ionicons name="chatbubble" size={18} color="white" />
                             <Text style={styles.actionBtnText}>Message</Text>
                         </AnimatedPressable>

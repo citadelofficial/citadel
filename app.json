@@ -12,6 +12,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "app.citadel",
+      "usesAppleSignIn": true,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "Allow Citadel to access your camera to take profile photos and scan notes.",
@@ -30,6 +31,13 @@
       ]
     },
     "plugins": [
+      "expo-apple-authentication",
+      [
+        "@react-native-google-signin/google-signin",
+        {
+          "iosUrlScheme": "com.googleusercontent.apps.450023374195-huhnje5s5ck1v1n61psabk4rt03n947c"
+        }
+      ],
       [
         "expo-image-picker",
         {

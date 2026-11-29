@@ -15,6 +15,7 @@ import {
   Animated,
   Easing,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -28,7 +29,7 @@ import { friendsDirectory } from '../data/friends';
 import { supabase } from '../lib/supabase';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { getClassImage } from '../data/classImages';
+import { getClassImage, resolveClassImage, sortClassesByBlock } from '../data/classImages';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CARD_WIDTH = SCREEN_WIDTH - 48 - 56;
@@ -78,10 +79,11 @@ interface Props {
   onTutorialBack?: () => void;
   onTutorialSkip?: () => void;
   unreadMessageCount?: number;
+  friendsCount?: number;
 }
 
 const blocks = ['Block 1', 'Block 2', 'Block 3', 'Block 4', 'Block 5', 'Block 6', 'Block 7', 'Block 8'];
-const classGoals = ['Notes', 'Projects', 'Exam Prep', 'Study Groups'];
+
 
 const AP_COURSES = [
   'AP Biology', 'AP Chemistry', 'AP Physics 1', 'AP Physics 2',
@@ -347,6 +349,7 @@ export function HomeScreen({
   onTutorialBack = () => { },
   onTutorialSkip = () => { },
   unreadMessageCount = 0,
+  friendsCount = 0,
 }: Props) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFilter, setSearchFilter] = useState<SearchFilter>('all');
@@ -363,8 +366,9 @@ export function HomeScreen({
   const [newClassBlock, setNewClassBlock] = useState('Block 1');
   const [newClassTemplate, setNewClassTemplate] = useState<ClassTemplate>('Standard');
   const [newClassColor, setNewClassColor] = useState(colors.maroon);
-  const [newClassGoal, setNewClassGoal] = useState('Notes');
+
   const [newClassImage, setNewClassImage] = useState<string | null>(null);
+  const [pickingImage, setPickingImage] = useState(false);
   const [selectedAPCourse, setSelectedAPCourse] = useState<string | null>(null);
   const [showAPPicker, setShowAPPicker] = useState(false);
   const [apSearchQuery, setApSearchQuery] = useState('');
@@ -571,6 +575,8 @@ export function HomeScreen({
       ]).start(() => setSuccessToast(null));
     }, 2200);
   }, [toastSlide, toastOpacity, toastScale]);
+
+  const sortedClasses = useMemo(() => sortClassesByBlock(classes), [classes]);
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -824,7 +830,6 @@ export function HomeScreen({
     setNewClassBlock('Block 1');
     setNewClassTemplate('Standard');
     setNewClassColor(colors.maroon);
-    setNewClassGoal('Notes');
     setNewClassImage(null);
     setSelectedAPCourse(null);
     setApSearchQuery('');
@@ -876,15 +881,20 @@ export function HomeScreen({
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) return;
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      quality: 0.9,
-      aspect: [3, 2],
-    });
+    setPickingImage(true);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        quality: 0.9,
+        aspect: [3, 2],
+      });
 
-    if (!result.canceled && result.assets[0]) {
-      setNewClassImage(result.assets[0].uri);
+      if (!result.canceled && result.assets[0]) {
+        setNewClassImage(result.assets[0].uri);
+      }
+    } finally {
+      setPickingImage(false);
     }
   };
 
@@ -904,7 +914,7 @@ export function HomeScreen({
       classmateNames: userName ? [userName] : [],
       documents: 0,
       color: newClassColor,
-      description: `${newClassTemplate} setup • Focus: ${newClassGoal}`,
+      description: `${newClassTemplate} class`,
       files: [],
       units: (newClassTemplate === 'AP Class' && !includeAPUnits) ? [] : buildStarterUnits(newClassTemplate, selectedAPCourse || undefined),
       school: newClassSchool || school || undefined,
@@ -972,27 +982,11 @@ export function HomeScreen({
     const classSchool = classData.school;
     const userSchools = schools || (school ? [school] : []);
 
-    // If class has a school and user isn't in it, prompt to join
     if (classSchool && !userSchools.some(s => s.toLowerCase() === classSchool.toLowerCase())) {
       Alert.alert(
         'School Required',
-        `This class belongs to "${classSchool}". You need to join this school first.`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Join School & Add Class',
-            onPress: () => {
-              // Add the school to user's schools list
-              const newSchools = [...userSchools, classSchool];
-              onUpdateProfile({
-                schools: newSchools,
-                primarySchool: userSchools.length === 0 ? classSchool : undefined,
-              } as any);
-              onAddClass(classData);
-              onSuccess();
-            },
-          },
-        ]
+        `This class belongs to "${classSchool}". You must be a member of this school to join.`,
+        [{ text: 'OK', style: 'cancel' }]
       );
     } else {
       onAddClass(classData);
@@ -1153,7 +1147,7 @@ export function HomeScreen({
             <Text style={styles.greeting}>{userName ? `Hello, ${userName}` : 'Welcome Back'}</Text>
             <Text style={styles.subtitle}>Welcome to Citadel</Text>
           </View>
-          <TouchableOpacity style={styles.avatarWrap} onPress={onProfileOpen}>
+          <TouchableOpacity style={styles.avatarWrap} onPress={onProfileOpen} accessibilityRole="button" accessibilityLabel="Open profile">
             {profilePicture ? (
               <Image source={{ uri: profilePicture }} style={styles.avatar} />
             ) : (
@@ -1181,9 +1175,10 @@ export function HomeScreen({
               placeholderTextColor={colors.textTertiary}
               value={searchQuery}
               onChangeText={setSearchQuery}
+              accessibilityLabel="Search classes, files, and friends"
             />
             {searchQuery.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <TouchableOpacity onPress={() => setSearchQuery('')} accessibilityRole="button" accessibilityLabel="Clear search">
                 <Ionicons name="close" size={16} color={colors.textTertiary} />
               </TouchableOpacity>
             )}
@@ -1194,6 +1189,8 @@ export function HomeScreen({
               searchFilter !== 'all' && styles.filterBtnActive,
             ]}
             onPress={() => setShowFilterMenu((v) => !v)}
+            accessibilityRole="button"
+            accessibilityLabel="Search filter options"
           >
             <Ionicons name="options" size={18} color="white" />
             {searchFilter !== 'all' && (
@@ -1363,7 +1360,7 @@ export function HomeScreen({
 
           <FlatList
             ref={flatListRef}
-            data={[...classes, { id: 'add', isAdd: true }] as (ClassData | { id: string; isAdd: true })[]}
+            data={[...sortedClasses, { id: 'add', isAdd: true }] as (ClassData | { id: string; isAdd: true })[]}
             horizontal
             snapToInterval={CARD_WIDTH + CARD_GAP}
             snapToAlignment="start"
@@ -1382,7 +1379,7 @@ export function HomeScreen({
             contentContainerStyle={styles.carouselContent}
             onMomentumScrollEnd={(e) => {
               const index = Math.round(e.nativeEvent.contentOffset.x / (CARD_WIDTH + CARD_GAP));
-              setCurrentCardIndex(Math.min(index, classes.length));
+              setCurrentCardIndex(Math.min(index, sortedClasses.length));
             }}
             keyExtractor={(item, index) => `${item.id}-${index}`}
             renderItem={({ item }) => {
@@ -1396,6 +1393,8 @@ export function HomeScreen({
                       shouldHighlightAddCard && styles.tutorialTargetCard,
                     ]}
                     onPress={openAddClassModal}
+                    accessibilityRole="button"
+                    accessibilityLabel="Create new class"
                   >
                     <View style={styles.addCardInner}>
                       {shouldHighlightAddCard && (
@@ -1431,7 +1430,7 @@ export function HomeScreen({
                   onPress={() => openCourse(cls.id)}
                   scaleDown={0.96}
                 >
-                  <Image source={{ uri: cls.image }} style={styles.classImage} />
+                  <Image source={{ uri: resolveClassImage(cls.image, cls.title) }} style={styles.classImage} />
                   <View style={styles.classOverlay} />
                   {tutorialStep === 2 && (!tutorialFocusClassId || tutorialFocusClassId === cls.id) && (
                     <View style={styles.tutorialClassBadge}>
@@ -1688,7 +1687,7 @@ export function HomeScreen({
                   >
                     <Text style={[styles.taskClassChipText, !newTaskClassId && styles.taskClassChipTextActive]}>None</Text>
                   </TouchableOpacity>
-                  {classes.map((cls, idx) => (
+                  {sortedClasses.map((cls, idx) => (
                     <TouchableOpacity
                       key={`${cls.id}-${idx}`}
                       style={[styles.taskClassChip, newTaskClassId === cls.id && styles.taskClassChipActive]}
@@ -1789,14 +1788,14 @@ export function HomeScreen({
               <View style={[styles.statIcon, styles.statIconDocs]}>
                 <Ionicons name="document-text" size={20} color="#2563eb" />
               </View>
-              <Text style={styles.statValue}>{classes.reduce((a, c) => a + c.documents, 0)}</Text>
-              <Text style={styles.statLabel}>Documents</Text>
+              <Text style={styles.statValue}>{classes.reduce((a, c) => a + (c.units || []).reduce((b, u) => b + (u.subUnits || []).reduce((d, s) => d + (s.notes || []).length, 0), 0), 0)}</Text>
+              <Text style={styles.statLabel}>Notes</Text>
             </Animated.View>
             <Animated.View style={[styles.statCard, styles.statCardFriends, { transform: [{ scale: statScale3 }] }]}>
               <View style={[styles.statIcon, styles.statIconFriends]}>
                 <Ionicons name="people" size={20} color="#059669" />
               </View>
-              <Text style={styles.statValue}>{friendsDirectory.length}</Text>
+              <Text style={styles.statValue}>{friendsCount}</Text>
               <Text style={styles.statLabel}>Friends</Text>
             </Animated.View>
           </View>
@@ -1968,10 +1967,10 @@ export function HomeScreen({
 
             <ScrollView style={{ maxHeight: 360 }} showsVerticalScrollIndicator={false}>
               {/* Classes section */}
-              {classes.length > 0 && (
+              {sortedClasses.length > 0 && (
                 <Text style={{ fontSize: 11, fontFamily: fonts.bold, color: colors.textTertiary, marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.5 }}>Classes</Text>
               )}
-              {classes.map((cls, idx) => {
+              {sortedClasses.map((cls, idx) => {
                 const alreadyAdded = shortcuts.some(s => s.type === 'class' && s.refId === cls.id);
                 return (
                   <TouchableOpacity
@@ -2296,6 +2295,14 @@ export function HomeScreen({
                           { hex: '#475569', label: 'Slate' },
                           { hex: '#166534', label: 'Forest' },
                           { hex: '#7f1d1d', label: 'Wine' },
+                          { hex: '#0284c7', label: 'Sky' },
+                          { hex: '#0891b2', label: 'Cyan' },
+                          { hex: '#65a30d', label: 'Lime' },
+                          { hex: '#ea580c', label: 'Orange' },
+                          { hex: '#c026d3', label: 'Fuchsia' },
+                          { hex: '#db2777', label: 'Pink' },
+                          { hex: '#1e293b', label: 'Midnight' },
+                          { hex: '#92400e', label: 'Bronze' },
                         ].map(({ hex, label }) => (
                           <TouchableOpacity
                             key={hex}
@@ -2357,18 +2364,7 @@ export function HomeScreen({
                     <View>
                       <Text style={styles.wizardStepTitle}>Customize your class</Text>
 
-                      <Text style={styles.modalLabel}>Primary Focus</Text>
-                      <View style={styles.optionRow}>
-                        {classGoals.map((goal) => (
-                          <TouchableOpacity
-                            key={goal}
-                            style={[styles.pickChip, newClassGoal === goal && styles.pickChipActive]}
-                            onPress={() => setNewClassGoal(goal)}
-                          >
-                            <Text style={[styles.pickChipText, newClassGoal === goal && styles.pickChipTextActive]}>{goal}</Text>
-                          </TouchableOpacity>
-                        ))}
-                      </View>
+
 
                       {schools && schools.length > 0 && (
                         <>
@@ -2437,10 +2433,7 @@ export function HomeScreen({
                           <Text style={styles.wizardPreviewLabel}>Block</Text>
                           <Text style={styles.wizardPreviewValue}>{newClassBlock}</Text>
                         </View>
-                        <View style={[styles.wizardPreviewRow, { marginTop: 12 }]}>
-                          <Text style={styles.wizardPreviewLabel}>Focus</Text>
-                          <Text style={styles.wizardPreviewValue}>{newClassGoal}</Text>
-                        </View>
+
                         <View style={[styles.wizardPreviewRow, { marginTop: 12 }]}>
                           <Text style={styles.wizardPreviewLabel}>Color</Text>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -2519,7 +2512,7 @@ export function HomeScreen({
                 >
                   <Text style={[styles.taskClassChipText, !editTaskClassId && styles.taskClassChipTextActive]}>None</Text>
                 </TouchableOpacity>
-                {classes.map((cls, idx) => (
+                {sortedClasses.map((cls, idx) => (
                   <TouchableOpacity
                     key={`${cls.id}-${idx}`}
                     style={[styles.taskClassChip, editTaskClassId === cls.id && styles.taskClassChipActive]}
@@ -2598,6 +2591,15 @@ export function HomeScreen({
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      {pickingImage && (
+        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.3)', alignItems: 'center', justifyContent: 'center', zIndex: 9999 }}>
+          <View style={{ backgroundColor: 'white', borderRadius: 20, padding: 24, alignItems: 'center', gap: 12 }}>
+            <ActivityIndicator size="large" color={colors.maroon} />
+            <Text style={{ fontSize: 14, fontFamily: fonts.medium, color: colors.textPrimary }}>Opening photos...</Text>
+          </View>
+        </View>
+      )}
 
     </View >
   );

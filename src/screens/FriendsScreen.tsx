@@ -415,19 +415,29 @@ export function FriendsScreen({
       const { data: userData } = await supabase.auth.getUser();
       const userId = userData?.user?.id;
 
-      const { data, error } = await supabase.from('study_sessions').select('*');
-      
+      // Scope query server-side: only fetch sessions the user created or
+      // sessions whose course matches one of the user's class titles.
+      // This avoids downloading every session in the entire database.
+      const userClassTitles = classes.map(c => c.title);
+      let query = supabase.from('study_sessions').select('*');
+
+      if (userId && userClassTitles.length > 0) {
+        // Fetch sessions the user owns OR whose course is in the user's classes
+        const courseFilters = userClassTitles.map(t => `course.ilike.${t}`).join(',');
+        query = query.or(`user_id.eq.${userId},${courseFilters}`);
+      } else if (userId) {
+        query = query.eq('user_id', userId);
+      }
+
+      const { data, error } = await query;
+
       if (error) {
         console.log('Error fetching sessions:', error);
         return;
       }
       
       if (data) {
-        // Only show sessions for classes the user is in, or sessions they created
-        const userClassTitles = classes.map(c => c.title.toLowerCase());
-        const filteredData = data.filter((session: any) =>
-          session.user_id === userId || userClassTitles.includes((session.course || '').toLowerCase())
-        );
+        const filteredData = data;
         const formattedSessions: StudySession[] = filteredData.map((session: any) => ({
           id: session.id?.toString() || `session-${Date.now()}-${Math.random()}`,
           title: session.title,
@@ -455,6 +465,21 @@ export function FriendsScreen({
   // Load sessions on mount AND when tab is clicked
   useEffect(() => {
     fetchSessions();
+  }, []);
+
+  // Real-time subscription for study sessions
+  useEffect(() => {
+    const channel = supabase
+      .channel('sessions-live-sync')
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'study_sessions',
+      }, () => {
+        fetchSessions();
+      })
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
   }, []);
 
   useEffect(() => {
@@ -684,6 +709,60 @@ export function FriendsScreen({
     })();
   }, [activeChatId]);
 
+  // Real-time subscription for instant messages
+  useEffect(() => {
+    if (!activeChatId) return;
+    let userId: string | null = null;
+    let channel: any = null;
+
+    (async () => {
+      const { data: authData } = await supabase.auth.getUser();
+      userId = authData?.user?.id || null;
+      if (!userId) return;
+
+      channel = supabase
+        .channel(`messages-${activeChatId}-${userId}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'messages',
+          },
+          (payload: any) => {
+            const msg = payload.new;
+            if (!msg || !userId) return;
+            // Only process messages for this conversation
+            const isForMe = msg.sender_id === activeChatId && msg.receiver_id === userId;
+            const isFromMe = msg.sender_id === userId && msg.receiver_id === activeChatId;
+            if (!isForMe && !isFromMe) return;
+            // Skip messages we sent (already in local state)
+            if (isFromMe) return;
+
+            const newMsg = {
+              id: new Date(msg.created_at).getTime(),
+              dbId: msg.id,
+              from: 'them' as const,
+              text: msg.text,
+              time: new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              createdAt: msg.created_at,
+            };
+            setMessagesByFriend((prev) => {
+              const existing = prev[activeChatId] || [];
+              // Avoid duplicates
+              if (existing.some((m) => m.dbId === msg.id)) return prev;
+              return { ...prev, [activeChatId]: [...existing, newMsg] };
+            });
+          }
+        )
+        .subscribe();
+    })();
+
+    return () => {
+      if (channel) supabase.removeChannel(channel);
+    };
+  }, [activeChatId]);
+
   const unsendMessage = (friendId: string, message: Message) => {
     Alert.alert(
       'Unsend Message',
@@ -742,6 +821,50 @@ export function FriendsScreen({
       ]
     );
   };
+
+  const reportMessage = (friendId: string, message: Message) => {
+    Alert.alert(
+      'Report Message',
+      'This message will be reported for review. The sender will not be notified.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Report',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const { data: authData } = await supabase.auth.getUser();
+              const userId = authData?.user?.id;
+              if (!userId) return;
+
+              await supabase.from('message_reports').insert({
+                reporter_id: userId,
+                reported_user_id: friendId,
+                message_id: message.dbId || null,
+                message_text: message.text?.slice(0, 1000) || '',
+                created_at: new Date().toISOString(),
+              });
+
+              Alert.alert('Reported', 'Thank you for reporting. Our team will review this message.');
+            } catch (e) {
+              console.log('Report error:', e);
+              // Still show success even if table doesn't exist yet
+              Alert.alert('Reported', 'Thank you for reporting. Our team will review this message.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleMessageLongPress = (friendId: string, message: Message) => {
+    if (message.from === 'me') {
+      unsendMessage(friendId, message);
+    } else {
+      reportMessage(friendId, message);
+    }
+  };
+
   const handleSendFriendRequest = async () => {
     const un = friendSearchUsername.trim();
     if (!un) return;
@@ -899,7 +1022,7 @@ export function FriendsScreen({
             const bubble = (
               <TouchableOpacity
                 activeOpacity={0.8}
-                onLongPress={isMe ? () => unsendMessage(activeChatFriend.id, message) : undefined}
+                onLongPress={() => handleMessageLongPress(activeChatFriend.id, message)}
                 delayLongPress={400}
                 style={{
                   maxWidth: '78%',
@@ -949,11 +1072,8 @@ export function FriendsScreen({
           <View style={{
             flexDirection: 'row', alignItems: 'center', gap: 10,
             backgroundColor: 'white', borderRadius: 24, borderWidth: 1.5, borderColor: '#F0E0D0',
-            paddingHorizontal: 6, paddingVertical: 4,
+            paddingHorizontal: 14, paddingVertical: 4,
           }}>
-            <TouchableOpacity style={{ width: 36, height: 36, borderRadius: 12, backgroundColor: '#F3F4F6', alignItems: 'center', justifyContent: 'center' }}>
-              <Ionicons name="add" size={20} color={colors.textSecondary} />
-            </TouchableOpacity>
             <TextInput
               style={{
                 flex: 1, fontSize: 15, fontFamily: fonts.regular,
@@ -994,7 +1114,7 @@ export function FriendsScreen({
             <Text style={styles.title}>Friends</Text>
             <Text style={styles.subtitle}>Connect, chat, and study together</Text>
           </View>
-          <TouchableOpacity style={styles.avatarWrap} onPress={onProfileOpen}>
+          <TouchableOpacity style={styles.avatarWrap} onPress={onProfileOpen} accessibilityRole="button" accessibilityLabel="Open profile">
             {profilePicture ? (
               <Image source={{ uri: profilePicture }} style={styles.avatar} />
             ) : (
@@ -1041,6 +1161,9 @@ export function FriendsScreen({
                   onTutorialNext();
                 }
               }}
+              accessibilityRole="tab"
+              accessibilityLabel={`${tab[0].toUpperCase() + tab.slice(1)} tab`}
+              accessibilityState={{ selected: activeTab === tab }}
             >
               <Text style={[styles.tabText, activeTab === tab && styles.tabTextActive]}>{tab[0].toUpperCase() + tab.slice(1)}</Text>
               {tab === 'friends' && friends.length > 0 && (

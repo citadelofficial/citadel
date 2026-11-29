@@ -41,7 +41,7 @@ export function InfoPageScreen({ page, onBack, supportEmail }: Props) {
     return (
         <View style={styles.container}>
             <View style={styles.topRow}>
-                <AnimatedPressable onPress={onBack} style={styles.backBtn} scaleDown={0.88}>
+                <AnimatedPressable onPress={onBack} style={styles.backBtn} scaleDown={0.88} accessibilityRole="button" accessibilityLabel="Go back">
                     <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
                 </AnimatedPressable>
                 <Text style={styles.pageTitle}>{title}</Text>

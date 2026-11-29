@@ -1,20 +1,21 @@
-import { GoogleGenAI } from '@google/genai';
+import { supabase } from './supabase';
 
 // ─── Configuration ───────────────────────────────────────────────
-const API_KEY = process.env.EXPO_PUBLIC_GEMINI_API_KEY || '';
-const MODEL_NAME = 'gemini-2.5-flash-lite';
+// The Gemini API key is stored server-side in the Supabase Edge Function.
+// All AI calls are proxied through 'gemini-proxy' to keep the key secure.
 
-// ─── Singleton client ────────────────────────────────────────────
-let genAI: GoogleGenAI | null = null;
-
-function getClient(): GoogleGenAI {
-  if (!genAI) {
-    if (!API_KEY) {
-      throw new Error('Gemini API key is missing. Set EXPO_PUBLIC_GEMINI_API_KEY in your .env file.');
-    }
-    genAI = new GoogleGenAI({ apiKey: API_KEY });
+// ─── Server-side AI proxy ────────────────────────────────────────
+async function callGemini(prompt: string, contents?: any): Promise<string> {
+  const { data, error } = await supabase.functions.invoke('gemini-proxy', {
+    body: contents ? { contents } : { prompt },
+  });
+  if (error) {
+    throw new Error(error.message || 'Failed to call AI service');
   }
-  return genAI;
+  if (data?.error) {
+    throw new Error(data.error);
+  }
+  return data?.text || '';
 }
 
 // ─── Rate Limiter ────────────────────────────────────────────────
@@ -55,7 +56,7 @@ function formatError(err: unknown): string {
       return 'API quota exceeded. Please wait a moment and try again.';
     }
     if (msg.includes('api key') || msg.includes('401') || msg.includes('403')) {
-      return 'Invalid API key. Please check your Gemini API key in Settings.';
+      return 'AI service authentication error. Please try again later.';
     }
     if (msg.includes('network') || msg.includes('fetch') || msg.includes('timeout')) {
       return 'Network error. Please check your connection and try again.';
@@ -88,7 +89,6 @@ export async function mergeNotesWithAI(notes: NoteInput[]): Promise<MergeResult>
   try {
     checkRateLimit();
 
-    const client = getClient();
 
     const notesText = notes
       .map((n, i) => `Note ${i + 1} — "${n.title}"${n.author ? ` by ${n.author}` : ''}:\n${n.content}`)
@@ -114,12 +114,7 @@ Here are the notes to merge:
 
 ${notesText}`;
 
-    const response = await client.models.generateContent({
-      model: MODEL_NAME,
-      contents: prompt,
-    });
-
-    const text = response.text;
+    const text = await callGemini(prompt);
 
     if (!text || text.trim().length === 0) {
       return { success: false, content: 'AI returned an empty response. Please try again.', title: fallbackTitle };
@@ -153,7 +148,6 @@ export async function extractTextFromImage(imageBase64: string, mimeType: string
   try {
     checkRateLimit();
 
-    const client = getClient();
 
     const prompt = `You are a world-class study note editor for a student note-taking app. You are given an image of handwritten or printed class notes. Your job is to extract ALL the content from the image and transform it into beautifully organized, professional-quality study notes.
 
@@ -194,9 +188,7 @@ At the very end of your response, on its own line, output exactly:
 TITLE: <a clear, specific title for these notes — e.g. "The French Revolution: Causes & Key Events" not just "History Notes">
 - If the image contains no readable text, respond with: NO_TEXT_FOUND`;
 
-    const response = await client.models.generateContent({
-      model: MODEL_NAME,
-      contents: [
+    const text = await callGemini('', [
         {
           role: 'user',
           parts: [
@@ -209,10 +201,7 @@ TITLE: <a clear, specific title for these notes — e.g. "The French Revolution:
             },
           ],
         },
-      ],
-    });
-
-    const text = response.text;
+      ]);
 
     if (!text || text.trim().length === 0 || text.includes('NO_TEXT_FOUND')) {
       return {
@@ -244,7 +233,6 @@ export async function extractTextFromMultipleImages(
 ): Promise<OCRResult> {
   try {
     checkRateLimit();
-    const client = getClient();
 
     const prompt = `You are a world-class study note editor for a student note-taking app. You are given ${images.length} images that together form ONE continuous set of class notes (multiple pages of the same topic/lecture).
 
@@ -294,12 +282,7 @@ TITLE: <a clear, specific title for these combined notes>`;
       });
     }
 
-    const response = await client.models.generateContent({
-      model: MODEL_NAME,
-      contents: [{ role: 'user', parts }],
-    });
-
-    const text = response.text;
+    const text = await callGemini('', [{ role: 'user', parts }]);
 
     if (!text || text.trim().length === 0 || text.includes('NO_TEXT_FOUND')) {
       return {
@@ -331,7 +314,6 @@ export async function generateQuizHint(
 ): Promise<string> {
   try {
     checkRateLimit();
-    const client = getClient();
     const prompt = `You are a helpful teacher. A student is stuck on this multiple-choice question and needs a SHORT hint (1-2 sentences max). The hint should nudge them toward the right answer WITHOUT giving it away. Be subtle and encouraging.
 
 Question: ${question}
@@ -339,11 +321,8 @@ Options: ${options.map((o, i) => `${['A','B','C','D'][i]}) ${o}`).join(', ')}
 
 Respond with ONLY the hint text, nothing else.`;
 
-    const response = await client.models.generateContent({
-      model: MODEL_NAME,
-      contents: prompt,
-    });
-    return response?.text?.trim() || 'Think carefully about what the question is really asking.';
+    const result = await callGemini(prompt);
+    return result?.trim() || 'Think carefully about what the question is really asking.';
   } catch {
     return 'Think carefully about what the question is really asking.';
   }
@@ -358,7 +337,6 @@ export async function generateAnswerExplanation(
 ): Promise<string> {
   try {
     checkRateLimit();
-    const client = getClient();
     const prompt = `You are a helpful teacher reviewing a multiple-choice question with a student.
 
 Question: ${question}
@@ -370,12 +348,9 @@ Student answer: ${selectedIndex === null ? 'No answer selected' : `${['A', 'B', 
 
 Explain in 2-4 concise sentences why the correct answer is right. If the student picked a wrong answer, also explain the specific misconception behind that choice. Use plain student-friendly language and do not mention that you are an AI.`;
 
-    const response = await client.models.generateContent({
-      model: MODEL_NAME,
-      contents: prompt,
-    });
+    const result = await callGemini(prompt);
 
-    return response?.text?.trim() || 'The correct answer best matches what the question is asking. Review the key idea and compare each option carefully.';
+    return result?.trim() || 'The correct answer best matches what the question is asking. Review the key idea and compare each option carefully.';
   } catch (err) {
     return formatError(err);
   }
@@ -396,7 +371,6 @@ export async function generateQuizFromNotes(
   try {
     checkRateLimit();
 
-    const client = getClient();
 
     const notesText = noteContents
       .map((n, i) => `--- Note ${i + 1}: ${n.title} ---\n${n.content}`)
@@ -433,12 +407,7 @@ Here are the notes to create questions from:
 
 ${notesText}`;
 
-    const response = await client.models.generateContent({
-      model: MODEL_NAME,
-      contents: prompt,
-    });
-
-    const rawText = response?.text?.trim() || '';
+    const rawText = (await callGemini(prompt))?.trim() || '';
 
     if (!rawText) {
       return { success: false, questions: [], title: 'Quiz', error: 'AI returned empty response' };
@@ -475,9 +444,22 @@ ${notesText}`;
       return { success: false, questions: [], title: 'Quiz', error: 'No valid questions generated' };
     }
 
+    // Shuffle answer positions to avoid bias
+    const shuffledQuestions = validQuestions.map((q: any) => {
+      const indices = [0, 1, 2, 3];
+      // Fisher-Yates shuffle
+      for (let i = indices.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [indices[i], indices[j]] = [indices[j], indices[i]];
+      }
+      const newOptions = indices.map(i => q.options[i]) as [string, string, string, string];
+      const newCorrectIndex = indices.indexOf(q.correctIndex);
+      return { ...q, options: newOptions, correctIndex: newCorrectIndex };
+    });
+
     return {
       success: true,
-      questions: validQuestions,
+      questions: shuffledQuestions,
       title: parsed.title || 'Study Quiz',
     };
   } catch (err) {
@@ -495,7 +477,6 @@ export async function generateAPPracticeTest(
   try {
     checkRateLimit();
 
-    const client = getClient();
 
     const outlineText = topicOutline.length > 0
       ? topicOutline
@@ -555,12 +536,7 @@ You MUST respond with valid JSON only, no markdown, no code fences. Use this exa
 
 The correctIndex is 0-based (0=A, 1=B, 2=C, 3=D).`;
 
-    const response = await client.models.generateContent({
-      model: MODEL_NAME,
-      contents: prompt,
-    });
-
-    const rawText = response?.text?.trim() || '';
+    const rawText = (await callGemini(prompt))?.trim() || '';
 
     if (!rawText) {
       return { success: false, questions: [], title: 'AP Practice', error: 'AI returned empty response' };
@@ -594,9 +570,22 @@ The correctIndex is 0-based (0=A, 1=B, 2=C, 3=D).`;
       return { success: false, questions: [], title: 'AP Practice', error: 'No valid questions generated' };
     }
 
+    // Shuffle answer positions to avoid bias
+    const shuffledQuestions = validQuestions.map((q: any) => {
+      const indices = [0, 1, 2, 3];
+      // Fisher-Yates shuffle
+      for (let i = indices.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [indices[i], indices[j]] = [indices[j], indices[i]];
+      }
+      const newOptions = indices.map(i => q.options[i]) as [string, string, string, string];
+      const newCorrectIndex = indices.indexOf(q.correctIndex);
+      return { ...q, options: newOptions, correctIndex: newCorrectIndex };
+    });
+
     return {
       success: true,
-      questions: validQuestions,
+      questions: shuffledQuestions,
       title: parsed.title || `AP Practice: ${courseTitle}`,
     };
   } catch (err) {
@@ -611,7 +600,6 @@ export async function generateQuizAdvice(
 ): Promise<string> {
   try {
     checkRateLimit();
-    const client = getClient();
 
     const missed = questions
       .map((q, i) => ({ ...q, userAnswer: userAnswers[i], index: i }))
@@ -627,11 +615,8 @@ export async function generateQuizAdvice(
 
     const prompt = `A student just took a quiz. Here are the questions they got wrong:\n\n${missedText}\n\nIn 1-2 short sentences, give them friendly, specific study advice about what concepts or topics they should focus on to improve. Be concise and encouraging. Do not list the questions back.`;
 
-    const response = await client.models.generateContent({
-      model: MODEL_NAME,
-      contents: prompt,
-    });
-    return response?.text?.trim() || 'Review the concepts you missed and try again!';
+    const result = await callGemini(prompt);
+    return result?.trim() || 'Review the concepts you missed and try again!';
   } catch {
     return 'Review the concepts you missed and try again!';
   }
@@ -650,7 +635,6 @@ export async function generateNoteSummary(
 ): Promise<SummaryResult> {
   try {
     checkRateLimit();
-    const client = getClient();
 
     const prompt = `You are a study assistant. A student has a note titled "${noteTitle}". Read the following note content and produce a concise summary as 3-5 bullet points. Each bullet should be one clear sentence capturing a key fact, concept, or takeaway.
 
@@ -665,12 +649,7 @@ Rules:
 Note content:
 ${noteContent}`;
 
-    const response = await client.models.generateContent({
-      model: MODEL_NAME,
-      contents: prompt,
-    });
-
-    const text = response?.text?.trim() || '';
+    const text = (await callGemini(prompt))?.trim() || '';
 
     if (!text) {
       return { success: false, bullets: [], error: 'AI returned empty response' };
@@ -713,7 +692,6 @@ export async function classifyNotesIntoUnits(
 ): Promise<ClassifyNotesResult> {
   try {
     checkRateLimit();
-    const client = getClient();
 
     const unitsDescription =
       existingUnits.length > 0
@@ -763,12 +741,7 @@ You MUST respond with valid JSON only, no markdown, no code fences. Use this exa
   ]
 }`;
 
-    const response = await client.models.generateContent({
-      model: MODEL_NAME,
-      contents: prompt,
-    });
-
-    const rawText = response?.text?.trim() || '';
+    const rawText = (await callGemini(prompt))?.trim() || '';
 
     if (!rawText) {
       return { success: false, classifications: [], error: 'AI returned empty response' };
@@ -808,5 +781,63 @@ You MUST respond with valid JSON only, no markdown, no code fences. Use this exa
     return { success: true, classifications: validClassifications };
   } catch (err) {
     return { success: false, classifications: [], error: formatError(err) };
+  }
+}
+
+// ─── Class Summary Generation ───────────────────────────────────
+export interface ClassSummaryResult {
+  success: boolean;
+  summary: string;
+  error?: string;
+}
+
+export async function generateClassSummary(
+  classTitle: string,
+  teacher?: string,
+  units?: { title: string; subUnits: { title: string; notes: { title: string }[] }[] }[],
+  totalNotes?: number,
+  completedSections?: number,
+  totalSections?: number,
+): Promise<ClassSummaryResult> {
+  try {
+    checkRateLimit();
+
+    const unitSummary = units && units.length > 0
+      ? units.map((u, i) => {
+          const noteCount = u.subUnits.reduce((a, s) => a + s.notes.length, 0);
+          return `Unit ${i + 1}: "${u.title}" (${noteCount} notes, ${u.subUnits.length} sections)`;
+        }).join('\n')
+      : 'No units added yet.';
+
+    const pct = totalSections && totalSections > 0
+      ? Math.round(((completedSections || 0) / totalSections) * 100)
+      : 0;
+
+    const prompt = `Write a brief 1-2 sentence course summary for a student's class. Be specific to the actual content and progress. Write naturally as if it's a built-in app description — do NOT mention AI, do NOT say "this summary was generated", do NOT use phrases like "based on your data".
+
+Class: ${classTitle}${teacher ? `\nTeacher: ${teacher}` : ''}
+Total notes: ${totalNotes || 0}
+Progress: ${completedSections || 0}/${totalSections || 0} sections complete (${pct}%)
+
+Units:
+${unitSummary}
+
+Rules:
+- Write 1-2 natural sentences that describe the course content and current progress
+- Reference specific unit topics when possible
+- Be encouraging but factual
+- If no units or notes exist, write a welcoming intro sentence
+- Do NOT use generic filler like "building momentum" or "getting started"
+- Respond with ONLY the summary text, nothing else`;
+
+    const text = (await callGemini(prompt))?.trim() || '';
+
+    if (!text) {
+      return { success: false, summary: '', error: 'AI returned empty response' };
+    }
+
+    return { success: true, summary: text };
+  } catch (err) {
+    return { success: false, summary: '', error: formatError(err) };
   }
 }
