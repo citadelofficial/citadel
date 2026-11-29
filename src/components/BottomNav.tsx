@@ -50,7 +50,7 @@ export function BottomNav({ active, onHome, onScan, onFriends, onFiles, onTabLay
               accessibilityHint={`Navigate to ${item.label}`}
               onLayout={(e) => {
                 if (onTabLayout) {
-                  e.target.measureInWindow((x: number, y: number, width: number, height: number) => {
+                  (e.target as any)?.measureInWindow?.((x: number, y: number, width: number, height: number) => {
                     onTabLayout(item.id, { x, y, width, height });
                   });
                 }

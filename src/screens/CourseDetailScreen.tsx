@@ -49,6 +49,7 @@ interface Props {
   onSendClassInvite?: (toUserId: string, classes: ClassData[]) => void;
   pendingScanNote?: { title: string; content: string; thumbnail: string } | null;
   onClearPendingScanNote?: () => void;
+  onRequestAIConsent?: () => Promise<boolean>;
   tutorialStep?: number;
   onTutorialNext?: () => void;
   onTutorialBack?: () => void;
@@ -113,6 +114,7 @@ export function CourseDetailScreen({
   onSendClassInvite,
   pendingScanNote,
   onClearPendingScanNote,
+  onRequestAIConsent,
   tutorialStep = 0,
   onTutorialNext = () => { },
   onTutorialBack = () => { },
@@ -159,6 +161,13 @@ export function CourseDetailScreen({
 
       setSummaryLoading(true);
       try {
+        if (onRequestAIConsent) {
+          const ok = await onRequestAIConsent();
+          if (!ok) {
+            setSummaryLoading(false);
+            return;
+          }
+        }
         const result = await generateClassSummary(
           classData.title, classData.teacher, classData.units,
           totalNotes, completedSects, totalSections,
@@ -440,6 +449,11 @@ export function CourseDetailScreen({
   const addQuiz = async () => {
     if (!selectedUnit || !activeSubUnitId) return;
 
+    if (onRequestAIConsent) {
+      const ok = await onRequestAIConsent();
+      if (!ok) return;
+    }
+
     // Gather all notes from this sub-unit
     const subUnit = selectedUnit.subUnits.find((s) => s.id === activeSubUnitId);
     if (!subUnit || subUnit.notes.length === 0) {
@@ -543,6 +557,11 @@ export function CourseDetailScreen({
 
   const startAPPractice = useCallback(async () => {
     if (apPracticeLoading) return;
+
+    if (onRequestAIConsent) {
+      const ok = await onRequestAIConsent();
+      if (!ok) return;
+    }
 
     const selectedFrameworkUnits = apPracticeUnits.length > 0 ? apPracticeUnits : [{
       id: 'standard-ap-framework',
@@ -1800,6 +1819,11 @@ export function CourseDetailScreen({
   const mergeSelectedNotes = async () => {
     if (!selectedUnit || !activeSubUnitId || selectedMergeNoteIds.length < 2) return;
 
+    if (onRequestAIConsent) {
+      const ok = await onRequestAIConsent();
+      if (!ok) return;
+    }
+
     const sub = selectedUnit.subUnits.find((s) => s.id === activeSubUnitId);
     if (!sub) return;
     const chosen = sub.notes.filter((note) => selectedMergeNoteIds.includes(note.id));
@@ -1968,6 +1992,69 @@ export function CourseDetailScreen({
         },
       ]
     );
+  };
+
+  const handleReportActiveNote = () => {
+    if (!activeNote) return;
+    Alert.alert(
+      'Report Note',
+      'Select a reason for reporting this note:',
+      [
+        {
+          text: 'Inappropriate Content',
+          onPress: () => submitNoteReport('inappropriate_content'),
+        },
+        {
+          text: 'Academic Dishonesty / Cheating',
+          onPress: () => submitNoteReport('cheating'),
+        },
+        {
+          text: 'Harassment or Bullying',
+          onPress: () => submitNoteReport('harassment'),
+        },
+        {
+          text: 'Other',
+          onPress: () => submitNoteReport('other'),
+        },
+        { text: 'Cancel', style: 'cancel' },
+      ]
+    );
+  };
+
+  const submitNoteReport = async (reason: string) => {
+    if (!activeNote) return;
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const userId = authData?.user?.id;
+      if (!userId) {
+        Alert.alert('Error', 'Please sign in to report notes.');
+        return;
+      }
+      const { error: reportErr } = await supabase.from('reports').insert({
+        reporter_id: userId,
+        reason,
+        content_type: 'note',
+        content_id: String(activeNote.note.id),
+        content_text: `${activeNote.note.title}\nBy: ${activeNote.note.author}\n${activeNote.note.content}`,
+      });
+      if (reportErr) {
+        Alert.alert('Report Error', 'Could not submit report. Please try again.');
+        return;
+      }
+      supabase.functions.invoke('send-report-notification', {
+        body: {
+          table: 'reports',
+          reporter_id: userId,
+          reason,
+          content_type: 'note',
+          content_id: String(activeNote.note.id),
+          content_text: `${activeNote.note.title}\nBy: ${activeNote.note.author}\n${activeNote.note.content}`,
+        },
+      }).catch(() => {});
+      Alert.alert('Report Submitted', 'Thank you for reporting. Our moderation team reviews all reports within 24 hours.');
+    } catch {
+      Alert.alert('Report Error', 'Could not submit report. Please try again.');
+    }
   };
 
   if (selectedUnit) {
@@ -3060,9 +3147,62 @@ export function CourseDetailScreen({
                   </View>
                   <Text style={styles.viewerLabel}>AI Merged Note</Text>
                 </View>
-                <TouchableOpacity onPress={() => setShowMergedViewer(false)} style={styles.viewerCloseBtn}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <TouchableOpacity
+                    onPress={() => {
+                      if (!mergedResult) return;
+                      Alert.alert(
+                        'Report Merged Guide',
+                        'Report this AI study guide for inappropriate content?',
+                        [
+                          { text: 'Cancel', style: 'cancel' },
+                          {
+                            text: 'Report',
+                            style: 'destructive',
+                            onPress: async () => {
+                              try {
+                                const { data: authData } = await supabase.auth.getUser();
+                                const userId = authData?.user?.id;
+                                if (!userId) return;
+                                const { error } = await supabase.from('reports').insert({
+                                  reporter_id: userId,
+                                  reason: 'Inappropriate merged note content',
+                                  content_type: 'merged_note',
+                                  content_id: classData.id,
+                                  content_text: `${mergedResult.title}\n${mergedResult.content}`,
+                                });
+                                if (error) {
+                                  Alert.alert('Report Error', 'Could not submit report.');
+                                  return;
+                                }
+                                supabase.functions.invoke('send-report-notification', {
+                                  body: {
+                                    table: 'reports',
+                                    reporter_id: userId,
+                                    reason: 'Inappropriate merged note content',
+                                    content_type: 'merged_note',
+                                    content_text: `${mergedResult.title}\n${mergedResult.content}`,
+                                  },
+                                }).catch(() => {});
+                                Alert.alert('Report Submitted', 'Thank you for reporting. Our moderation team reviews all reports within 24 hours.');
+                              } catch {
+                                Alert.alert('Report Error', 'Could not submit report.');
+                              }
+                            },
+                          },
+                        ]
+                      );
+                    }}
+                    style={styles.viewerCloseBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel="Report merged guide"
+                  >
+                    <Ionicons name="flag-outline" size={16} color={colors.textSecondary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setShowMergedViewer(false)} style={styles.viewerCloseBtn} accessibilityRole="button" accessibilityLabel="Close viewer">
+                    <Ionicons name="close" size={22} color={colors.textPrimary} />
+                  </TouchableOpacity>
+                </View>
               </View>
 
               {mergedResult && (
@@ -3113,9 +3253,14 @@ export function CourseDetailScreen({
                   </View>
                   <Text style={styles.viewerLabel}>{isEditingNote ? 'Edit Note' : 'Note'}</Text>
                 </View>
-                <TouchableOpacity onPress={() => { setActiveNote(null); setIsEditingNote(false); }} style={styles.viewerCloseBtn}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <TouchableOpacity onPress={handleReportActiveNote} style={styles.viewerCloseBtn} accessibilityRole="button" accessibilityLabel="Report note">
+                    <Ionicons name="flag-outline" size={16} color={colors.textSecondary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => { setActiveNote(null); setIsEditingNote(false); }} style={styles.viewerCloseBtn} accessibilityRole="button" accessibilityLabel="Close note">
+                    <Ionicons name="close" size={22} color={colors.textPrimary} />
+                  </TouchableOpacity>
+                </View>
               </View>
 
               {activeNote && (

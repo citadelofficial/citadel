@@ -20,8 +20,14 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { colors, fonts } from '../theme';
 import { supabase } from '../lib/supabase';
+import { containsObjectionableContent } from '../lib/contentFilter';
 import { AppleSignInButton } from '../components/AppleSignInButton';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
+
+const CURRENT_YEAR = new Date().getFullYear();
+const MIN_AGE = 13;
+const MAX_ALLOWED_BIRTH_YEAR = CURRENT_YEAR - MIN_AGE;
+const BIRTH_YEAR_OPTIONS = Array.from({ length: 85 }, (_, i) => CURRENT_YEAR - i);
 
 interface Props {
   onSignIn: (profilePicture: string | null, displayName?: string, isNewAccount?: boolean) => void;
@@ -47,7 +53,8 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [agreedToPrivacy, setAgreedToPrivacy] = useState(false);
-  const [confirmedAge, setConfirmedAge] = useState(false);
+  const [birthYear, setBirthYear] = useState<number | null>(null);
+  const [showBirthYearModal, setShowBirthYearModal] = useState(false);
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
@@ -185,6 +192,19 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     );
   };
 
+  const handleSelectBirthYear = (year: number) => {
+    setShowBirthYearModal(false);
+    if (year > MAX_ALLOWED_BIRTH_YEAR) {
+      Alert.alert(
+        'Age Policy',
+        'Citadel is designed for students 13 and older. We hope to welcome you in the future!'
+      );
+      setBirthYear(null);
+      return;
+    }
+    setBirthYear(year);
+  };
+
   const handleAuth = async () => {
     setError(null);
 
@@ -199,6 +219,10 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     }
 
     if (mode === 'signup') {
+      if (displayName && containsObjectionableContent(displayName)) {
+        setError('Display name contains prohibited language.');
+        return;
+      }
       if (password.length < 6) {
         setError('Password must be at least 6 characters.');
         return;
@@ -207,7 +231,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         setError('Passwords don\'t match.');
         return;
       }
-      if (!confirmedAge) {
+      if (!birthYear || birthYear > MAX_ALLOWED_BIRTH_YEAR) {
         setError('You must be 13 years of age or older to use Citadel.');
         return;
       }
@@ -256,6 +280,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
               grade: userGrade || '',
               school: userSchool || '',
               schools: userSchools || (userSchool ? [userSchool] : []),
+              age_verified_at: new Date().toISOString(),
             },
           },
         });
@@ -729,17 +754,29 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           {mode === 'signup' && (
             <View style={styles.consentSection}>
               <TouchableOpacity
-                style={styles.checkboxRow}
-                onPress={() => setConfirmedAge(!confirmedAge)}
+                style={[
+                  styles.birthYearButton,
+                  birthYear ? styles.birthYearButtonSelected : null,
+                ]}
+                onPress={() => setShowBirthYearModal(true)}
                 activeOpacity={0.7}
-                accessibilityRole="checkbox"
-                accessibilityLabel="I am 13 years of age or older"
-                accessibilityState={{ checked: confirmedAge }}
+                accessibilityRole="button"
+                accessibilityLabel="Select birth year"
               >
-                <View style={[styles.checkbox, confirmedAge && styles.checkboxChecked]}>
-                  {confirmedAge && <Ionicons name="checkmark" size={14} color="white" />}
-                </View>
-                <Text style={styles.checkboxLabel}>I am 13 years of age or older</Text>
+                <Ionicons
+                  name="calendar-outline"
+                  size={18}
+                  color={birthYear ? colors.maroon : colors.textTertiary}
+                />
+                <Text
+                  style={[
+                    styles.birthYearButtonText,
+                    birthYear ? styles.birthYearButtonTextSelected : null,
+                  ]}
+                >
+                  {birthYear ? `Birth Year: ${birthYear}` : 'Select your birth year'}
+                </Text>
+                <Ionicons name="chevron-down" size={16} color={colors.textTertiary} />
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -819,6 +856,42 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
             </TouchableOpacity>
           )}
 
+          {/* Neutral Birth Year Picker Modal */}
+          <Modal visible={showBirthYearModal} animationType="slide" presentationStyle="pageSheet">
+            <View style={styles.privacyModalContainer}>
+              <View style={styles.privacyModalHeader}>
+                <View>
+                  <Text style={styles.privacyModalTitle}>Select Birth Year</Text>
+                  <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, marginTop: 2 }}>
+                    Citadel is designed for students 13 and older
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setShowBirthYearModal(false)} style={styles.privacyModalClose}>
+                  <Ionicons name="close" size={22} color={colors.textPrimary} />
+                </TouchableOpacity>
+              </View>
+              <ScrollView style={{ flex: 1 }}>
+                {BIRTH_YEAR_OPTIONS.map((year) => {
+                  const isSelected = birthYear === year;
+                  return (
+                    <TouchableOpacity
+                      key={year}
+                      style={[styles.birthYearItem, isSelected && { backgroundColor: '#FAF2EC' }]}
+                      onPress={() => handleSelectBirthYear(year)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Birth year ${year}`}
+                    >
+                      <Text style={[styles.birthYearItemText, isSelected && styles.birthYearItemTextSelected]}>
+                        {year}
+                      </Text>
+                      {isSelected && <Ionicons name="checkmark" size={18} color={colors.maroon} />}
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          </Modal>
+
           {/* Privacy Policy Modal */}
           <Modal visible={showPrivacyModal} animationType="slide" presentationStyle="pageSheet">
             <View style={styles.privacyModalContainer}>
@@ -829,60 +902,47 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                 </TouchableOpacity>
               </View>
               <ScrollView style={styles.privacyModalScroll} contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40 }}>
-                <Text style={styles.privacyModalDate}>Last updated October 12, 2026</Text>
+                <Text style={styles.privacyModalDate}>Last updated November 29, 2026</Text>
                 <Text style={styles.privacyModalBody}>
                   Citadel helps students capture, combine, and study their class notes together. This policy covers the Citadel iOS app and mycitadel.us (together, "Citadel"). It explains what we collect, why, and the choices you have. Citadel is run by a small student team. You can reach us at my.citadel.official@gmail.com.
                 </Text>
                 <Text style={styles.privacyModalSub}>What We Collect</Text>
                 <Text style={styles.privacyModalBody}>
-                  • Account info: your name, email, username, and, if you sign in with Google, basic Google profile details.{'\n'}
-                  • Your content: notes you write or import, files you upload (slides, PDFs, photos, recordings), and study material Citadel generates for you.{'\n'}
-                  • Study rooms: limited connection data needed to run live audio, video, and screen sharing.{'\n'}
-                  • Usage and device data: pages and features you use, time in the app, device type, operating system, and IP address. We collect this through Google Analytics for Firebase.
+                  • Account info: your name, email, username, grade, school, and profile photo.{'\n'}
+                  • Your content: notes you write or capture, photos, messages, friends, and study sessions.{'\n'}
+                  • Technical data: basic device and connection details necessary to operate the service.
                 </Text>
                 <Text style={styles.privacyModalSub}>How We Use It</Text>
                 <Text style={styles.privacyModalBody}>
-                  We use your information to run Citadel. That means syncing and backing up your content, powering search and AI features, running study rooms, keeping accounts secure, answering support requests, and improving the app from aggregate usage. We send account and service emails. We send product updates only if you opt in. We never sell your personal information, and we don't use your notes for advertising.
+                  We use your information to run Citadel. That means syncing and backing up your content, powering search and AI features, keeping accounts secure, answering support requests, and improving the app. We never sell your personal information, and we don't use your notes for advertising.
                 </Text>
                 <Text style={styles.privacyModalSub}>Your Notes and Uploads</Text>
                 <Text style={styles.privacyModalBody}>
-                  Your content is private to you and the groups or links you choose to share it with. It is encrypted in transit and at rest. Uploads may be processed to pull out text and make them searchable. You can delete any note or upload at any time.
+                  Your content is private to you and the classmates or friends you choose to share it with. It is encrypted in transit and at rest in private cloud storage. You can delete any note or upload at any time.
                 </Text>
                 <Text style={styles.privacyModalSub}>AI Features</Text>
                 <Text style={styles.privacyModalBody}>
-                  When you merge notes or generate quizzes and flashcards, the content involved is sent to our AI provider only to produce your result. We don't allow that provider to train its models on your content. AI output can be wrong, so check it before you rely on it.
-                </Text>
-                <Text style={styles.privacyModalSub}>Study Rooms</Text>
-                <Text style={styles.privacyModalBody}>
-                  Audio and video pass between participants in real time and are not recorded unless a host starts a recording. If that happens, everyone in the room is notified.
+                  Citadel uses Google Gemini as its AI provider for processing scans, merging study notes, generating quizzes, and organizing class materials. Content sent for AI processing is used solely to generate your requested study results and is not used to train models. AI output can be imperfect, so always review it before relying on it for exams.
                 </Text>
                 <Text style={styles.privacyModalSub}>Who We Share With</Text>
                 <Text style={styles.privacyModalBody}>
-                  We share data only with the service providers that run Citadel: Firebase/Google (hosting, sign-in, analytics), Expo (app delivery), our AI provider, and our video provider. Each one may use your data only to provide its service to us. We may also disclose information if the law requires it or to protect users' safety.
+                  We share data only with the service providers that run Citadel: Supabase (database, storage, auth), Google Gemini (AI note processing), and Expo (app delivery). Each provider processes data strictly to provide their respective service. We may also disclose information if required by law or to protect user safety.
                 </Text>
                 <Text style={styles.privacyModalSub}>Students and Children</Text>
                 <Text style={styles.privacyModalBody}>
-                  Citadel is for students 13 and older. If you're under 18, use Citadel with a parent or guardian's permission. We don't knowingly collect data from children under 13. If we learn we have, we delete it. Parents can contact us at any time to review or delete their child's data.
+                  Citadel is for students 13 and older. If you're under 18, use Citadel with a parent or guardian's permission. We don't knowingly collect data from children under 13. If we learn we have, we delete it immediately. Parents can contact us at any time to review or delete their child's data.
                 </Text>
                 <Text style={styles.privacyModalSub}>Keeping and Deleting Data</Text>
                 <Text style={styles.privacyModalBody}>
-                  We keep your content while your account is active. You can delete your account in the app under Settings. When you do, we permanently remove your data within 30 days, except limited records the law requires us to keep.
+                  We keep your content while your account is active. You can delete your account at any time in the app under Settings. When you do, we immediately and permanently remove your data, files, and account.
                 </Text>
                 <Text style={styles.privacyModalSub}>Your Rights</Text>
                 <Text style={styles.privacyModalBody}>
-                  You can access, correct, export, or delete your information, and you can withdraw any consent you've given. Depending on where you live, including California and the EU, you may have more rights under local law. To make a request, email my.citadel.official@gmail.com. We'll respond within 30 days.
+                  You can access, correct, export, or delete your information, and you can withdraw any consent you've given. To make a request, email my.citadel.official@gmail.com.
                 </Text>
                 <Text style={styles.privacyModalSub}>Security</Text>
                 <Text style={styles.privacyModalBody}>
-                  We use reasonable technical and organizational safeguards, but no system is perfectly secure. If a breach affects your personal data, we'll notify you as the law requires.
-                </Text>
-                <Text style={styles.privacyModalSub}>Where Data Is Stored</Text>
-                <Text style={styles.privacyModalBody}>
-                  Citadel is based in the United States, and your data is processed there. If you use Citadel from outside the U.S., your data is transferred to the U.S. with the safeguards the law requires.
-                </Text>
-                <Text style={styles.privacyModalSub}>Changes</Text>
-                <Text style={styles.privacyModalBody}>
-                  If we make a significant change to this policy, we'll update the date at the top and notify you in the app or by email.
+                  We use industry-standard technical and organizational safeguards to protect your information.
                 </Text>
                 <Text style={styles.privacyModalSub}>Contact</Text>
                 <Text style={styles.privacyModalBody}>
@@ -912,17 +972,21 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                 </TouchableOpacity>
               </View>
               <ScrollView style={styles.privacyModalScroll} contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40 }}>
-                <Text style={styles.privacyModalDate}>Last updated October 12, 2026</Text>
+                <Text style={styles.privacyModalDate}>Last updated November 29, 2026</Text>
                 <Text style={styles.privacyModalBody}>
                   These Terms cover your use of the Citadel iOS app and mycitadel.us (together, "Citadel"). By creating an account or using Citadel, you agree to them and to our Privacy Policy.
                 </Text>
+                <Text style={styles.privacyModalSub}>Zero Tolerance for Objectionable Content</Text>
+                <Text style={styles.privacyModalBody}>
+                  Citadel has zero tolerance for objectionable content or abusive users. We review reports within 24 hours and remove violating content and accounts.
+                </Text>
                 <Text style={styles.privacyModalSub}>Who Can Use Citadel</Text>
                 <Text style={styles.privacyModalBody}>
-                  You must be at least 13. If you're under 18, a parent or guardian must agree to these Terms for you. Keep your account details accurate and your login secure. You're responsible for activity on your account.
+                  You must be at least 13 years of age. If you're under 18, a parent or guardian must agree to these Terms for you. Keep your account details accurate and your login secure. You're responsible for activity on your account.
                 </Text>
                 <Text style={styles.privacyModalSub}>Your Content</Text>
                 <Text style={styles.privacyModalBody}>
-                  You own the notes and files you add. You give Citadel a limited license to store, process, and display that content only to run the service for you and for the people you share it with, including syncing, search, AI features, and study rooms. Only upload material you have the right to share.
+                  You own the notes and files you add. You give Citadel a limited license to store, process, and display that content only to run the service for you and for the classmates you share it with. Only upload material you have the right to share.
                 </Text>
                 <Text style={styles.privacyModalSub}>Acceptable Use</Text>
                 <Text style={styles.privacyModalBody}>
@@ -930,43 +994,26 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                   • Cheat or break your school's academic integrity rules{'\n'}
                   • Upload illegal, harassing, hateful, sexual, or violent content{'\n'}
                   • Share other people's personal information without their consent{'\n'}
-                  • Spam, spread malware, or try to hack, disrupt, or reverse engineer Citadel{'\n'}
-                  • Record or share a study room without the other participants' consent
+                  • Spam, spread malware, or try to hack, disrupt, or reverse engineer Citadel
                 </Text>
                 <Text style={styles.privacyModalBody}>
-                  You can report content or users to my.citadel.official@gmail.com. We may remove content or suspend accounts that break these rules. If we do, we'll tell you why, and you can ask us to review the decision.
+                  You can report content or users directly in the app or by emailing my.citadel.official@gmail.com. We review reports within 24 hours and will remove content or suspend accounts that break these rules.
                 </Text>
                 <Text style={styles.privacyModalSub}>AI Features</Text>
                 <Text style={styles.privacyModalBody}>
-                  AI-generated study guides, quizzes, and flashcards can be inaccurate or incomplete. Check them before relying on them for coursework.
+                  AI-generated study guides, summaries, and quizzes are powered by Google Gemini. AI output can be inaccurate or incomplete. Check them before relying on them for coursework.
                 </Text>
-                <Text style={styles.privacyModalSub}>Our App</Text>
+                <Text style={styles.privacyModalSub}>College Board Disclaimer</Text>
                 <Text style={styles.privacyModalBody}>
-                  Citadel and its name, logo, and design belong to the Citadel team. We give you a personal, non-transferable, revocable license to use the app on your devices.
+                  AP and SAT are trademarks of the College Board, which is not affiliated with and does not endorse Citadel.
                 </Text>
                 <Text style={styles.privacyModalSub}>Third-Party Services</Text>
                 <Text style={styles.privacyModalBody}>
-                  Citadel relies on services such as Google Firebase and Expo, which have their own terms. Data charges from your mobile carrier are your responsibility.
-                </Text>
-                <Text style={styles.privacyModalSub}>Changes and Availability</Text>
-                <Text style={styles.privacyModalBody}>
-                  Citadel is provided "as is." We may add, change, or remove features, and we can't promise the service will be uninterrupted or error-free. If we make a significant change to these Terms, we'll notify you, and continuing to use Citadel means you accept the change.
+                  Citadel relies on third-party infrastructure including Supabase and Google Gemini.
                 </Text>
                 <Text style={styles.privacyModalSub}>Ending Your Account</Text>
                 <Text style={styles.privacyModalBody}>
-                  You can delete your account at any time in Settings. We may suspend or end access if you seriously or repeatedly break these Terms. Where we can, we'll warn you first.
-                </Text>
-                <Text style={styles.privacyModalSub}>Liability</Text>
-                <Text style={styles.privacyModalBody}>
-                  To the fullest extent the law allows, Citadel isn't liable for indirect or incidental damages or for lost data beyond our reasonable control. Since Citadel is free, our total liability is limited to the minimum the law allows. Nothing here limits rights you have under consumer protection law.
-                </Text>
-                <Text style={styles.privacyModalSub}>Governing Law</Text>
-                <Text style={styles.privacyModalBody}>
-                  These Terms are governed by the laws of the Commonwealth of Virginia, USA, except where your local law gives you protections that can't be waived.
-                </Text>
-                <Text style={styles.privacyModalSub}>Apple</Text>
-                <Text style={styles.privacyModalBody}>
-                  If you downloaded Citadel from the App Store, these Terms are between you and Citadel, not Apple. Apple has no responsibility for the app or its support, and Apple's standard terms for apps also apply.
+                  You can delete your account at any time in Settings. Deleting your account permanently erases your personal data, files, and login.
                 </Text>
                 <Text style={styles.privacyModalSub}>Contact</Text>
                 <Text style={styles.privacyModalBody}>
@@ -1014,11 +1061,39 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           <View style={styles.socialButtonsContainer}>
             {Platform.OS === 'ios' && (
               <AppleSignInButton
+                onBeforeSignIn={() => {
+                  if (mode === 'signup') {
+                    if (!birthYear || birthYear > MAX_ALLOWED_BIRTH_YEAR) {
+                      Alert.alert('Birth Year Required', 'Please select your birth year before creating an account.');
+                      setShowBirthYearModal(true);
+                      return false;
+                    }
+                    if (!agreedToPrivacy || !agreedToTerms) {
+                      Alert.alert('Agreements Required', 'Please agree to the Terms of Service and Privacy Policy before continuing.');
+                      return false;
+                    }
+                  }
+                  return true;
+                }}
                 onSuccess={() => onSignIn(profilePicture, undefined, false)}
               />
             )}
             <GoogleSignInButton
               style={Platform.OS === 'ios' ? { marginTop: 10 } : undefined}
+              onBeforeSignIn={() => {
+                if (mode === 'signup') {
+                  if (!birthYear || birthYear > MAX_ALLOWED_BIRTH_YEAR) {
+                    Alert.alert('Birth Year Required', 'Please select your birth year before creating an account.');
+                    setShowBirthYearModal(true);
+                    return false;
+                  }
+                  if (!agreedToPrivacy || !agreedToTerms) {
+                    Alert.alert('Agreements Required', 'Please agree to the Terms of Service and Privacy Policy before continuing.');
+                    return false;
+                  }
+                }
+                return true;
+              }}
               onSuccess={() => onSignIn(profilePicture, undefined, false)}
             />
           </View>
@@ -1193,8 +1268,52 @@ const styles = StyleSheet.create({
   },
   submitText: { fontSize: 16, fontFamily: fonts.bold, color: 'white' },
 
-  // Consent checkboxes
+  // Consent checkboxes & birth year picker
   consentSection: { marginTop: 4, marginBottom: 6 },
+  birthYearButton: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    backgroundColor: 'white',
+    borderWidth: 1.5,
+    borderColor: '#E8D8CC',
+    marginBottom: 8,
+    gap: 10,
+  },
+  birthYearButtonSelected: {
+    borderColor: colors.maroon,
+    backgroundColor: '#FAF2EC',
+  },
+  birthYearButtonText: {
+    flex: 1,
+    fontSize: 14,
+    fontFamily: fonts.medium,
+    color: colors.textTertiary,
+  },
+  birthYearButtonTextSelected: {
+    color: colors.maroon,
+    fontFamily: fonts.bold,
+  },
+  birthYearItem: {
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F0E0D0',
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'space-between' as const,
+  },
+  birthYearItemText: {
+    fontSize: 16,
+    fontFamily: fonts.medium,
+    color: colors.textPrimary,
+  },
+  birthYearItemTextSelected: {
+    color: colors.maroon,
+    fontFamily: fonts.bold,
+  },
   checkboxRow: {
     flexDirection: 'row' as const,
     alignItems: 'flex-start' as const,

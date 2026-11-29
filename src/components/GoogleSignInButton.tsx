@@ -17,13 +17,15 @@ interface Props {
   onError?: (error: any) => void;
   style?: StyleProp<ViewStyle>;
   disabled?: boolean;
+  onBeforeSignIn?: () => boolean;
 }
 
-export function GoogleSignInButton({ onSuccess, onError, style, disabled }: Props) {
+export function GoogleSignInButton({ onSuccess, onError, style, disabled, onBeforeSignIn }: Props) {
   const [loading, setLoading] = useState(false);
 
   const handlePress = async () => {
     if (loading || disabled) return;
+    if (onBeforeSignIn && !onBeforeSignIn()) return;
     setLoading(true);
     try {
       await signInWithGoogle();

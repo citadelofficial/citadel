@@ -104,10 +104,15 @@ export function InfoPageScreen({ page, onBack, supportEmail }: Props) {
                     {page === 'terms' && (
                         <>
                             <Text style={styles.heading}>Terms of Service</Text>
-                            <Text style={styles.metaDate}>Last updated October 12, 2026</Text>
+                            <Text style={styles.metaDate}>Last updated November 29, 2026</Text>
 
                             <Text style={styles.paragraph}>
                                 These Terms cover your use of the Citadel iOS app and mycitadel.us (together, "Citadel"). By creating an account or using Citadel, you agree to them and to our Privacy Policy.
+                            </Text>
+
+                            <Text style={styles.subheading}>Zero Tolerance for Objectionable Content</Text>
+                            <Text style={styles.paragraph}>
+                                Citadel has zero tolerance for objectionable content or abusive users. We review reports within 24 hours and remove violating content and accounts.
                             </Text>
 
                             <Text style={styles.subheading}>Who Can Use Citadel</Text>
@@ -117,7 +122,7 @@ export function InfoPageScreen({ page, onBack, supportEmail }: Props) {
 
                             <Text style={styles.subheading}>Your Content</Text>
                             <Text style={styles.paragraph}>
-                                You own the notes and files you add. You give Citadel a limited license to store, process, and display that content only to run the service for you and for the people you share it with, including syncing, search, AI features, and study rooms. Only upload material you have the right to share.
+                                You own the notes and files you add. You give Citadel a limited license to store, process, and display that content only to run the service for you and for the people you share it with, including syncing, search, and AI features. Only upload material you have the right to share.
                             </Text>
 
                             <Text style={styles.subheading}>Acceptable Use</Text>
@@ -128,14 +133,18 @@ export function InfoPageScreen({ page, onBack, supportEmail }: Props) {
                             <Text style={styles.bulletItem}>•  Upload illegal, harassing, hateful, sexual, or violent content</Text>
                             <Text style={styles.bulletItem}>•  Share other people's personal information without their consent</Text>
                             <Text style={styles.bulletItem}>•  Spam, spread malware, or try to hack, disrupt, or reverse engineer Citadel</Text>
-                            <Text style={styles.bulletItem}>•  Record or share a study room without the other participants' consent</Text>
                             <Text style={styles.paragraph}>
-                                You can report content or users to {supportEmail}. We may remove content or suspend accounts that break these rules. If we do, we'll tell you why, and you can ask us to review the decision.
+                                You can report content or users to {supportEmail}. We review reports within 24 hours and may remove content or suspend accounts that break these rules.
                             </Text>
 
                             <Text style={styles.subheading}>AI Features</Text>
                             <Text style={styles.paragraph}>
-                                AI-generated study guides, quizzes, and flashcards can be inaccurate or incomplete. Check them before relying on them for coursework.
+                                AI-generated study guides, summaries, and quizzes are powered by Google Gemini. AI output can be inaccurate or incomplete. Check them before relying on them for coursework.
+                            </Text>
+
+                            <Text style={styles.subheading}>College Board Disclaimer</Text>
+                            <Text style={styles.paragraph}>
+                                AP and SAT are trademarks of the College Board, which is not affiliated with and does not endorse Citadel.
                             </Text>
 
                             <Text style={styles.subheading}>Our App</Text>
@@ -145,7 +154,7 @@ export function InfoPageScreen({ page, onBack, supportEmail }: Props) {
 
                             <Text style={styles.subheading}>Third-Party Services</Text>
                             <Text style={styles.paragraph}>
-                                Citadel relies on services such as Google Firebase and Expo, which have their own terms. Data charges from your mobile carrier are your responsibility.
+                                Citadel relies on services such as Supabase and Google Gemini. Data charges from your mobile carrier are your responsibility.
                             </Text>
 
                             <Text style={styles.subheading}>Changes and Availability</Text>
@@ -155,7 +164,7 @@ export function InfoPageScreen({ page, onBack, supportEmail }: Props) {
 
                             <Text style={styles.subheading}>Ending Your Account</Text>
                             <Text style={styles.paragraph}>
-                                You can delete your account at any time in Settings. We may suspend or end access if you seriously or repeatedly break these Terms. Where we can, we'll warn you first.
+                                You can delete your account at any time in Settings. When you do, we immediately and permanently remove your data, files, and account.
                             </Text>
 
                             <Text style={styles.subheading}>Liability</Text>
@@ -183,71 +192,55 @@ export function InfoPageScreen({ page, onBack, supportEmail }: Props) {
                     {page === 'privacy' && (
                         <>
                             <Text style={styles.heading}>Privacy Policy</Text>
-                            <Text style={styles.metaDate}>Last updated October 12, 2026</Text>
+                            <Text style={styles.metaDate}>Last updated November 29, 2026</Text>
 
                             <Text style={styles.paragraph}>
                                 Citadel helps students capture, combine, and study their class notes together. This policy covers the Citadel iOS app and mycitadel.us (together, "Citadel"). It explains what we collect, why, and the choices you have. Citadel is run by a small student team. You can reach us at {supportEmail}.
                             </Text>
 
                             <Text style={styles.subheading}>What We Collect</Text>
-                            <Text style={styles.bulletItem}>•  Account info: your name, email, username, and, if you sign in with Google, basic Google profile details.</Text>
-                            <Text style={styles.bulletItem}>•  Your content: notes you write or import, files you upload (slides, PDFs, photos, recordings), and study material Citadel generates for you.</Text>
-                            <Text style={styles.bulletItem}>•  Study rooms: limited connection data needed to run live audio, video, and screen sharing.</Text>
-                            <Text style={styles.bulletItem}>•  Usage and device data: pages and features you use, time in the app, device type, operating system, and IP address. We collect this through Google Analytics for Firebase.</Text>
+                            <Text style={styles.bulletItem}>•  Account info: your name, email, username, grade, school, and profile photo.</Text>
+                            <Text style={styles.bulletItem}>•  Your content: notes you write or capture, photos, messages, friends, and study sessions.</Text>
+                            <Text style={styles.bulletItem}>•  Technical data: basic device and connection details necessary to operate the service.</Text>
 
                             <Text style={styles.subheading}>How We Use It</Text>
                             <Text style={styles.paragraph}>
-                                We use your information to run Citadel. That means syncing and backing up your content, powering search and AI features, running study rooms, keeping accounts secure, answering support requests, and improving the app from aggregate usage. We send account and service emails. We send product updates only if you opt in. We never sell your personal information, and we don't use your notes for advertising.
+                                We use your information to run Citadel. That means syncing and backing up your content, powering search and AI features, keeping accounts secure, answering support requests, and improving the app. We send account and service emails. We never sell your personal information, and we don't use your notes for advertising.
                             </Text>
 
                             <Text style={styles.subheading}>Your Notes and Uploads</Text>
                             <Text style={styles.paragraph}>
-                                Your content is private to you and the groups or links you choose to share it with. It is encrypted in transit and at rest. Uploads may be processed to pull out text and make them searchable. You can delete any note or upload at any time.
+                                Your content is private to you and the classmates or friends you choose to share it with. It is encrypted in transit and at rest in private cloud storage. You can delete any note or upload at any time.
                             </Text>
 
                             <Text style={styles.subheading}>AI Features</Text>
                             <Text style={styles.paragraph}>
-                                When you merge notes or generate quizzes and flashcards, the content involved is sent to our AI provider only to produce your result. We don't allow that provider to train its models on your content. AI output can be wrong, so check it before you rely on it.
-                            </Text>
-
-                            <Text style={styles.subheading}>Study Rooms</Text>
-                            <Text style={styles.paragraph}>
-                                Audio and video pass between participants in real time and are not recorded unless a host starts a recording. If that happens, everyone in the room is notified.
+                                Citadel uses Google Gemini as its AI provider for processing scans, merging study notes, generating quizzes, and organizing class materials. Content sent for AI processing is used solely to generate your requested study results and is not used to train models. AI output can be imperfect, so check it before relying on it for exams.
                             </Text>
 
                             <Text style={styles.subheading}>Who We Share With</Text>
                             <Text style={styles.paragraph}>
-                                We share data only with the service providers that run Citadel: Firebase/Google (hosting, sign-in, analytics), Expo (app delivery), our AI provider, and our video provider. Each one may use your data only to provide its service to us. We may also disclose information if the law requires it or to protect users' safety.
+                                We share data only with the service providers that run Citadel: Supabase (database, storage, auth), Google Gemini (AI note processing), and Expo (app delivery). Each provider processes data strictly to provide their respective service. We may also disclose information if required by law or to protect user safety.
                             </Text>
 
                             <Text style={styles.subheading}>Students and Children</Text>
                             <Text style={styles.paragraph}>
-                                Citadel is for students 13 and older. If you're under 18, use Citadel with a parent or guardian's permission. We don't knowingly collect data from children under 13. If we learn we have, we delete it. Parents can contact us at any time to review or delete their child's data.
+                                Citadel is for students 13 and older. If you're under 18, use Citadel with a parent or guardian's permission. We don't knowingly collect data from children under 13. If we learn we have, we delete it immediately. Parents can contact us at any time to review or delete their child's data.
                             </Text>
 
                             <Text style={styles.subheading}>Keeping and Deleting Data</Text>
                             <Text style={styles.paragraph}>
-                                We keep your content while your account is active. You can delete your account in the app under Settings. When you do, we permanently remove your data within 30 days, except limited records the law requires us to keep.
+                                We keep your content while your account is active. You can delete your account at any time in the app under Settings. When you do, we immediately and permanently remove your data, files, and account.
                             </Text>
 
                             <Text style={styles.subheading}>Your Rights</Text>
                             <Text style={styles.paragraph}>
-                                You can access, correct, export, or delete your information, and you can withdraw any consent you've given. Depending on where you live, including California and the EU, you may have more rights under local law. To make a request, email {supportEmail}. We'll respond within 30 days.
+                                You can access, correct, export, or delete your information, and you can withdraw any consent you've given. To make a request, email {supportEmail}.
                             </Text>
 
                             <Text style={styles.subheading}>Security</Text>
                             <Text style={styles.paragraph}>
-                                We use reasonable technical and organizational safeguards, but no system is perfectly secure. If a breach affects your personal data, we'll notify you as the law requires.
-                            </Text>
-
-                            <Text style={styles.subheading}>Where Data Is Stored</Text>
-                            <Text style={styles.paragraph}>
-                                Citadel is based in the United States, and your data is processed there. If you use Citadel from outside the U.S., your data is transferred to the U.S. with the safeguards the law requires.
-                            </Text>
-
-                            <Text style={styles.subheading}>Changes</Text>
-                            <Text style={styles.paragraph}>
-                                If we make a significant change to this policy, we'll update the date at the top and notify you in the app or by email.
+                                We use reasonable technical and organizational safeguards to protect your personal data.
                             </Text>
 
                             <Text style={styles.subheading}>Contact</Text>

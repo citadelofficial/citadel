@@ -18,6 +18,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts, spacing } from '../theme';
 import { supabase } from '../lib/supabase';
 import { normalizeSchoolName } from '../lib/schoolUtils';
+import { containsObjectionableContent } from '../lib/contentFilter';
 
 interface Props {
   onGetStarted: (userData: { name: string; username: string; grade: string; schools: string[] }) => void;
@@ -25,8 +26,6 @@ interface Props {
 }
 
 const grades = [
-  '6th Grade',
-  '7th Grade',
   '8th Grade',
   '9th Grade (Freshman)',
   '10th Grade (Sophomore)',
@@ -86,12 +85,12 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
             }))
             .filter((s: NCESSchool) => s.name.length > 0);
 
-          // Sort: high schools first, then middle schools, then everything else
+          // Sort: high schools first, then general schools, then middle schools last
           const getSchoolPriority = (n: string) => {
             const lower = n.toLowerCase();
             if (lower.includes('high') || lower.includes('senior')) return 0;
-            if (lower.includes('middle') || lower.includes('junior')) return 1;
-            return 2;
+            if (lower.includes('middle') || lower.includes('junior')) return 2;
+            return 1;
           };
           schools.sort((a, b) => {
             const pa = getSchoolPriority(a.name);
@@ -229,6 +228,11 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
       return;
     }
 
+    if (containsObjectionableContent(trimmed)) {
+      setUsernameStatus('taken');
+      return;
+    }
+
     setUsernameStatus('checking');
     usernameTimerRef.current = setTimeout(async () => {
       try {
@@ -286,8 +290,8 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
 
   const canProceed = () => {
     if (step === 0) return true;
-    if (step === 1) return name.trim().length > 0;
-    if (step === 2) return username.trim().length >= 3 && usernameStatus === 'available';
+    if (step === 1) return name.trim().length > 0 && !containsObjectionableContent(name);
+    if (step === 2) return username.trim().length >= 3 && usernameStatus === 'available' && !containsObjectionableContent(username);
     if (step === 3) return grade.length > 0;
     if (step === 4) return selectedSchools.length > 0;
     return false;

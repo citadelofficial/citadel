@@ -317,7 +317,7 @@ const TOTAL_PAGES = PAGES.length;
 export function TutorialModal({ visible, onClose, userName }: Props) {
   const insets = useSafeAreaInsets();
   const [currentPage, setCurrentPage] = useState(0);
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<any>(null);
   const progressAnim = useRef(new Animated.Value(0)).current;
   const fadeIn = useRef(new Animated.Value(0)).current;
   const contentSlide = useRef(new Animated.Value(30)).current;

@@ -6,6 +6,8 @@ export interface UserData {
   schools: string[];
   primarySchool: string;
   profilePicture: string | null;
+  aiConsentAt?: string | null;
+  ageVerifiedAt?: string | null;
 }
 
 export interface FriendData {

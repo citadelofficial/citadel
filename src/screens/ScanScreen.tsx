@@ -40,6 +40,7 @@ interface Props {
   userName: string;
   onAddClass?: (newClass: ClassData) => void;
   onOpenFile?: (classId: string, fileId: number) => void;
+  onRequestAIConsent?: () => Promise<boolean>;
   tutorialStep?: number;
   onTutorialNext?: () => void;
   onTutorialBack?: () => void;
@@ -111,6 +112,7 @@ export function ScanScreen({
   userName,
   onAddClass,
   onOpenFile,
+  onRequestAIConsent,
   tutorialStep = 0,
   onTutorialNext = () => { },
   onTutorialBack = () => { },
@@ -157,6 +159,10 @@ export function ScanScreen({
   );
 
   const runOcrOnImage = async (base64: string, mimeType: string = 'image/jpeg') => {
+    if (onRequestAIConsent) {
+      const ok = await onRequestAIConsent();
+      if (!ok) return;
+    }
     setOcrProcessing(true);
     try {
       const result = await extractTextFromImage(base64, mimeType);
@@ -173,6 +179,10 @@ export function ScanScreen({
   };
 
   const runOcrOnMultiplePages = async (pages: ScannedPage[]) => {
+    if (onRequestAIConsent) {
+      const ok = await onRequestAIConsent();
+      if (!ok) return;
+    }
     setOcrProcessing(true);
     try {
       const result = await extractTextFromMultipleImages(
@@ -487,6 +497,11 @@ export function ScanScreen({
 
   const handleAutoSort = async () => {
     if (!destinationClassId || scannedPages.length === 0) return;
+
+    if (onRequestAIConsent) {
+      const ok = await onRequestAIConsent();
+      if (!ok) return;
+    }
     
     const targetClass = classes.find((c) => c.id === destinationClassId);
     if (!targetClass) {

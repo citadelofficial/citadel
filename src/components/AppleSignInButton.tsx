@@ -1,15 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import { Platform, StyleProp, ViewStyle } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from '../lib/supabase';
 
 interface Props {
   onSuccess?: () => void;
   onError?: (error: any) => void;
   style?: StyleProp<ViewStyle>;
+  onBeforeSignIn?: () => boolean;
 }
 
-export function AppleSignInButton({ onSuccess, onError, style }: Props = {}) {
+export function AppleSignInButton({ onSuccess, onError, style, onBeforeSignIn }: Props = {}) {
   const [isAvailable, setIsAvailable] = useState(Platform.OS === 'ios');
 
   useEffect(() => {
@@ -29,6 +31,7 @@ export function AppleSignInButton({ onSuccess, onError, style }: Props = {}) {
       accessibilityLabel="Continue with Apple"
       accessibilityRole="button"
       onPress={async () => {
+        if (onBeforeSignIn && !onBeforeSignIn()) return;
         try {
           const credential = await AppleAuthentication.signInAsync({
             requestedScopes: [
@@ -48,6 +51,7 @@ export function AppleSignInButton({ onSuccess, onError, style }: Props = {}) {
           const name = [credential.fullName?.givenName, credential.fullName?.familyName]
             .filter(Boolean).join(' ');
           if (name) {
+            await AsyncStorage.setItem('citadel_apple_name', name).catch(() => {});
             await supabase.auth.updateUser({ data: { full_name: name, display_name: name } });
           }
 

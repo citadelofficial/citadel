@@ -415,25 +415,18 @@ export function ProfileScreen({
                                     style: 'destructive',
                                     onPress: async () => {
                                         try {
-                                            const { data: authData } = await supabase.auth.getUser();
-                                            const userId = authData?.user?.id;
-                                            if (userId) {
-                                                // Delete user's private note files from storage
-                                                await deleteUserNotes(userId);
-                                                // Delete user's classes
-                                                await supabase.from('user_classes').delete().eq('user_id', userId);
-                                                // Delete user's messages
-                                                await supabase.from('messages').delete().or(`sender_id.eq.${userId},receiver_id.eq.${userId}`);
-                                                // Delete user's friend requests
-                                                await supabase.from('friend_requests').delete().or(`from_id.eq.${userId},to_id.eq.${userId}`);
-                                                // Delete user's profile
-                                                await supabase.from('profiles').delete().eq('id', userId);
+                                            const { data: deleteRes, error: deleteErr } = await supabase.functions.invoke('delete-account');
+                                            if (deleteErr || !deleteRes?.success) {
+                                                throw new Error(deleteErr?.message || deleteRes?.error || 'Account deletion failed');
                                             }
-                                            // Sign out (this will reset the app state)
+                                            await supabase.auth.signOut().catch(() => {});
                                             onLogout();
                                         } catch (e) {
                                             console.log('Account deletion error:', e);
-                                            Alert.alert('Error', 'There was an issue deleting your account. Please contact support@mycitadel.us for help.');
+                                            Alert.alert(
+                                                'Deletion Error',
+                                                "We couldn't delete your account. Email my.citadel.official@gmail.com and we'll do it within 48 hours."
+                                            );
                                         }
                                     },
                                 },
@@ -815,8 +808,71 @@ export function ProfileScreen({
                     </View>
 
                     {/* More Options */}
-                    <Text style={styles.sectionTitle}>More</Text>
+                    <Text style={styles.sectionTitle}>Preferences & More</Text>
                     <View style={styles.card}>
+                        <TouchableOpacity
+                            style={styles.menuRow}
+                            onPress={() => {
+                                const isEnabled = !!userData.aiConsentAt;
+                                if (isEnabled) {
+                                    Alert.alert(
+                                        'Google Gemini AI Features',
+                                        'Disable AI features? Citadel will no longer send note photos or text to Google Gemini for smart scanning, auto-sorting, or quiz generation.',
+                                        [
+                                            { text: 'Cancel', style: 'cancel' },
+                                            {
+                                                text: 'Disable',
+                                                style: 'destructive',
+                                                onPress: async () => {
+                                                    try {
+                                                        const { data: authData } = await supabase.auth.getUser();
+                                                        if (authData?.user?.id) {
+                                                            await supabase.from('profiles').update({ ai_consent_at: null }).eq('id', authData.user.id);
+                                                            await onUpdateProfile({ aiConsentAt: null });
+                                                        }
+                                                    } catch {}
+                                                },
+                                            },
+                                        ]
+                                    );
+                                } else {
+                                    Alert.alert(
+                                        'Google Gemini AI Features',
+                                        'To scan, merge, summarize, or make quizzes, Citadel sends the photos and note text you choose to Google Gemini. You can keep using Citadel without AI features.',
+                                        [
+                                            { text: 'Not now', style: 'cancel' },
+                                            {
+                                                text: 'Allow',
+                                                onPress: async () => {
+                                                    try {
+                                                        const { data: authData } = await supabase.auth.getUser();
+                                                        if (authData?.user?.id) {
+                                                            const now = new Date().toISOString();
+                                                            await supabase.from('profiles').update({ ai_consent_at: now }).eq('id', authData.user.id);
+                                                            await onUpdateProfile({ aiConsentAt: now });
+                                                        }
+                                                    } catch {}
+                                                },
+                                            },
+                                        ]
+                                    );
+                                }
+                            }}
+                            accessibilityRole="button"
+                            accessibilityLabel="Google Gemini AI Features"
+                        >
+                            <View style={styles.infoIcon}><Ionicons name="sparkles-outline" size={18} color={colors.maroon} /></View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={styles.menuLabel}>Google Gemini AI</Text>
+                                <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, marginTop: 1 }}>
+                                    {userData.aiConsentAt ? 'Enabled' : 'Disabled (Tap to manage)'}
+                                </Text>
+                            </View>
+                            <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
+                        </TouchableOpacity>
+
+                        <View style={styles.separator} />
+
                         <TouchableOpacity style={styles.menuRow} onPress={() => onInfoPage?.('help')} accessibilityRole="button" accessibilityLabel="Help and Support">
                             <View style={styles.infoIcon}><Ionicons name="help-circle-outline" size={18} color={colors.maroon} /></View>
                             <Text style={styles.menuLabel}>Help & Support</Text>
@@ -870,8 +926,11 @@ export function ProfileScreen({
                         </Text>
                     </TouchableOpacity>
 
-                    {/* Version */}
+                    {/* Version & College Board Disclaimer */}
                     <Text style={styles.versionText}>Citadel v1.0.0</Text>
+                    <Text style={[styles.versionText, { fontSize: 11, marginTop: 4, paddingHorizontal: 30, lineHeight: 16 }]}>
+                        AP and SAT are trademarks of the College Board, which is not affiliated with and does not endorse Citadel.
+                    </Text>
 
                 </Animated.View>
             </ScrollView>

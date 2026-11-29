@@ -112,6 +112,54 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
     fetchMembers();
   }, [schoolName, currentUserId]);
 
+  const handleReportSchoolPhoto = () => {
+    Alert.alert(
+      'Report School Photo',
+      'Report this photo for inappropriate or offensive content?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Report',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const { data: authData } = await supabase.auth.getUser();
+              const userId = authData?.user?.id;
+              if (!userId) {
+                Alert.alert('Error', 'Please sign in to report photos.');
+                return;
+              }
+              const { error } = await supabase.from('reports').insert({
+                reporter_id: userId,
+                reason: 'Inappropriate school photo/banner',
+                content_type: 'school_banner',
+                content_id: schoolName,
+                content_text: schoolImage || '',
+              });
+              if (error) {
+                Alert.alert('Report Error', 'Could not submit report. Please try again.');
+                return;
+              }
+              supabase.functions.invoke('send-report-notification', {
+                body: {
+                  table: 'reports',
+                  reporter_id: userId,
+                  reason: 'Inappropriate school photo/banner',
+                  content_type: 'school_banner',
+                  content_id: schoolName,
+                  content_text: schoolImage || '',
+                },
+              }).catch(() => {});
+              Alert.alert('Report Submitted', 'Thank you for reporting. Our moderation team reviews all reports within 24 hours.');
+            } catch {
+              Alert.alert('Report Error', 'Could not submit report. Please try again.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const filteredMembers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return members;
@@ -411,7 +459,16 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
               />
               <View style={styles.schoolImageOverlay}>
                 <Ionicons name="image" size={14} color="white" />
-                <Text style={{ fontSize: 12, fontFamily: fonts.semiBold, color: 'white' }}>School Photo</Text>
+                <Text style={{ fontSize: 12, fontFamily: fonts.semiBold, color: 'white', flex: 1 }}>School Photo</Text>
+                <TouchableOpacity
+                  onPress={handleReportSchoolPhoto}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 3, paddingHorizontal: 8, backgroundColor: 'rgba(255,255,255,0.25)', borderRadius: 8 }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Report school photo"
+                >
+                  <Ionicons name="flag-outline" size={12} color="white" />
+                  <Text style={{ fontSize: 11, fontFamily: fonts.semiBold, color: 'white' }}>Report</Text>
+                </TouchableOpacity>
               </View>
             </View>
           )}

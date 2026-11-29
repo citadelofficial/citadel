@@ -23,6 +23,7 @@ import { FormattedText } from '../components/FormattedText';
 import { colors, fonts } from '../theme';
 import { mergeNotesWithAI, generateNoteSummary } from '../lib/gemini';
 import { getNoteSignedUrls, deleteNoteFiles } from '../lib/storage';
+import { supabase } from '../lib/supabase';
 import type { ClassData, FileData, UnitData } from '../types';
 
 interface Props {
@@ -34,6 +35,7 @@ interface Props {
   onScan?: () => void;
   onFriends?: () => void;
   onUpdateClass: (updatedClass: ClassData) => void;
+  onRequestAIConsent?: () => Promise<boolean>;
   tutorialStep?: number;
   onTutorialNext?: () => void;
   onTutorialBack?: () => void;
@@ -70,6 +72,7 @@ export function FilesScreen({
   onScan,
   onFriends,
   onUpdateClass,
+  onRequestAIConsent,
   tutorialStep = 0,
   onTutorialNext = () => { },
   onTutorialBack = () => { },
@@ -218,26 +221,38 @@ export function FilesScreen({
     setAiSummaryLoading(true);
     setAiSummaryError(null);
 
-    generateNoteSummary(selectedFileTitle, selectedFileText)
-      .then((result) => {
-        if (cancelled) return;
-        if (result.success) {
-          summaryCache.current[selectedFileId] = result.bullets;
-          setAiSummaryBullets(result.bullets);
-        } else {
-          setAiSummaryError(result.error || 'Could not generate summary.');
+    (async () => {
+      if (onRequestAIConsent) {
+        const ok = await onRequestAIConsent();
+        if (!ok || cancelled) {
+          setAiSummaryLoading(false);
+          setDetailTab('overview');
+          summaryFetchingRef.current = false;
+          return;
         }
-      })
-      .catch(() => {
-        if (!cancelled) setAiSummaryError('Something went wrong. Please try again.');
-      })
-      .finally(() => {
-        if (!cancelled) setAiSummaryLoading(false);
-        summaryFetchingRef.current = false;
-      });
+      }
+
+      generateNoteSummary(selectedFileTitle, selectedFileText)
+        .then((result) => {
+          if (cancelled) return;
+          if (result.success) {
+            summaryCache.current[selectedFileId] = result.bullets;
+            setAiSummaryBullets(result.bullets);
+          } else {
+            setAiSummaryError(result.error || 'Could not generate summary.');
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setAiSummaryError('Something went wrong. Please try again.');
+        })
+        .finally(() => {
+          if (!cancelled) setAiSummaryLoading(false);
+          summaryFetchingRef.current = false;
+        });
+    })();
 
     return () => { cancelled = true; summaryFetchingRef.current = false; };
-  }, [detailTab, selectedFileId]);
+  }, [detailTab, selectedFileId, onRequestAIConsent]);
 
   const toggleBatchSelect = (id: number) => {
     setSelectedFileIds((prev) =>
@@ -442,6 +457,11 @@ export function FilesScreen({
   const executeMerge = async () => {
     if (!selectedFile || !currentClass || !mergeUnitId || !mergeSubUnitId || selectedMergeNotes.length < 2) return;
 
+    if (onRequestAIConsent) {
+      const ok = await onRequestAIConsent();
+      if (!ok) return;
+    }
+
     const selectedNotes = classNotes.filter((note) => selectedMergeNotes.includes(note.key));
     setIsMerging(true);
 
@@ -514,6 +534,39 @@ export function FilesScreen({
       message: `${selectedFile.name} (${currentClass.title})\n${selectedFile.previewText}`,
       title: selectedFile.name,
     });
+  };
+
+  const submitFileReport = async (reason: string) => {
+    if (!selectedFile) return;
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const userId = authData?.user?.id;
+      if (!userId) return;
+      const { error: reportErr } = await supabase.from('reports').insert({
+        reporter_id: userId,
+        reason,
+        content_type: 'file',
+        content_id: String(selectedFile.id),
+        content_text: `${selectedFile.name}\n${selectedFile.previewText || ''}`,
+      });
+      if (reportErr) {
+        Alert.alert('Report Error', 'Could not submit report. Please try again.');
+        return;
+      }
+      supabase.functions.invoke('send-report-notification', {
+        body: {
+          table: 'reports',
+          reporter_id: userId,
+          reason,
+          content_type: 'file',
+          content_id: String(selectedFile.id),
+          content_text: `${selectedFile.name}\n${selectedFile.previewText || ''}`,
+        },
+      }).catch(() => {});
+      Alert.alert('Report Submitted', 'Thank you for reporting. Our moderation team reviews all reports within 24 hours.');
+    } catch {
+      Alert.alert('Report Error', 'Could not submit report. Please try again.');
+    }
   };
 
   const openFileMenu = () => {
@@ -958,9 +1011,62 @@ export function FilesScreen({
                     </View>
                     <Text style={styles.viewerLabel}>AI Merged Note</Text>
                   </View>
-                  <TouchableOpacity onPress={() => setShowMergedViewer(false)} style={styles.viewerCloseBtn}>
-                    <Ionicons name="close" size={22} color={colors.textPrimary} />
-                  </TouchableOpacity>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        if (!mergedResult) return;
+                        Alert.alert(
+                          'Report Merged Guide',
+                          'Report this AI study guide for inappropriate content?',
+                          [
+                            { text: 'Cancel', style: 'cancel' },
+                            {
+                              text: 'Report',
+                              style: 'destructive',
+                              onPress: async () => {
+                                try {
+                                  const { data: authData } = await supabase.auth.getUser();
+                                  const userId = authData?.user?.id;
+                                  if (!userId) return;
+                                  const { error } = await supabase.from('reports').insert({
+                                    reporter_id: userId,
+                                    reason: 'Inappropriate merged note content',
+                                    content_type: 'merged_note',
+                                    content_id: currentClass?.id || '',
+                                    content_text: `${mergedResult.title}\n${mergedResult.content}`,
+                                  });
+                                  if (error) {
+                                    Alert.alert('Report Error', 'Could not submit report.');
+                                    return;
+                                  }
+                                  supabase.functions.invoke('send-report-notification', {
+                                    body: {
+                                      table: 'reports',
+                                      reporter_id: userId,
+                                      reason: 'Inappropriate merged note content',
+                                      content_type: 'merged_note',
+                                      content_text: `${mergedResult.title}\n${mergedResult.content}`,
+                                    },
+                                  }).catch(() => {});
+                                  Alert.alert('Report Submitted', 'Thank you for reporting. Our moderation team reviews all reports within 24 hours.');
+                                } catch {
+                                  Alert.alert('Report Error', 'Could not submit report.');
+                                }
+                              },
+                            },
+                          ]
+                        );
+                      }}
+                      style={styles.viewerCloseBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel="Report merged guide"
+                    >
+                      <Ionicons name="flag-outline" size={16} color={colors.textSecondary} />
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => setShowMergedViewer(false)} style={styles.viewerCloseBtn} accessibilityRole="button" accessibilityLabel="Close viewer">
+                      <Ionicons name="close" size={22} color={colors.textPrimary} />
+                    </TouchableOpacity>
+                  </View>
                 </View>
 
                 {mergedResult && (
@@ -1023,6 +1129,37 @@ export function FilesScreen({
                 </TouchableOpacity>
                 <TouchableOpacity style={[styles.menuActionBtn, styles.menuActionDanger]} onPress={deleteSelectedFile}>
                   <Text style={styles.menuActionDangerText}>Delete File</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.menuActionBtn}
+                  onPress={() => {
+                    setShowMenuModal(false);
+                    Alert.alert(
+                      'Report File',
+                      'Select a reason for reporting this file:',
+                      [
+                        {
+                          text: 'Inappropriate Content',
+                          onPress: () => submitFileReport('inappropriate_content'),
+                        },
+                        {
+                          text: 'Academic Dishonesty / Cheating',
+                          onPress: () => submitFileReport('cheating'),
+                        },
+                        {
+                          text: 'Harassment or Bullying',
+                          onPress: () => submitFileReport('harassment'),
+                        },
+                        {
+                          text: 'Other',
+                          onPress: () => submitFileReport('other'),
+                        },
+                        { text: 'Cancel', style: 'cancel' },
+                      ]
+                    );
+                  }}
+                >
+                  <Text style={[styles.menuActionText, { color: colors.maroon }]}>Report File</Text>
                 </TouchableOpacity>
               </View>
             </View>

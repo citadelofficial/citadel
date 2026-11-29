@@ -143,18 +143,25 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
                         try {
                             const { data: authData } = await supabase.auth.getUser();
                             const userId = authData?.user?.id;
-                            if (userId) {
-                                await supabase.from('blocked_users').insert({
-                                    blocker_id: userId,
-                                    blocked_id: person.id,
-                                });
+                            if (!userId) {
+                                Alert.alert('Error', 'Please sign in to block users.');
+                                return;
                             }
+                            const { error } = await supabase.from('blocked_users').insert({
+                                blocker_id: userId,
+                                blocked_id: person.id,
+                            });
+                            if (error) {
+                                Alert.alert('Error', 'Could not block user. Please try again.');
+                                return;
+                            }
+                            onBlockUser?.(person.id);
+                            onRemoveFriend(person.id);
+                            Alert.alert('Blocked', `${firstName} has been blocked.`);
+                            onBack();
                         } catch {
-                            // Table may not exist yet — still proceed locally
+                            Alert.alert('Error', 'Could not block user. Please try again.');
                         }
-                        onBlockUser?.(person.id);
-                        onRemoveFriend(person.id);
-                        onBack();
                     },
                 },
             ]
@@ -191,17 +198,38 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
         try {
             const { data: authData } = await supabase.auth.getUser();
             const userId = authData?.user?.id;
-            if (userId) {
-                await supabase.from('reports').insert({
+            if (!userId) {
+                Alert.alert('Error', 'Please sign in to submit a report.');
+                return;
+            }
+            const { error: reportErr } = await supabase.from('reports').insert({
+                reporter_id: userId,
+                reported_id: person.id,
+                reason,
+                content_type: 'profile',
+                content_id: person.id,
+                content_text: `${person.name} (${person.school || 'Citadel Member'})`,
+            });
+            if (reportErr) {
+                Alert.alert('Error', 'Could not submit report. Please try again.');
+                return;
+            }
+
+            supabase.functions.invoke('send-report-notification', {
+                body: {
+                    table: 'reports',
                     reporter_id: userId,
                     reported_id: person.id,
                     reason,
-                });
-            }
+                    content_type: 'profile',
+                    content_text: `${person.name} (${person.school || 'Citadel Member'})`,
+                },
+            }).catch(() => {});
+
+            Alert.alert('Report Submitted', 'Thank you for reporting. Our moderation team reviews all reports within 24 hours.');
         } catch {
-            // Table may not exist yet
+            Alert.alert('Error', 'Could not submit report. Please try again.');
         }
-        Alert.alert('Report Submitted', `Thank you for reporting. We'll review this as soon as possible.`);
     };
 
     return (
@@ -215,7 +243,24 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
                             <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
                         </AnimatedPressable>
                         <Text style={styles.pageTitle}>Profile</Text>
-                        <View style={{ width: 42 }} />
+                        <TouchableOpacity
+                            onPress={() => {
+                                Alert.alert(
+                                    `${firstName}`,
+                                    'Choose an action:',
+                                    [
+                                        { text: `Report ${firstName}`, onPress: handleReport },
+                                        { text: `Block ${firstName}`, style: 'destructive', onPress: handleBlock },
+                                        { text: 'Cancel', style: 'cancel' },
+                                    ]
+                                );
+                            }}
+                            style={styles.backBtn}
+                            accessibilityRole="button"
+                            accessibilityLabel="User options"
+                        >
+                            <Ionicons name="ellipsis-horizontal" size={20} color={colors.textPrimary} />
+                        </TouchableOpacity>
                     </View>
 
                     {/* Avatar */}

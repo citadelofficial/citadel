@@ -36,8 +36,8 @@ export function isGoogleSignInSupported(): boolean {
 export async function signInWithGoogle() {
   if (!GoogleSignin) {
     Alert.alert(
-      'Custom Build Required',
-      'Google Sign-In uses native code that is not supported inside standard Expo Go. To test Google Sign-In, please run a development build (eas build --profile development or npx expo run:ios).'
+      'Google Sign-In Unavailable',
+      'Google Sign-In is currently unavailable. Please continue with Apple or your email.'
     );
     return;
   }

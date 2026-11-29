@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
-import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Share, AppState } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Share, AppState, Modal, ScrollView } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useFonts, SpaceGrotesk_400Regular, SpaceGrotesk_500Medium, SpaceGrotesk_600SemiBold, SpaceGrotesk_700Bold } from '@expo-google-fonts/space-grotesk';
 import { SplashScreen } from './src/screens/SplashScreen';
@@ -82,6 +82,24 @@ export default function App() {
   const [tutorialStep, setTutorialStep] = useState(0);
   const pendingTutorialRef = useRef(false);
 
+  // Apple 1.2 & 5.1.1(v) Blocked users
+  const [blockedUserIds, setBlockedUserIds] = useState<Set<string>>(new Set());
+
+  // Apple 5.1.2(i) AI Disclosure & Consent
+  const [showAIConsentModal, setShowAIConsentModal] = useState(false);
+  const aiConsentResolverRef = useRef<((value: boolean) => void) | null>(null);
+
+  // Apple 5.1.4 Age gate for social logins
+  const [pendingSocialUser, setPendingSocialUser] = useState<{
+    userId: string;
+    userEmail: string;
+    metadata: any;
+  } | null>(null);
+  const [socialBirthYear, setSocialBirthYear] = useState<number | null>(null);
+  const [showSocialBirthYearPicker, setShowSocialBirthYearPicker] = useState(false);
+  const [socialAgreedTerms, setSocialAgreedTerms] = useState(false);
+  const [socialSubmitting, setSocialSubmitting] = useState(false);
+
   // Prevent saving to Supabase until initial data is loaded
   const dataLoadedRef = useRef(false);
   // Guards for auto-save: skip saves after load, debounce rapid updates, prevent overlapping saves
@@ -133,6 +151,9 @@ export default function App() {
         setFriends([]);
         setFriendRequests([]);
         setClassInvites([]);
+        setBlockedUserIds(new Set());
+        setPendingSocialUser(null);
+        setShowAIConsentModal(false);
         dataLoadedRef.current = false;
         setCurrentScreen('onboarding');
       }
@@ -334,6 +355,174 @@ export default function App() {
   }, [session?.user?.id]);
 
   // ═══════════════════════════════════════════
+  // BLOCKED USERS & AI CONSENT & SOCIAL AGE GATE
+  // ═══════════════════════════════════════════
+  const loadBlockedUsers = async (userId: string) => {
+    try {
+      const { data, error } = await supabase
+        .from('blocked_users')
+        .select('blocked_id')
+        .eq('blocker_id', userId);
+      if (!error && data) {
+        setBlockedUserIds(new Set(data.map((r: { blocked_id: string }) => r.blocked_id)));
+      }
+    } catch (e) {
+      console.warn('Failed to load blocked users:', e);
+    }
+  };
+
+  const handleBlockUser = useCallback(async (targetUserId: string) => {
+    setBlockedUserIds((prev) => new Set([...prev, targetUserId]));
+    if (session?.user?.id) {
+      loadFriends(session.user.id);
+      loadFriendRequests(session.user.id);
+      loadClassInvites(session.user.id);
+    }
+  }, [session?.user?.id]);
+
+  const requestAIConsent = useCallback(async (): Promise<boolean> => {
+    if (userData.aiConsentAt) return true;
+    return new Promise<boolean>((resolve) => {
+      aiConsentResolverRef.current = resolve;
+      setShowAIConsentModal(true);
+    });
+  }, [userData.aiConsentAt]);
+
+  const handleAcceptAIConsent = async () => {
+    setShowAIConsentModal(false);
+    const now = new Date().toISOString();
+    setUserData((prev) => ({ ...prev, aiConsentAt: now }));
+    if (session?.user?.id) {
+      await supabase.from('profiles').update({ ai_consent_at: now }).eq('id', session.user.id);
+    }
+    aiConsentResolverRef.current?.(true);
+    aiConsentResolverRef.current = null;
+  };
+
+  const handleDeclineAIConsent = () => {
+    setShowAIConsentModal(false);
+    aiConsentResolverRef.current?.(false);
+    aiConsentResolverRef.current = null;
+  };
+
+  const CURRENT_YEAR = new Date().getFullYear();
+  const MAX_ALLOWED_BIRTH_YEAR = CURRENT_YEAR - 13;
+
+  const handleSelectSocialBirthYear = (year: number) => {
+    setShowSocialBirthYearPicker(false);
+    if (year > MAX_ALLOWED_BIRTH_YEAR) {
+      Alert.alert(
+        'Age Policy',
+        'Citadel is designed for students 13 and older. We hope to welcome you in the future!',
+        [
+          {
+            text: 'OK',
+            onPress: async () => {
+              setSocialSubmitting(true);
+              try {
+                await supabase.functions.invoke('delete-account');
+              } catch (e) {
+                console.warn('Error deleting under-13 user:', e);
+              }
+              await signOutFromGoogle().catch(() => {});
+              await supabase.auth.signOut().catch(() => {});
+              setSession(null);
+              setPendingSocialUser(null);
+              setSocialBirthYear(null);
+              setSocialAgreedTerms(false);
+              setSocialSubmitting(false);
+              setCurrentScreen('onboarding');
+            },
+          },
+        ]
+      );
+      setSocialBirthYear(null);
+      return;
+    }
+    setSocialBirthYear(year);
+  };
+
+  const createProfileForUser = async (userId: string, userEmail: string, metadata: any) => {
+    const savedOnboardingStr = await AsyncStorage.getItem('citadel_pending_onboarding').catch(() => null);
+    const savedOnboarding = savedOnboardingStr ? JSON.parse(savedOnboardingStr) : null;
+    const cachedAppleName = await AsyncStorage.getItem('citadel_apple_name').catch(() => null);
+
+    const defaultUsername = userData.username || savedOnboarding?.username || metadata.username || `user_${userId.substring(0, 6)}`;
+    const defaultName = userData.name || savedOnboarding?.name || cachedAppleName || metadata.display_name || metadata.full_name || metadata.name || '';
+    const defaultGrade = userData.grade || savedOnboarding?.grade || metadata.grade || '';
+    const defaultSchools: string[] = (userData.schools.length > 0 ? userData.schools : null)
+      || (savedOnboarding?.schools && savedOnboarding.schools.length > 0 ? savedOnboarding.schools : null)
+      || (metadata.school ? [metadata.school] : []);
+
+    const now = new Date().toISOString();
+
+    const { error: insertErr } = await supabase.from('profiles').insert([{
+      id: userId,
+      username: defaultUsername,
+      display_name: defaultName,
+      grade: defaultGrade,
+      school: defaultSchools[0] || '',
+      schools: defaultSchools,
+      age_verified_at: now,
+    }]);
+
+    if (insertErr) {
+      console.warn('Profile insertion note:', insertErr.message);
+    }
+
+    setUserData(prev => ({
+      ...prev,
+      email: userEmail,
+      name: defaultName,
+      username: defaultUsername,
+      grade: defaultGrade,
+      schools: defaultSchools,
+      primarySchool: defaultSchools[0] || '',
+      ageVerifiedAt: now,
+    }));
+
+    setAuthInitialized(true);
+    setCurrentScreen('home');
+
+    await Promise.all([
+      loadClasses(userId),
+      loadShortcuts(userId),
+      loadFriends(userId),
+      loadFriendRequests(userId),
+      loadClassInvites(userId),
+      loadProgress(userId),
+      loadBlockedUsers(userId),
+    ]);
+
+    dataLoadedRef.current = true;
+  };
+
+  const handleFinishSocialAgeGate = async () => {
+    if (!pendingSocialUser) return;
+    if (!socialBirthYear || socialBirthYear > MAX_ALLOWED_BIRTH_YEAR) {
+      Alert.alert('Birth Year Required', 'Please select a valid birth year (13+).');
+      return;
+    }
+    if (!socialAgreedTerms) {
+      Alert.alert('Agreement Required', 'Please accept the Terms of Service and Privacy Policy to continue.');
+      return;
+    }
+
+    setSocialSubmitting(true);
+    try {
+      const { userId, userEmail, metadata } = pendingSocialUser;
+      await createProfileForUser(userId, userEmail, metadata);
+      setPendingSocialUser(null);
+      setSocialBirthYear(null);
+      setSocialAgreedTerms(false);
+    } catch (e) {
+      Alert.alert('Setup Error', 'Failed to complete profile setup. Please try again.');
+    } finally {
+      setSocialSubmitting(false);
+    }
+  };
+
+  // ═══════════════════════════════════════════
   // FETCH PROFILE + ALL DATA
   // ═══════════════════════════════════════════
   const fetchProfile = async (userId: string) => {
@@ -346,6 +535,7 @@ export default function App() {
 
       const sessionData = await supabase.auth.getSession();
       const userEmail = sessionData.data.session?.user.email || '';
+      const metadata = sessionData.data.session?.user.user_metadata || {};
 
       if (data) {
         // Migrate from single school to multi-school
@@ -362,50 +552,42 @@ export default function App() {
           schools: dbSchools,
           primarySchool: dbPrimary,
           profilePicture: data.avatar_url || null,
+          aiConsentAt: data.ai_consent_at || null,
+          ageVerifiedAt: data.age_verified_at || null,
         });
+
+        // Navigate to home immediately — don't wait for secondary data
+        setAuthInitialized(true);
+        setCurrentScreen('home');
+
+        // Load all secondary data in parallel in the background
+        await Promise.all([
+          loadClasses(userId),
+          loadShortcuts(userId),
+          loadFriends(userId),
+          loadFriendRequests(userId),
+          loadClassInvites(userId),
+          loadProgress(userId),
+          loadBlockedUsers(userId),
+        ]);
+
+        dataLoadedRef.current = true;
       } else {
+        // New user! Check if age verified
+        const ageVerified = metadata.age_verified_at;
+        if (!ageVerified) {
+          // Social sign-in bypass: user has no profile and no age verification metadata
+          setPendingSocialUser({
+            userId,
+            userEmail,
+            metadata,
+          });
+          setAuthInitialized(true);
+          return;
+        }
 
-        const metadata = sessionData.data.session?.user.user_metadata || {};
-        const defaultUsername = userData.username || metadata.username || `user_${userId.substring(0, 6)}`;
-        const defaultName = userData.name || metadata.display_name || metadata.full_name || metadata.name || '';
-        const defaultGrade = userData.grade || metadata.grade || '';
-        const defaultSchools: string[] = userData.schools.length > 0 ? userData.schools : (metadata.school ? [metadata.school] : []);
-
-        await supabase.from('profiles').insert([{
-          id: userId,
-          username: defaultUsername,
-          display_name: defaultName,
-          grade: defaultGrade,
-          school: defaultSchools[0] || '',
-          schools: defaultSchools,
-        }]);
-
-        setUserData(prev => ({
-          ...prev,
-          email: userEmail,
-          name: defaultName,
-          username: defaultUsername,
-          grade: defaultGrade,
-          schools: defaultSchools,
-          primarySchool: defaultSchools[0] || '',
-        }));
+        await createProfileForUser(userId, userEmail, metadata);
       }
-
-      // Navigate to home immediately — don't wait for secondary data
-      setAuthInitialized(true);
-      setCurrentScreen('home');
-
-      // Load all secondary data in parallel in the background
-      await Promise.all([
-        loadClasses(userId),
-        loadShortcuts(userId),
-        loadFriends(userId),
-        loadFriendRequests(userId),
-        loadClassInvites(userId),
-        loadProgress(userId),
-      ]);
-
-      dataLoadedRef.current = true;
 
       // Show tutorial for brand-new sign-ups (flag set by onBeforeSignUp)
       if (pendingTutorialRef.current) {
@@ -1125,6 +1307,7 @@ export default function App() {
 
   const handleOnboardingComplete = (data: { name: string; username: string; grade: string; schools: string[] }) => {
     setUserData((prev) => ({ ...prev, ...data, primarySchool: data.schools[0] || '' }));
+    AsyncStorage.setItem('citadel_pending_onboarding', JSON.stringify(data)).catch(() => {});
     setSignInOnly(false);
     navigateDirect('signin');
   };
@@ -1307,6 +1490,16 @@ export default function App() {
 
   const selectedClass = classes.find((c) => c.id === selectedClassId) || classes[0];
 
+  const activeFriends = useMemo(() => friends.filter((f) => !blockedUserIds.has(f.id)), [friends, blockedUserIds]);
+  const activeFriendRequests = useMemo(
+    () => friendRequests.filter((r) => !blockedUserIds.has(r.from_user_id) && !blockedUserIds.has(r.to_user_id)),
+    [friendRequests, blockedUserIds]
+  );
+  const activeClassInvites = useMemo(
+    () => classInvites.filter((i) => !blockedUserIds.has(i.from_user_id)),
+    [classInvites, blockedUserIds]
+  );
+
   if (!fontsLoaded || !authInitialized) {
     return (
       <View style={styles.loadingContainer}>
@@ -1363,7 +1556,7 @@ export default function App() {
             onTutorialBack={retreatTutorial}
             onTutorialSkip={endTutorial}
             unreadMessageCount={unreadMessageCount}
-            friendsCount={friends.length}
+            friendsCount={activeFriends.length}
           />
         )}
         {currentScreen === 'profile' && (
@@ -1373,7 +1566,7 @@ export default function App() {
             onBack={goBack}
             onLogout={handleLogout}
             classes={classes}
-            friends={friends}
+            friends={activeFriends}
             onPersonOpen={(person) => openPersonProfile(person)}
             onInfoPage={openInfoPage}
 
@@ -1392,7 +1585,8 @@ export default function App() {
               navigateTo('friends');
             }}
             classes={classes}
-            isFriend={friends.some(f => f.id === selectedPerson.id)}
+            isFriend={activeFriends.some(f => f.id === selectedPerson.id)}
+            onBlockUser={handleBlockUser}
             onAddFriend={async (personId) => {
               if (!session?.user?.id) return;
               // Look up the person's username to use the proper send request flow
@@ -1454,6 +1648,7 @@ export default function App() {
             onSendClassInvite={(toUserId: string, cls: ClassData[]) => handleSendClassInvite(toUserId, cls)}
             pendingScanNote={pendingScanNote}
             onClearPendingScanNote={() => setPendingScanNote(null)}
+            onRequestAIConsent={requestAIConsent}
             tutorialStep={tutorialStep}
             onTutorialNext={advanceTutorial}
             onTutorialBack={retreatTutorial}
@@ -1470,6 +1665,7 @@ export default function App() {
             onScan={() => { setInitialFileId(null); openScan(); }}
             onFriends={() => { setInitialFileId(null); openFriends(); }}
             onUpdateClass={handleUpdateClass}
+            onRequestAIConsent={requestAIConsent}
             tutorialStep={tutorialStep}
             onTutorialNext={advanceTutorial}
             onTutorialBack={retreatTutorial}
@@ -1487,6 +1683,7 @@ export default function App() {
             onAddClass={handleAddClass}
             onOpenFile={(classId, fileId) => openFiles(classId, fileId)}
             userName={userData.name}
+            onRequestAIConsent={requestAIConsent}
             tutorialStep={tutorialStep}
             onTutorialNext={advanceTutorial}
             onTutorialBack={retreatTutorial}
@@ -1503,8 +1700,8 @@ export default function App() {
             userUsername={userData.username}
             onPersonOpen={(person) => openPersonProfile(person)}
             onProfileOpen={() => navigateTo('profile')}
-            friends={friends}
-            friendRequests={friendRequests}
+            friends={activeFriends}
+            friendRequests={activeFriendRequests}
             onSendRequest={handleSendRequest}
             onAcceptRequest={handleAcceptRequest}
             onDeclineRequest={handleDeclineRequest}
@@ -1513,10 +1710,11 @@ export default function App() {
             userSchool={userData.primarySchool}
             userSchools={userData.schools}
             onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
-            classInvites={classInvites}
+            classInvites={activeClassInvites}
             onAcceptClassInvite={handleAcceptClassInvite}
             onDeclineClassInvite={handleDeclineClassInvite}
             onRefreshFriends={handleRefreshFriends}
+            onBlockUser={handleBlockUser}
             initialChatFriendId={pendingChatFriendId}
             onClearInitialChat={() => setPendingChatFriendId(null)}
             tutorialStep={tutorialStep}
@@ -1575,6 +1773,159 @@ export default function App() {
             </TouchableOpacity>
           </TouchableOpacity>
         )}
+
+        {/* Apple 5.1.2(i) AI Disclosure and Consent Modal */}
+        <Modal visible={showAIConsentModal} transparent animationType="fade">
+          <View style={styles.modalBackdrop}>
+            <View style={styles.aiConsentCard}>
+              <View style={styles.aiConsentIconCircle}>
+                <Ionicons name="sparkles" size={28} color={colors.maroon} />
+              </View>
+              <Text style={styles.aiConsentTitle}>Citadel AI Features</Text>
+              <Text style={styles.aiConsentBody}>
+                Citadel uses Google Gemini to provide smart study features such as summarizing your class notes, generating practice quizzes, and extracting text from scans.
+                {'\n\n'}
+                Your notes and scan images are sent securely to Google's AI services solely to generate these study materials and are not used to train AI models without consent.
+              </Text>
+              <View style={styles.aiConsentButtons}>
+                <TouchableOpacity
+                  style={[styles.aiConsentBtn, styles.aiConsentBtnSecondary]}
+                  onPress={handleDeclineAIConsent}
+                  accessibilityRole="button"
+                  accessibilityLabel="Not now"
+                >
+                  <Text style={styles.aiConsentBtnTextSecondary}>Not Now</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.aiConsentBtn, styles.aiConsentBtnPrimary]}
+                  onPress={handleAcceptAIConsent}
+                  accessibilityRole="button"
+                  accessibilityLabel="Allow AI features"
+                >
+                  <Text style={styles.aiConsentBtnTextPrimary}>Allow</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Apple 5.1.4 Age Gate & Terms for Social Sign-in Users */}
+        <Modal visible={pendingSocialUser !== null} transparent animationType="slide">
+          <View style={styles.modalBackdrop}>
+            <View style={styles.ageGateCard}>
+              <View style={styles.aiConsentIconCircle}>
+                <Ionicons name="shield-checkmark" size={28} color={colors.maroon} />
+              </View>
+              <Text style={styles.aiConsentTitle}>Welcome to Citadel</Text>
+              <Text style={styles.ageGateSubtitle}>
+                Please confirm your birth year and review our guidelines to complete your account setup.
+              </Text>
+
+              {/* Birth Year Button */}
+              <TouchableOpacity
+                style={styles.yearSelectorBtn}
+                onPress={() => setShowSocialBirthYearPicker(true)}
+              >
+                <Ionicons name="calendar-outline" size={18} color={colors.textSecondary} />
+                <Text style={socialBirthYear ? styles.yearSelectorTextSelected : styles.yearSelectorTextPlaceholder}>
+                  {socialBirthYear ? `Birth Year: ${socialBirthYear}` : 'Select your birth year'}
+                </Text>
+                <Ionicons name="chevron-down" size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+
+              {/* Terms Checkbox */}
+              <TouchableOpacity
+                style={styles.termsRow}
+                onPress={() => setSocialAgreedTerms(!socialAgreedTerms)}
+                activeOpacity={0.7}
+              >
+                <View style={[styles.checkbox, socialAgreedTerms && styles.checkboxChecked]}>
+                  {socialAgreedTerms && <Ionicons name="checkmark" size={14} color="#FFF" />}
+                </View>
+                <Text style={styles.termsAgreementText}>
+                  I agree to the{' '}
+                  <Text
+                    style={styles.termsLink}
+                    onPress={() => {
+                      setActiveInfoPage('terms');
+                      navigateTo('info-page');
+                    }}
+                  >
+                    Terms of Service
+                  </Text>{' '}
+                  and{' '}
+                  <Text
+                    style={styles.termsLink}
+                    onPress={() => {
+                      setActiveInfoPage('privacy');
+                      navigateTo('info-page');
+                    }}
+                  >
+                    Privacy Policy
+                  </Text>
+                  . Citadel has zero tolerance for objectionable content or abusive behavior.
+                </Text>
+              </TouchableOpacity>
+
+              {/* Submit Button */}
+              <TouchableOpacity
+                style={[
+                  styles.completeSetupBtn,
+                  (!socialBirthYear || !socialAgreedTerms || socialSubmitting) && styles.btnDisabled,
+                ]}
+                onPress={handleFinishSocialAgeGate}
+                disabled={!socialBirthYear || !socialAgreedTerms || socialSubmitting}
+              >
+                {socialSubmitting ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <Text style={styles.completeSetupBtnText}>Complete Setup</Text>
+                )}
+              </TouchableOpacity>
+
+              {/* Cancel / Sign Out */}
+              <TouchableOpacity
+                style={styles.socialCancelBtn}
+                onPress={async () => {
+                  await signOutFromGoogle().catch(() => {});
+                  await supabase.auth.signOut().catch(() => {});
+                  setSession(null);
+                  setPendingSocialUser(null);
+                  setCurrentScreen('onboarding');
+                }}
+              >
+                <Text style={styles.socialCancelBtnText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Birth Year Picker Modal */}
+        <Modal visible={showSocialBirthYearPicker} transparent animationType="fade">
+          <View style={styles.modalBackdrop}>
+            <View style={styles.pickerCard}>
+              <View style={styles.pickerHeader}>
+                <Text style={styles.pickerTitle}>Select Birth Year</Text>
+                <TouchableOpacity onPress={() => setShowSocialBirthYearPicker(false)}>
+                  <Ionicons name="close" size={22} color={colors.textPrimary} />
+                </TouchableOpacity>
+              </View>
+              <ScrollView style={{ maxHeight: 300 }}>
+                {Array.from({ length: CURRENT_YEAR - 1939 }, (_, i) => CURRENT_YEAR - i).map((year) => (
+                  <TouchableOpacity
+                    key={year}
+                    style={styles.pickerRow}
+                    onPress={() => handleSelectSocialBirthYear(year)}
+                  >
+                    <Text style={[styles.pickerRowText, socialBirthYear === year && styles.pickerRowTextActive]}>
+                      {year}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
       </View>
     </SafeAreaProvider>
   );
@@ -1583,4 +1934,211 @@ export default function App() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#1a1a1a' },
   loadingContainer: { flex: 1, backgroundColor: '#3D0C11', alignItems: 'center', justifyContent: 'center' },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  aiConsentCard: {
+    backgroundColor: '#FAF5EE',
+    borderRadius: 24,
+    padding: 24,
+    width: '100%',
+    maxWidth: 380,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 20,
+    elevation: 8,
+  },
+  aiConsentIconCircle: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: 'rgba(61,12,17,0.08)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  aiConsentTitle: {
+    fontSize: 20,
+    fontFamily: fonts.bold,
+    color: colors.textPrimary,
+    marginBottom: 12,
+    textAlign: 'center',
+  },
+  aiConsentBody: {
+    fontSize: 14,
+    fontFamily: fonts.regular,
+    color: colors.textSecondary,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginBottom: 24,
+  },
+  aiConsentButtons: {
+    flexDirection: 'row',
+    gap: 12,
+    width: '100%',
+  },
+  aiConsentBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  aiConsentBtnSecondary: {
+    backgroundColor: '#EAE0D5',
+  },
+  aiConsentBtnPrimary: {
+    backgroundColor: colors.maroon,
+  },
+  aiConsentBtnTextSecondary: {
+    fontSize: 15,
+    fontFamily: fonts.medium,
+    color: colors.textPrimary,
+  },
+  aiConsentBtnTextPrimary: {
+    fontSize: 15,
+    fontFamily: fonts.bold,
+    color: '#FFF',
+  },
+  ageGateCard: {
+    backgroundColor: '#FAF5EE',
+    borderRadius: 24,
+    padding: 24,
+    width: '100%',
+    maxWidth: 400,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 20,
+    elevation: 8,
+  },
+  ageGateSubtitle: {
+    fontSize: 14,
+    fontFamily: fonts.regular,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    marginBottom: 20,
+    lineHeight: 20,
+  },
+  yearSelectorBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    width: '100%',
+    backgroundColor: '#FFF',
+    borderWidth: 1,
+    borderColor: '#E8DED2',
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    marginBottom: 16,
+  },
+  yearSelectorTextPlaceholder: {
+    fontSize: 15,
+    fontFamily: fonts.regular,
+    color: colors.textTertiary,
+  },
+  yearSelectorTextSelected: {
+    fontSize: 15,
+    fontFamily: fonts.medium,
+    color: colors.textPrimary,
+  },
+  termsRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    width: '100%',
+    marginBottom: 20,
+    gap: 10,
+  },
+  checkbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: '#C4B5A5',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+    backgroundColor: '#FFF',
+  },
+  checkboxChecked: {
+    backgroundColor: colors.maroon,
+    borderColor: colors.maroon,
+  },
+  termsAgreementText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: fonts.regular,
+    color: colors.textSecondary,
+    lineHeight: 18,
+  },
+  termsLink: {
+    fontFamily: fonts.bold,
+    color: colors.maroon,
+    textDecorationLine: 'underline',
+  },
+  completeSetupBtn: {
+    width: '100%',
+    backgroundColor: colors.maroon,
+    borderRadius: 14,
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  completeSetupBtnText: {
+    fontSize: 15,
+    fontFamily: fonts.bold,
+    color: '#FFF',
+  },
+  btnDisabled: {
+    opacity: 0.5,
+  },
+  socialCancelBtn: {
+    paddingVertical: 8,
+  },
+  socialCancelBtnText: {
+    fontSize: 14,
+    fontFamily: fonts.medium,
+    color: colors.textTertiary,
+  },
+  pickerCard: {
+    backgroundColor: '#FAF5EE',
+    borderRadius: 20,
+    padding: 20,
+    width: '100%',
+    maxWidth: 320,
+  },
+  pickerHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E8DED2',
+  },
+  pickerTitle: {
+    fontSize: 16,
+    fontFamily: fonts.bold,
+    color: colors.textPrimary,
+  },
+  pickerRow: {
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  pickerRowText: {
+    fontSize: 16,
+    fontFamily: fonts.medium,
+    color: colors.textPrimary,
+  },
+  pickerRowTextActive: {
+    fontFamily: fonts.bold,
+    color: colors.maroon,
+  },
 });

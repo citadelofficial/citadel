@@ -27,6 +27,7 @@ import type { FriendData, ClassData, ClassInvite } from '../types';
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { supabase } from '../lib/supabase';
+import { containsObjectionableContent } from '../lib/contentFilter';
 
 interface FriendRequest {
   id: string;
@@ -67,6 +68,7 @@ interface Props {
   onRefreshFriends?: () => Promise<void>;
   initialChatFriendId?: string | null;
   onClearInitialChat?: () => void;
+  onBlockUser?: (userId: string) => void;
   tutorialStep?: number;
   onTutorialNext?: () => void;
   onTutorialBack?: () => void;
@@ -369,6 +371,7 @@ export function FriendsScreen({
   onRefreshFriends,
   initialChatFriendId,
   onClearInitialChat,
+  onBlockUser,
   tutorialStep = 0,
   onTutorialNext = () => { },
   onTutorialBack = () => { },
@@ -383,7 +386,7 @@ export function FriendsScreen({
   const [friendSearchUsername, setFriendSearchUsername] = useState('');
   const [sendingRequest, setSendingRequest] = useState(false);
   const [sendResult, setSendResult] = useState<{ success: boolean; message: string } | null>(null);
-  const tabsScrollRef = useRef<ScrollView>(null);
+  const tabsScrollRef = useRef<any>(null);
 
 
   // Nudge tracking
@@ -620,6 +623,15 @@ export function FriendsScreen({
   const sendMessage = async () => {
     const text = draftMessage.trim();
     if (!text || !activeChatId) return;
+
+    if (containsObjectionableContent(text)) {
+      Alert.alert(
+        'Prohibited Content',
+        'Your message contains prohibited or offensive language. Citadel maintains zero tolerance for objectionable content.'
+      );
+      return;
+    }
+
     messageSwoosh.setValue(40);
     messageSwooshOpacity.setValue(0);
     Animated.parallel([
@@ -645,12 +657,27 @@ export function FriendsScreen({
         const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
         if (!uuidRegex.test(activeChatId)) return;
         const sanitizedText = text.slice(0, 5000); // Limit message length
-        const { data: insertedData } = await supabase.from('messages').insert({
+        const { data: insertedData, error: msgError } = await supabase.from('messages').insert({
           sender_id: authData.user.id,
           receiver_id: activeChatId,
           text: sanitizedText,
           created_at: createdAt,
         }).select('id').single();
+
+        if (msgError) {
+          Alert.alert(
+            'Message Error',
+            msgError.message.includes('prohibited')
+              ? 'Message blocked: contains prohibited language.'
+              : 'Could not send message. Please ensure you are friends or share a class.'
+          );
+          setMessagesByFriend((prev) => ({
+            ...prev,
+            [activeChatId]: (prev[activeChatId] || []).filter((m) => m.id !== msgId),
+          }));
+          return;
+        }
+
         // Store the Supabase row ID for potential unsend
         if (insertedData?.id) {
           setMessagesByFriend((prev) => {
@@ -663,7 +690,7 @@ export function FriendsScreen({
         }
       }
     } catch (e) {
-      console.log('Message save error (table may not exist yet):', e);
+      console.log('Message save error:', e);
     }
   };
 
@@ -835,9 +862,12 @@ export function FriendsScreen({
             try {
               const { data: authData } = await supabase.auth.getUser();
               const userId = authData?.user?.id;
-              if (!userId) return;
+              if (!userId) {
+                Alert.alert('Error', 'Please sign in to report messages.');
+                return;
+              }
 
-              await supabase.from('message_reports').insert({
+              const { error: reportErr } = await supabase.from('message_reports').insert({
                 reporter_id: userId,
                 reported_user_id: friendId,
                 message_id: message.dbId || null,
@@ -845,16 +875,67 @@ export function FriendsScreen({
                 created_at: new Date().toISOString(),
               });
 
-              Alert.alert('Reported', 'Thank you for reporting. Our team will review this message.');
+              if (reportErr) {
+                Alert.alert('Report Error', 'Could not submit report. Please try again.');
+                return;
+              }
+
+              supabase.functions.invoke('send-report-notification', {
+                body: {
+                  table: 'message_reports',
+                  reporter_id: userId,
+                  reported_user_id: friendId,
+                  content_type: 'message',
+                  content_text: message.text?.slice(0, 1000) || '',
+                },
+              }).catch(() => {});
+
+              Alert.alert('Report Submitted', 'Thank you for reporting. Our moderation team reviews all reports within 24 hours.');
             } catch (e) {
-              console.log('Report error:', e);
-              // Still show success even if table doesn't exist yet
-              Alert.alert('Reported', 'Thank you for reporting. Our team will review this message.');
+              Alert.alert('Report Error', 'Could not submit report. Please try again.');
             }
           },
         },
       ]
     );
+  };
+
+  const handleReportUser = async (targetUserId: string, targetName: string, reason: string) => {
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const userId = authData?.user?.id;
+      if (!userId) {
+        Alert.alert('Error', 'Please sign in to submit a report.');
+        return;
+      }
+      const { error: reportErr } = await supabase.from('reports').insert({
+        reporter_id: userId,
+        reported_id: targetUserId,
+        reason,
+        content_type: 'profile',
+        content_id: targetUserId,
+        content_text: targetName,
+      });
+      if (reportErr) {
+        Alert.alert('Report Error', 'Could not submit report. Please try again.');
+        return;
+      }
+
+      supabase.functions.invoke('send-report-notification', {
+        body: {
+          table: 'reports',
+          reporter_id: userId,
+          reported_id: targetUserId,
+          reason,
+          content_type: 'profile',
+          content_text: targetName,
+        },
+      }).catch(() => {});
+
+      Alert.alert('Report Submitted', 'Thank you for reporting. Our moderation team reviews all reports within 24 hours.');
+    } catch {
+      Alert.alert('Report Error', 'Could not submit report. Please try again.');
+    }
   };
 
   const handleMessageLongPress = (friendId: string, message: Message) => {
@@ -911,33 +992,22 @@ export function FriendsScreen({
       if (!userId) throw new Error('Not authenticated');
 
       // Insert a nudge notification record for the recipient
-      await supabase.from('nudges').insert({
+      const { error: nudgeErr } = await supabase.from('nudges').insert({
         from_user_id: userId,
         to_user_id: toUserId,
         from_display_name: userName || userUsername || 'Someone',
         request_id: request.id,
       });
 
-      setNudgedIds(prev => new Set(prev).add(request.id));
-      showFeedback(`Nudged ${displayName}!`, '#166534');
-    } catch (e) {
-      // If the nudges table doesn't exist yet, use messages as a fallback
-      try {
-        const { data: authData } = await supabase.auth.getUser();
-        const userId = authData?.user?.id;
-        if (userId) {
-          await supabase.from('messages').insert({
-            sender_id: userId,
-            receiver_id: toUserId,
-            text: `${userName || userUsername || 'Someone'} nudged you to accept their friend request!`,
-            created_at: new Date().toISOString(),
-          });
-        }
-      } catch {
-        // Silently fail
+      if (nudgeErr) {
+        showFeedback('Could not send nudge', '#dc2626');
+        return;
       }
+
       setNudgedIds(prev => new Set(prev).add(request.id));
       showFeedback(`Nudged ${displayName}!`, '#166534');
+    } catch {
+      showFeedback('Could not send nudge', '#dc2626');
     } finally {
       setNudgingIds(prev => { const next = new Set(prev); next.delete(request.id); return next; });
     }
@@ -986,6 +1056,88 @@ export function FriendsScreen({
                   {activeChatFriend.school || 'Citadel member'}
                 </Text>
               </View>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={{ width: 38, height: 38, borderRadius: 14, backgroundColor: 'white', alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: '#F0E0D0' }}
+              onPress={() => {
+                Alert.alert(
+                  `${activeChatFriend.name}`,
+                  'Choose an option:',
+                  [
+                    {
+                      text: `Report ${friendFirstName}`,
+                      onPress: () => {
+                        Alert.alert(
+                          `Report ${friendFirstName}?`,
+                          'Select a reason for reporting this user.',
+                          [
+                            {
+                              text: 'Harassment or bullying',
+                              onPress: () => handleReportUser(activeChatFriend.id, activeChatFriend.name, 'harassment'),
+                            },
+                            {
+                              text: 'Inappropriate content',
+                              onPress: () => handleReportUser(activeChatFriend.id, activeChatFriend.name, 'inappropriate_content'),
+                            },
+                            {
+                              text: 'Spam',
+                              onPress: () => handleReportUser(activeChatFriend.id, activeChatFriend.name, 'spam'),
+                            },
+                            {
+                              text: 'Other',
+                              onPress: () => handleReportUser(activeChatFriend.id, activeChatFriend.name, 'other'),
+                            },
+                            { text: 'Cancel', style: 'cancel' },
+                          ]
+                        );
+                      },
+                    },
+                    {
+                      text: `Block ${friendFirstName}`,
+                      style: 'destructive',
+                      onPress: () => {
+                        Alert.alert(
+                          `Block ${friendFirstName}?`,
+                          `${friendFirstName} won't be able to message you or see your profile. They won't be notified.`,
+                          [
+                            { text: 'Cancel', style: 'cancel' },
+                            {
+                              text: 'Block',
+                              style: 'destructive',
+                              onPress: async () => {
+                                try {
+                                  const { data: authData } = await supabase.auth.getUser();
+                                  const userId = authData?.user?.id;
+                                  if (!userId) return;
+                                  const { error: blockErr } = await supabase.from('blocked_users').insert({
+                                    blocker_id: userId,
+                                    blocked_id: activeChatFriend.id,
+                                  });
+                                  if (blockErr) {
+                                    Alert.alert('Error', 'Could not block user.');
+                                    return;
+                                  }
+                                  onBlockUser?.(activeChatFriend.id);
+                                  setActiveChatId(null);
+                                  Alert.alert('Blocked', `${friendFirstName} has been blocked.`);
+                                } catch {
+                                  Alert.alert('Error', 'Could not block user.');
+                                }
+                              },
+                            },
+                          ]
+                        );
+                      },
+                    },
+                    { text: 'Cancel', style: 'cancel' },
+                  ]
+                );
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Chat options"
+            >
+              <Ionicons name="ellipsis-horizontal" size={20} color={colors.textPrimary} />
             </TouchableOpacity>
 
 
