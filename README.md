@@ -12,8 +12,6 @@ Citadel is a collaborative study platform built for high school and college stud
 | :---: | :---: | :---: | :---: |
 | ![Class Dashboard](docs/screenshots/dashboard.png) | ![Note Scanner](docs/screenshots/scanner.png) | ![Collaborative Study](docs/screenshots/study.png) | ![Quizzes & AP Tests](docs/screenshots/quizzes.png) |
 
-<!-- TODO: Capture screenshots from physical devices/simulators and place them in docs/screenshots/ -->
-
 ---
 
 ## Features
