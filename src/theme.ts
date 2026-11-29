@@ -16,6 +16,7 @@ export const fonts = {
   medium: 'SpaceGrotesk_500Medium',
   semiBold: 'SpaceGrotesk_600SemiBold',
   bold: 'SpaceGrotesk_700Bold',
+  serif: 'InstrumentSerif_400Regular',
 };
 
 export const spacing = {

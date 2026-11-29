@@ -5,8 +5,8 @@ import {
   TextInput,
   TouchableOpacity,
   ScrollView,
+  Image,
   StyleSheet,
-  KeyboardAvoidingView,
   Platform,
   Animated,
   Easing,
@@ -14,6 +14,7 @@ import {
   Alert,
   Keyboard,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts, spacing } from '../theme';
 import { supabase } from '../lib/supabase';
@@ -59,6 +60,22 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
   const [zipSearched, setZipSearched] = useState(false);
   const [customSchoolName, setCustomSchoolName] = useState('');
   const scrollRef = useRef<any>(null);
+  const nameInputRef = useRef<any>(null);
+  const usernameInputRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (step === 1) {
+      const t = setTimeout(() => {
+        nameInputRef.current?.focus();
+      }, 350);
+      return () => clearTimeout(t);
+    } else if (step === 2) {
+      const t = setTimeout(() => {
+        usernameInputRef.current?.focus();
+      }, 350);
+      return () => clearTimeout(t);
+    }
+  }, [step]);
 
   // Fetch schools from NCES EDGE API when zip code is 5 digits
   const zipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -307,19 +324,79 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
     outputRange: [0.24, 0.08],
   });
 
+  const insets = useSafeAreaInsets();
+  const keyboardHeight = useRef(new Animated.Value(0)).current;
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+
+    const onShow = (e: any) => {
+      setIsKeyboardVisible(true);
+      const h = e?.endCoordinates?.height || 0;
+      const duration = Platform.OS === 'ios' ? (e?.duration || 250) : 200;
+      Animated.timing(keyboardHeight, {
+        toValue: h,
+        duration,
+        easing: Platform.OS === 'ios' ? Easing.bezier(0.17, 0.59, 0.4, 0.77) : Easing.out(Easing.ease),
+        useNativeDriver: false,
+      }).start();
+
+      setTimeout(() => {
+        scrollRef.current?.scrollTo({ y: 65, animated: true });
+      }, 50);
+    };
+
+    const onHide = (e: any) => {
+      setIsKeyboardVisible(false);
+      const duration = Platform.OS === 'ios' ? (e?.duration || 250) : 200;
+      Animated.timing(keyboardHeight, {
+        toValue: 0,
+        duration,
+        easing: Platform.OS === 'ios' ? Easing.bezier(0.17, 0.59, 0.4, 0.77) : Easing.out(Easing.ease),
+        useNativeDriver: false,
+      }).start();
+
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+    };
+
+    const showSub = Keyboard.addListener(showEvent, onShow);
+    const hideSub = Keyboard.addListener(hideEvent, onHide);
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
+  const restingPaddingBottom = Math.max(insets.bottom + 8, 28);
+  const footerPaddingBottom = keyboardHeight.interpolate({
+    inputRange: [0, 150],
+    outputRange: [restingPaddingBottom, 10],
+    extrapolate: 'clamp',
+  });
+  const footerPaddingTop = keyboardHeight.interpolate({
+    inputRange: [0, 150],
+    outputRange: [spacing.lg, 10],
+    extrapolate: 'clamp',
+  });
+
   return (
-    <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? 10 : 0}>
+    <View style={styles.container}>
       <View style={styles.header}>
-        {step > 0 ? (
-          <TouchableOpacity onPress={goBack} style={styles.backBtn} accessibilityRole="button" accessibilityLabel="Go back">
-            <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
-          </TouchableOpacity>
-        ) : (
-          <View style={styles.backBtnPlaceholder} />
-        )}
+        <View style={styles.backBtnWrap}>
+          {step > 0 ? (
+            <TouchableOpacity onPress={goBack} style={styles.backBtn} accessibilityRole="button" accessibilityLabel="Go back">
+              <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
+            </TouchableOpacity>
+          ) : (
+            <View style={styles.backBtnPlaceholder} />
+          )}
+        </View>
 
         <View style={styles.logoRow}>
-          <Ionicons name="shield-checkmark" size={26} color={colors.maroon} />
+          <Image source={require('../../assets/citadel-logo.png')} style={styles.logoImg} />
           <Text style={styles.logoText}>Citadel</Text>
         </View>
 
@@ -334,7 +411,10 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
       <ScrollView
         ref={scrollRef}
         style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          isKeyboardVisible && { paddingBottom: 260 },
+        ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
@@ -422,15 +502,18 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
           )}
 
           {step === 1 && (
-            <View style={styles.card}>
-              <View style={styles.iconBox}>
-                <Ionicons name="person-circle" size={34} color={colors.maroon} />
-              </View>
-              <Text style={styles.h2}>What's your name?</Text>
-              <Text style={styles.p}>Your workspace gets personalized from the start.</Text>
+            <View style={[styles.card, isKeyboardVisible && styles.cardCompact]}>
+              {!isKeyboardVisible && (
+                <View style={styles.iconBox}>
+                  <Ionicons name="person-circle" size={34} color={colors.maroon} />
+                </View>
+              )}
+              <Text style={[styles.h2, isKeyboardVisible && styles.h2Compact]}>What's your name?</Text>
+              <Text style={[styles.p, isKeyboardVisible && styles.pCompact]}>Your workspace gets personalized from the start.</Text>
               <Text style={styles.label}>Display Name</Text>
               <View style={styles.inputWithCheck}>
                 <TextInput
+                  ref={nameInputRef}
                   style={[styles.input, { flex: 1 }]}
                   placeholder="Type your name"
                   placeholderTextColor={colors.textTertiary}
@@ -438,6 +521,10 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
                   onChangeText={setName}
                   autoCapitalize="words"
                   accessibilityLabel="Display name"
+                  returnKeyType="next"
+                  onSubmitEditing={() => {
+                    if (canProceed()) goNext();
+                  }}
                 />
                 {name.trim().length > 0 && (
                   <View style={styles.checkWrap}>
@@ -449,16 +536,19 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
           )}
 
           {step === 2 && (
-            <View style={styles.card}>
-              <View style={styles.iconBox}>
-                <Ionicons name="at" size={34} color={colors.maroon} />
-              </View>
-              <Text style={styles.h2}>Choose a username</Text>
-              <Text style={styles.p}>This is how others find and recognize you on Citadel.</Text>
+            <View style={[styles.card, isKeyboardVisible && styles.cardCompact]}>
+              {!isKeyboardVisible && (
+                <View style={styles.iconBox}>
+                  <Ionicons name="at" size={34} color={colors.maroon} />
+                </View>
+              )}
+              <Text style={[styles.h2, isKeyboardVisible && styles.h2Compact]}>Choose a username</Text>
+              <Text style={[styles.p, isKeyboardVisible && styles.pCompact]}>This is how others find and recognize you on Citadel.</Text>
               <Text style={styles.label}>Username</Text>
               <View style={styles.usernameInputWrap}>
                 <Text style={styles.usernameAt}>@</Text>
                 <TextInput
+                  ref={usernameInputRef}
                   style={styles.usernameInput}
                   placeholder="your_username"
                   placeholderTextColor={colors.textTertiary}
@@ -467,6 +557,10 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
                   autoCapitalize="none"
                   autoCorrect={false}
                   accessibilityLabel="Username"
+                  returnKeyType="next"
+                  onSubmitEditing={() => {
+                    if (canProceed()) goNext();
+                  }}
                 />
                 {usernameStatus === 'checking' && (
                   <ActivityIndicator size="small" color={colors.maroon} style={styles.usernameStatusIcon} />
@@ -568,6 +662,7 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
                   keyboardType="number-pad"
                   maxLength={5}
                   returnKeyType="done"
+                  onSubmitEditing={() => Keyboard.dismiss()}
                 />
                 {zipCode.length > 0 && (
                   <TouchableOpacity onPress={() => setZipCode('')}>
@@ -658,7 +753,16 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
         </Animated.View>
       </ScrollView>
 
-      <View style={styles.footer}>
+      <Animated.View
+        style={[
+          styles.footer,
+          {
+            bottom: keyboardHeight,
+            paddingBottom: footerPaddingBottom,
+            paddingTop: footerPaddingTop,
+          },
+        ]}
+      >
         <Animated.View style={{ transform: [{ scale: canProceed() ? ctaScale : 1 }] }}>
           <TouchableOpacity
             style={[styles.btn, canProceed() ? styles.btnPrimary : styles.btnDisabled]}
@@ -685,8 +789,8 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
             </Text>
           </TouchableOpacity>
         )}
-      </View>
-    </KeyboardAvoidingView>
+      </Animated.View>
+    </View>
   );
 }
 
@@ -700,6 +804,7 @@ const styles = StyleSheet.create({
     paddingTop: 56,
     paddingBottom: spacing.md,
   },
+  backBtnWrap: { width: 86, alignItems: 'flex-start' },
   backBtn: {
     width: 42,
     height: 42,
@@ -715,7 +820,8 @@ const styles = StyleSheet.create({
   },
   backBtnPlaceholder: { width: 42, height: 42 },
   logoRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  logoText: { fontSize: 20, fontFamily: fonts.bold, color: colors.maroon, letterSpacing: -0.5 },
+  logoImg: { width: 28, height: 28, borderRadius: 7 },
+  logoText: { fontSize: 24, fontFamily: fonts.serif, color: '#730A0A', letterSpacing: -0.5 },
   progressWrap: { width: 86, alignItems: 'flex-end' },
   progressText: { fontSize: 11, fontFamily: fonts.semiBold, color: colors.textSecondary, marginBottom: 5 },
   progressTrack: {
@@ -791,6 +897,20 @@ const styles = StyleSheet.create({
     padding: 24,
     borderWidth: 2,
     borderColor: '#F0E0D0',
+  },
+  cardCompact: {
+    paddingVertical: 14,
+    paddingHorizontal: 20,
+  },
+  h2Compact: {
+    fontSize: 22,
+    lineHeight: 26,
+    marginBottom: 4,
+  },
+  pCompact: {
+    fontSize: 13,
+    lineHeight: 18,
+    marginBottom: 10,
   },
   iconBox: {
     width: 60,
@@ -934,7 +1054,7 @@ const styles = StyleSheet.create({
   addSchoolText: { fontSize: 13, color: colors.maroon, fontFamily: fonts.bold },
   checkWrapSchool: { marginTop: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   checkSchoolText: { fontSize: 13, color: '#047857', fontFamily: fonts.semiBold },
-  footer: { paddingHorizontal: spacing.xl, paddingVertical: spacing.lg, paddingBottom: 40, position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: '#FFF8F2' },
+  footer: { paddingHorizontal: spacing.xl, position: 'absolute', left: 0, right: 0, backgroundColor: '#FFF8F2' },
   btn: {
     height: 58,
     borderRadius: 20,

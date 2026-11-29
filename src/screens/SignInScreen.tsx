@@ -460,7 +460,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         </TouchableOpacity>
 
         <View style={styles.logoRow}>
-          <Ionicons name="shield-checkmark" size={24} color={colors.maroon} />
+          <Image source={require('../../assets/citadel-logo.png')} style={styles.logoImg} />
           <Text style={styles.logoText}>Citadel</Text>
         </View>
 
@@ -1148,7 +1148,8 @@ const styles = StyleSheet.create({
     borderColor: '#F0E0D0',
   },
   logoRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 22 },
-  logoText: { fontSize: 20, fontFamily: fonts.bold, color: colors.maroon, letterSpacing: -0.5 },
+  logoImg: { width: 28, height: 28, borderRadius: 7 },
+  logoText: { fontSize: 24, fontFamily: fonts.serif, color: '#730A0A', letterSpacing: -0.5 },
   toggleRow: {
     flexDirection: 'row',
     backgroundColor: '#F0E0D0',
