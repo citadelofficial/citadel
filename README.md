@@ -57,6 +57,7 @@ citadel/
 ├── assets/                 # App icon, splash screen, and illustration assets
 ├── docs/
 │   └── screenshots/        # Application screenshots for documentation
+├── scripts/                # One-time migration scripts (e.g. migrate-notes-to-private.ts)
 ├── src/
 │   ├── components/         # Reusable UI widgets (BottomNav, buttons, tutorial cards, SAT practice)
 │   ├── data/               # Course templates, AP course frameworks, and SAT question sets
@@ -65,7 +66,8 @@ citadel/
 │   ├── theme.ts            # Design tokens, color palette, and typography configurations
 │   └── types.ts            # Core TypeScript interfaces and domain models
 ├── supabase/
-│   └── functions/          # Deno-based Supabase Edge Functions (gemini-proxy)
+│   ├── functions/          # Deno-based Supabase Edge Functions (gemini-proxy)
+│   └── migrations/         # Schema definitions and storage RLS policies
 ├── App.tsx                 # Root component orchestrating global auth, state, and screen navigation
 ├── app.json                # Expo application configuration and native build plugins
 ├── eas.json                # EAS Build profiles for development, preview, and production
@@ -128,7 +130,7 @@ Citadel relies on Supabase for authentication, real-time database, storage, and 
 Head to [database.new](https://database.new) and create a new project.
 
 ### 2. Apply Database Schema
-<!-- TODO: Add SQL migration / schema dump files to supabase/migrations/ -->
+Run the SQL files in `supabase/migrations/` in filename order, either by pasting them into the Supabase Dashboard SQL Editor or by running `npx supabase db push` on a fresh project.
 
 The Citadel app connects to the following PostgreSQL tables in your database:
 - `profiles`: User information, display names, school affiliations, and avatar URLs.
@@ -143,8 +145,10 @@ The Citadel app connects to the following PostgreSQL tables in your database:
 - `blocked_users`: User blocklist for safety and privacy.
 - `reports` & `message_reports`: User and message safety moderation reports.
 
-### 3. Create Storage Buckets
-In the Supabase Dashboard under **Storage**, create a public bucket named `avatars`. This bucket is used for profile photos and scanned note uploads.
+### 3. Storage Buckets
+Citadel uses two storage buckets:
+- **`avatars`**: Public bucket for profile photos only. Create this bucket manually in the Supabase Dashboard under **Storage** (toggle Public Bucket to ON).
+- **`notes`**: Private bucket for scanned notes and documents. Created automatically by the database migration with Row Level Security (RLS) enabled (`public = false`). Under its access policies, files can only be read by the note owner (whose user ID matches the first folder in the path) and classmates who share an active class with the owner (matching class code in `user_classes` or `class_code_registry`). The mobile app opens and previews note files using time-limited signed URLs (`createSignedUrl` / `createSignedUrls`).
 
 ### 4. Enable Row Level Security (RLS)
 Turn on Row Level Security (RLS) for all tables under **Authentication → Policies** to ensure users can only read and write data they are authorized to access.
@@ -195,6 +199,7 @@ Citadel uses [EAS Build](https://docs.expo.dev/build/introduction/) with profile
 ## Security
 
 - **Public vs. Secret Keys**: The Supabase `anon` key (`EXPO_PUBLIC_SUPABASE_KEY`) is public by design; all table data is secured using Row Level Security (RLS) policies.
+- **Private Note Storage**: Scanned study notes and uploaded documents are stored in a private storage bucket (`notes`) protected by Row Level Security and are only reachable through authenticated, time-limited signed URLs.
 - **No Client-Side AI Keys**: Private AI API keys (like `GEMINI_API_KEY`) live exclusively as encrypted secrets in Supabase and are never embedded into mobile bundles.
 - **Session Security**: Authentication tokens are stored securely in device storage via `@react-native-async-storage/async-storage` and transmitted exclusively over HTTPS.
 - **Reporting Vulnerabilities**: If you discover a security vulnerability, please report it privately to **my.citadel.official@gmail.com**.
