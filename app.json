@@ -11,7 +11,7 @@
     ],
     "ios": {
       "supportsTablet": false,
-      "buildNumber": "15",
+      "buildNumber": "16",
       "bundleIdentifier": "app.citadel",
       "usesAppleSignIn": true,
       "infoPlist": {

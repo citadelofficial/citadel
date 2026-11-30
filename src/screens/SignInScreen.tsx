@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -64,32 +64,62 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
 
-  // OTP Verification state
+  // Bug 1: "already has account" card
+  const [showAlreadyExists, setShowAlreadyExists] = useState(false);
+
+  // OTP Verification state (signup)
   const [showOtp, setShowOtp] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpError, setOtpError] = useState<string | null>(null);
+  const [otpShake] = useState(new Animated.Value(0));
   const [resendCooldown, setResendCooldown] = useState(0);
   const [resendLoading, setResendLoading] = useState(false);
   const [showUnconfirmedPrompt, setShowUnconfirmedPrompt] = useState(false);
   const otpInputRef = useRef<any>(null);
 
+  // Bug 3: double-submit race prevention (signup OTP)
+  const verifyingRef = useRef(false);
+  const lastVerifiedCodeRef = useRef('');
+
   // H-1: Login rate limiting — brute-force protection
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockoutUntil, setLockoutUntil] = useState(0);
 
-  // H-2: Forgot password flow
-  const [showForgotPassword, setShowForgotPassword] = useState(false);
-  const [forgotPasswordLoading, setForgotPasswordLoading] = useState(false);
-  const [forgotPasswordMessage, setForgotPasswordMessage] = useState<string | null>(null);
-  const [forgotPasswordCooldown, setForgotPasswordCooldown] = useState(0);
-
   // H-3: OTP attempt limiting
   const [otpAttempts, setOtpAttempts] = useState(0);
+
+  // Bug 2: Password reset by code
+  const [resetStep, setResetStep] = useState<'email' | 'code' | 'done'>('email');
+  const [showReset, setShowReset] = useState(false);
+  const [resetCode, setResetCode] = useState('');
+  const [resetCodeLoading, setResetCodeLoading] = useState(false);
+  const [resetCodeError, setResetCodeError] = useState<string | null>(null);
+  const [resetCodeShake] = useState(new Animated.Value(0));
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [resetResendCooldown, setResetResendCooldown] = useState(0);
+  const [resetResendLoading, setResetResendLoading] = useState(false);
+  const resetCodeInputRef = useRef<any>(null);
+  // Bug 3: double-submit race prevention (reset OTP)
+  const resetVerifyingRef = useRef(false);
+  const lastResetCodeRef = useRef('');
 
   const introOpacity = useRef(new Animated.Value(0)).current;
   const introTranslate = useRef(new Animated.Value(18)).current;
   const avatarPulse = useRef(new Animated.Value(0)).current;
+
+  const triggerShake = useCallback((anim: Animated.Value) => {
+    anim.setValue(0);
+    Animated.sequence([
+      Animated.timing(anim, { toValue: 10, duration: 60, useNativeDriver: true }),
+      Animated.timing(anim, { toValue: -10, duration: 60, useNativeDriver: true }),
+      Animated.timing(anim, { toValue: 8, duration: 50, useNativeDriver: true }),
+      Animated.timing(anim, { toValue: -8, duration: 50, useNativeDriver: true }),
+      Animated.timing(anim, { toValue: 0, duration: 40, useNativeDriver: true }),
+    ]).start();
+  }, []);
 
   useEffect(() => {
     introOpacity.setValue(0);
@@ -109,7 +139,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         useNativeDriver: true,
       }),
     ]).start();
-  }, [mode, showOtp, introOpacity, introTranslate]);
+  }, [mode, showOtp, showReset, introOpacity, introTranslate]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -119,14 +149,13 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     return () => clearInterval(interval);
   }, [resendCooldown]);
 
-  // H-2: Forgot password cooldown timer
   useEffect(() => {
-    if (forgotPasswordCooldown <= 0) return;
+    if (resetResendCooldown <= 0) return;
     const interval = setInterval(() => {
-      setForgotPasswordCooldown((prev) => Math.max(0, prev - 1));
+      setResetResendCooldown((prev) => Math.max(0, prev - 1));
     }, 1000);
     return () => clearInterval(interval);
-  }, [forgotPasswordCooldown]);
+  }, [resetResendCooldown]);
 
   useEffect(() => {
     const pulseLoop = Animated.loop(
@@ -290,8 +319,21 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           },
         });
 
+        // Bug 1: Catch "User already registered" error string
         if (signUpError) {
+          if (signUpError.message?.toLowerCase().includes('user already registered')) {
+            setShowAlreadyExists(true);
+            setLoading(false);
+            return;
+          }
           setError(signUpError.message);
+          setLoading(false);
+          return;
+        }
+
+        // Bug 1: signUp for existing email with confirmation on returns identities=[]
+        if (signUpData?.user && (signUpData.user.identities?.length ?? 1) === 0) {
+          setShowAlreadyExists(true);
           setLoading(false);
           return;
         }
@@ -346,7 +388,8 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   };
 
   const handleOtpChange = (text: string) => {
-    const cleaned = text.replace(/[^0-9]/g, '').slice(0, 6);
+    // Bug 4: paste support — strip spaces, dashes, non-digits
+    const cleaned = text.replace(/[\s\-]/g, '').replace(/[^0-9]/g, '').slice(0, 6);
     setOtpCode(cleaned);
     setOtpError(null);
     if (cleaned.length === 6) {
@@ -355,35 +398,51 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   };
 
   const verifyOtpCode = async (codeToVerify: string) => {
-    if (otpLoading) return;
+    // Bug 3: synchronous lock — prevents double-submit from iOS autofill
+    if (verifyingRef.current) return;
+    if (codeToVerify === lastVerifiedCodeRef.current && otpLoading) return;
     // H-3: Block after too many failed OTP attempts
     if (otpAttempts >= 5) {
       setOtpError('Too many failed attempts. Please request a new code.');
       return;
     }
+    verifyingRef.current = true;
+    lastVerifiedCodeRef.current = codeToVerify;
     setOtpLoading(true);
     setOtpError(null);
     try {
+      // Bug 3: try 'signup' first; fall back to 'email' on ANY error
       let { data, error: verifyError } = await supabase.auth.verifyOtp({
         email: email.trim(),
         token: codeToVerify.trim(),
-        type: 'email',
+        type: 'signup' as any,
       });
 
-      if (verifyError && verifyError.message?.toLowerCase().includes('type')) {
+      if (verifyError) {
         const fallback = await supabase.auth.verifyOtp({
           email: email.trim(),
           token: codeToVerify.trim(),
-          type: 'signup' as any,
+          type: 'email',
         });
         data = fallback.data;
         verifyError = fallback.error;
       }
 
+      // Bug 3: if second attempt also errors, check if session already exists before surfacing
       if (verifyError) {
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (sessionData?.session) {
+          // A parallel call already verified — just proceed
+          onSignIn(profilePicture, displayName.trim() || undefined, true);
+          return;
+        }
         setOtpAttempts(prev => prev + 1); // H-3: Track failed OTP attempts
-        setOtpError(verifyError.message || 'Invalid or expired code. Please try again.');
-        setOtpLoading(false);
+        // Bug 4: shake animation + clear code on wrong code
+        triggerShake(otpShake);
+        setOtpCode('');
+        lastVerifiedCodeRef.current = '';
+        setTimeout(() => otpInputRef.current?.focus(), 100);
+        setOtpError("That code didn't work. Check your latest email or tap Resend.");
         return;
       }
 
@@ -393,6 +452,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
       setOtpError(err?.message || 'Verification failed. Please try again.');
     } finally {
       setOtpLoading(false);
+      verifyingRef.current = false;
     }
   };
 
@@ -419,28 +479,116 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     }
   };
 
-  // H-2: Forgot password handler with cooldown
-  const handleForgotPassword = async () => {
-    if (forgotPasswordCooldown > 0 || forgotPasswordLoading) return;
+  // Bug 2: Password reset — send code then verify with 'recovery' type
+  const handleStartReset = async () => {
     const resetEmail = email.trim();
     if (!resetEmail) {
-      setForgotPasswordMessage('Please enter your email address above first.');
+      setError('Please enter your email address first.');
       return;
     }
-    setForgotPasswordLoading(true);
-    setForgotPasswordMessage(null);
+    setLoading(true);
+    setError(null);
     try {
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(resetEmail);
       if (resetError) {
-        setForgotPasswordMessage(resetError.message);
+        setError(resetError.message);
       } else {
-        setForgotPasswordMessage('Password reset link sent! Check your email.');
-        setForgotPasswordCooldown(60);
+        setResetStep('code');
+        setShowReset(true);
+        setResetCode('');
+        setResetCodeError(null);
+        setNewPassword('');
+        setConfirmNewPassword('');
+        setResetResendCooldown(60);
       }
     } catch (err: any) {
-      setForgotPasswordMessage(err?.message || 'Failed to send reset email.');
+      setError(err?.message || 'Failed to send reset code.');
     } finally {
-      setForgotPasswordLoading(false);
+      setLoading(false);
+    }
+  };
+
+  const handleResetCodeChange = (text: string) => {
+    const cleaned = text.replace(/[\s\-]/g, '').replace(/[^0-9]/g, '').slice(0, 6);
+    setResetCode(cleaned);
+    setResetCodeError(null);
+    if (cleaned.length === 6) {
+      verifyResetCode(cleaned);
+    }
+  };
+
+  const verifyResetCode = async (codeToVerify: string) => {
+    // Bug 3: synchronous lock for reset OTP
+    if (resetVerifyingRef.current) return;
+    if (codeToVerify === lastResetCodeRef.current && resetCodeLoading) return;
+    if (!newPassword) {
+      setResetCodeError('Please enter a new password.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setResetCodeError('Password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setResetCodeError("Passwords don't match.");
+      return;
+    }
+    resetVerifyingRef.current = true;
+    lastResetCodeRef.current = codeToVerify;
+    setResetCodeLoading(true);
+    setResetCodeError(null);
+    try {
+      const { error: verifyError } = await supabase.auth.verifyOtp({
+        email: email.trim(),
+        token: codeToVerify.trim(),
+        type: 'recovery',
+      });
+
+      if (verifyError) {
+        // Check if session already exists before surfacing error
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (!sessionData?.session) {
+          triggerShake(resetCodeShake);
+          setResetCode('');
+          lastResetCodeRef.current = '';
+          setTimeout(() => resetCodeInputRef.current?.focus(), 100);
+          setResetCodeError("That code didn't work. Check your latest email or tap Resend.");
+          return;
+        }
+      }
+
+      // Code verified — now update the password
+      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateError) {
+        setResetCodeError(updateError.message);
+        return;
+      }
+
+      setResetStep('done');
+    } catch (err: any) {
+      setResetCodeError(err?.message || 'Verification failed. Please try again.');
+    } finally {
+      setResetCodeLoading(false);
+      resetVerifyingRef.current = false;
+    }
+  };
+
+  const handleResendResetCode = async () => {
+    if (resetResendCooldown > 0 || resetResendLoading) return;
+    setResetResendLoading(true);
+    setResetCodeError(null);
+    try {
+      const { error: resendError } = await supabase.auth.resetPasswordForEmail(email.trim());
+      if (resendError) {
+        setResetCodeError(resendError.message);
+      } else {
+        setResetResendCooldown(60);
+        Alert.alert('Code Sent', 'A new 6-digit reset code has been sent to your email.');
+      }
+    } catch (err: any) {
+      setResetCodeError(err?.message || 'Could not resend code. Please try again.');
+    } finally {
+      setResetResendLoading(false);
     }
   };
 
@@ -460,7 +608,12 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
       <View style={styles.blobBottom} />
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-        <TouchableOpacity onPress={showOtp ? () => setShowOtp(false) : onBack} style={styles.backBtn} accessibilityRole="button" accessibilityLabel={showOtp ? 'Go back to sign in form' : 'Go back'}>
+        <TouchableOpacity
+          onPress={showReset ? () => { setShowReset(false); setResetStep('email'); setResetCodeError(null); } : showOtp ? () => setShowOtp(false) : onBack}
+          style={styles.backBtn}
+          accessibilityRole="button"
+          accessibilityLabel={showReset ? 'Back to sign in' : showOtp ? 'Go back to sign in form' : 'Go back'}
+        >
           <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
         </TouchableOpacity>
 
@@ -469,7 +622,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           <Text style={styles.logoText}>Citadel</Text>
         </View>
 
-        {!signInOnly && !showOtp && (
+        {!signInOnly && !showOtp && !showReset && (
           <View style={styles.toggleRow}>
             <TouchableOpacity style={[styles.toggleBtn, mode === 'signup' && styles.toggleActive]} onPress={() => { setMode('signup'); setError(null); }} accessibilityRole="tab" accessibilityLabel="Sign Up" accessibilityState={{ selected: mode === 'signup' }}>
               <Text style={[styles.toggleText, mode === 'signup' && styles.toggleTextActive]}>Sign Up</Text>
@@ -486,16 +639,201 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
             transform: [{ translateY: introTranslate }],
           }}
         >
-          {showOtp ? (
+          {showReset ? (
+            /* ── Bug 2: Password Reset by Code ── */
+            <View>
+              {resetStep === 'code' ? (
+                <>
+                  <View style={styles.otpHeaderCard}>
+                    <View style={styles.otpIconBadge}>
+                      <Ionicons name="lock-open" size={30} color={colors.maroon} />
+                    </View>
+                    <Text style={styles.h1}>Reset your password</Text>
+                    <Text style={styles.subtitle}>
+                      Code sent to{'\n'}
+                      <Text style={{ fontFamily: fonts.bold, color: colors.textPrimary }}>{email.trim()}</Text>
+                      {'  '}
+                      <Text
+                        style={{ color: colors.maroon, fontFamily: fonts.semiBold }}
+                        onPress={() => { setShowReset(false); setResetStep('email'); setResetCodeError(null); }}
+                      >
+                        Wrong email?
+                      </Text>
+                    </Text>
+                  </View>
+
+                  <View style={styles.otpCard}>
+                    <Text style={styles.otpInstructions}>
+                      Enter the 6-digit code, then choose a new password.
+                    </Text>
+
+                    {/* Bug 4 UX: shake-able OTP boxes for reset */}
+                    <Animated.View style={[styles.otpInputContainer, { transform: [{ translateX: resetCodeShake }] }]}>
+                      <TouchableOpacity
+                        activeOpacity={1}
+                        onPress={() => resetCodeInputRef.current?.focus()}
+                        style={styles.otpBoxesRow}
+                      >
+                        {[0, 1, 2, 3, 4, 5].map((index) => {
+                          const char = resetCode[index] || '';
+                          const isCurrent = resetCode.length === index;
+                          return (
+                            <View
+                              key={index}
+                              style={[
+                                styles.otpBox,
+                                char ? styles.otpBoxFilled : null,
+                                isCurrent && !resetCodeLoading ? styles.otpBoxActive : null,
+                                resetCodeLoading ? { opacity: 0.5 } : null,
+                                resetCodeError ? styles.otpBoxError : null,
+                              ]}
+                            >
+                              <Text style={styles.otpBoxText}>{char}</Text>
+                            </View>
+                          );
+                        })}
+                      </TouchableOpacity>
+
+                      <TextInput
+                        ref={resetCodeInputRef}
+                        style={styles.otpHiddenInput}
+                        value={resetCode}
+                        onChangeText={handleResetCodeChange}
+                        keyboardType="number-pad"
+                        maxLength={6}
+                        textContentType="oneTimeCode"
+                        autoFocus
+                        editable={!resetCodeLoading}
+                        accessibilityLabel="Enter 6-digit reset code"
+                      />
+                    </Animated.View>
+
+                    <View style={styles.field}>
+                      <Text style={styles.label}>New Password</Text>
+                      <View style={styles.passwordWrap}>
+                        <TextInput
+                          style={[styles.input, styles.inputPassword]}
+                          placeholder="New password (min 6 characters)"
+                          placeholderTextColor={colors.textTertiary}
+                          value={newPassword}
+                          onChangeText={(t) => { setNewPassword(t); setResetCodeError(null); }}
+                          secureTextEntry={!showNewPassword}
+                          accessibilityLabel="New password"
+                        />
+                        <TouchableOpacity
+                          onPress={() => setShowNewPassword(!showNewPassword)}
+                          style={styles.eyeBtn}
+                          accessibilityRole="button"
+                          accessibilityLabel={showNewPassword ? 'Hide password' : 'Show password'}
+                        >
+                          <Ionicons name={showNewPassword ? 'eye-off' : 'eye'} size={18} color={colors.textTertiary} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    <View style={styles.field}>
+                      <Text style={styles.label}>Confirm New Password</Text>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="Repeat new password"
+                        placeholderTextColor={colors.textTertiary}
+                        value={confirmNewPassword}
+                        onChangeText={(t) => { setConfirmNewPassword(t); setResetCodeError(null); }}
+                        secureTextEntry
+                        accessibilityLabel="Confirm new password"
+                      />
+                    </View>
+
+                    {resetCodeError && (
+                      <View style={styles.errorBox}>
+                        <Ionicons name="alert-circle" size={16} color="#dc2626" />
+                        <Text style={styles.errorText}>{resetCodeError}</Text>
+                      </View>
+                    )}
+
+                    <TouchableOpacity
+                      style={[
+                        styles.submitBtn,
+                        (resetCodeLoading || resetCode.length < 6 || !newPassword || !confirmNewPassword) && { opacity: 0.6 },
+                      ]}
+                      onPress={() => verifyResetCode(resetCode)}
+                      activeOpacity={0.88}
+                      disabled={resetCodeLoading || resetCode.length < 6 || !newPassword || !confirmNewPassword}
+                      accessibilityRole="button"
+                      accessibilityLabel="Set new password"
+                    >
+                      {resetCodeLoading ? (
+                        <ActivityIndicator size="small" color="white" />
+                      ) : (
+                        <>
+                          <Text style={styles.submitText}>Set New Password</Text>
+                          <Ionicons name="arrow-forward" size={18} color="white" />
+                        </>
+                      )}
+                    </TouchableOpacity>
+
+                    <View style={{ alignItems: 'center', marginTop: 18 }}>
+                      <TouchableOpacity
+                        onPress={handleResendResetCode}
+                        disabled={resetResendCooldown > 0 || resetResendLoading}
+                        style={{ paddingVertical: 8, paddingHorizontal: 12 }}
+                        accessibilityRole="button"
+                        accessibilityLabel={resetResendCooldown > 0 ? `Resend code in ${resetResendCooldown} seconds` : 'Resend reset code'}
+                      >
+                        {resetResendLoading ? (
+                          <ActivityIndicator size="small" color={colors.maroon} />
+                        ) : (
+                          <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textSecondary }}>
+                            Didn't receive the code?{' '}
+                            <Text style={{ fontFamily: fonts.bold, color: resetResendCooldown > 0 ? colors.textTertiary : colors.maroon }}>
+                              {resetResendCooldown > 0 ? `Resend in ${resetResendCooldown}s` : 'Resend Code'}
+                            </Text>
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </>
+              ) : resetStep === 'done' ? (
+                <View style={{ alignItems: 'center', paddingTop: 40 }}>
+                  <View style={[styles.otpIconBadge, { width: 72, height: 72, borderRadius: 24, marginBottom: 20 }]}>
+                    <Ionicons name="checkmark-circle" size={40} color={colors.maroon} />
+                  </View>
+                  <Text style={[styles.h1, { textAlign: 'center' }]}>Password updated!</Text>
+                  <Text style={[styles.subtitle, { textAlign: 'center', marginBottom: 32 }]}>
+                    You're signed in. Welcome back.
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.submitBtn}
+                    onPress={() => onSignIn(profilePicture, undefined, false)}
+                    activeOpacity={0.88}
+                    accessibilityRole="button"
+                    accessibilityLabel="Continue to Citadel"
+                  >
+                    <Text style={styles.submitText}>Continue</Text>
+                    <Ionicons name="arrow-forward" size={18} color="white" />
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+            </View>
+          ) : showOtp ? (
             <View>
               <View style={styles.otpHeaderCard}>
                 <View style={styles.otpIconBadge}>
                   <Ionicons name="mail-unread" size={30} color={colors.maroon} />
                 </View>
                 <Text style={styles.h1}>Check your email</Text>
+                {/* Bug 4: "wrong email?" link */}
                 <Text style={styles.subtitle}>
-                  We sent a 6-digit confirmation code to{'\n'}
+                  Code sent to{'\n'}
                   <Text style={{ fontFamily: fonts.bold, color: colors.textPrimary }}>{email.trim()}</Text>
+                  {'  '}
+                  <Text
+                    style={{ color: colors.maroon, fontFamily: fonts.semiBold, fontSize: 13 }}
+                    onPress={() => { setShowOtp(false); setOtpError(null); }}
+                  >
+                    Wrong email?
+                  </Text>
                 </Text>
               </View>
 
@@ -504,8 +842,13 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                   Enter the 6-digit code to verify your email and finish creating your account.
                 </Text>
 
-                <View style={styles.otpInputContainer}>
-                  <View style={styles.otpBoxesRow}>
+                {/* Bug 4: shake-able OTP boxes + tap-to-focus hidden input */}
+                <Animated.View style={[styles.otpInputContainer, { transform: [{ translateX: otpShake }] }]}>
+                  <TouchableOpacity
+                    activeOpacity={1}
+                    onPress={() => otpInputRef.current?.focus()}
+                    style={styles.otpBoxesRow}
+                  >
                     {[0, 1, 2, 3, 4, 5].map((index) => {
                       const char = otpCode[index] || '';
                       const isCurrent = otpCode.length === index;
@@ -515,14 +858,16 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                           style={[
                             styles.otpBox,
                             char ? styles.otpBoxFilled : null,
-                            isCurrent ? styles.otpBoxActive : null,
+                            isCurrent && !otpLoading ? styles.otpBoxActive : null,
+                            otpLoading ? { opacity: 0.5 } : null,
+                            otpError ? styles.otpBoxError : null,
                           ]}
                         >
                           <Text style={styles.otpBoxText}>{char}</Text>
                         </View>
                       );
                     })}
-                  </View>
+                  </TouchableOpacity>
 
                   <TextInput
                     ref={otpInputRef}
@@ -533,10 +878,11 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                     maxLength={6}
                     textContentType="oneTimeCode"
                     autoFocus={true}
+                    editable={!otpLoading}
                     accessibilityLabel="Enter 6-digit verification code"
                     accessibilityHint="Type the code sent to your email"
                   />
-                </View>
+                </Animated.View>
 
                 {otpError && (
                   <View style={styles.errorBox}>
@@ -586,17 +932,6 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                         </Text>
                       </Text>
                     )}
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    onPress={() => { setShowOtp(false); setOtpError(null); }}
-                    style={{ marginTop: 6, paddingVertical: 8 }}
-                    accessibilityRole="button"
-                    accessibilityLabel="Change email address"
-                  >
-                    <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: colors.maroon }}>
-                      Change email address
-                    </Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -707,37 +1042,14 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           {/* H-2: Forgot Password link (sign-in mode only) */}
           {mode === 'signin' && (
             <View style={{ marginTop: 4, marginBottom: 8 }}>
-              <TouchableOpacity onPress={() => { setShowForgotPassword(!showForgotPassword); setForgotPasswordMessage(null); }}>
+              <TouchableOpacity
+                onPress={handleStartReset}
+                disabled={loading}
+              >
                 <Text style={{ color: colors.maroon, fontSize: 13, fontFamily: fonts.medium, textAlign: 'right' }}>
                   Forgot Password?
                 </Text>
               </TouchableOpacity>
-              {showForgotPassword && (
-                <View style={{ marginTop: 10, padding: 14, backgroundColor: colors.bgSecondary, borderRadius: 12, borderWidth: 1, borderColor: colors.warmBorder }}>
-                  <Text style={{ color: colors.textSecondary, fontSize: 13, fontFamily: fonts.regular, marginBottom: 10 }}>
-                    We'll send a reset link to: {email.trim() || '(enter your email above)'}
-                  </Text>
-                  <TouchableOpacity
-                    onPress={handleForgotPassword}
-                    disabled={forgotPasswordLoading || forgotPasswordCooldown > 0}
-                    style={{
-                      backgroundColor: forgotPasswordCooldown > 0 ? colors.warmBorder : colors.maroon,
-                      paddingVertical: 10,
-                      borderRadius: 10,
-                      alignItems: 'center',
-                    }}
-                  >
-                    <Text style={{ color: '#fff', fontFamily: fonts.semiBold, fontSize: 14 }}>
-                      {forgotPasswordLoading ? 'Sending...' : forgotPasswordCooldown > 0 ? `Resend in ${forgotPasswordCooldown}s` : 'Send Reset Link'}
-                    </Text>
-                  </TouchableOpacity>
-                  {forgotPasswordMessage && (
-                    <Text style={{ color: forgotPasswordMessage.includes('sent') ? '#4CAF50' : '#dc2626', fontSize: 12, fontFamily: fonts.regular, marginTop: 8, textAlign: 'center' }}>
-                      {forgotPasswordMessage}
-                    </Text>
-                  )}
-                </View>
-              )}
             </View>
           )}
 
@@ -845,6 +1157,44 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
             <View style={styles.errorBox}>
               <Ionicons name="alert-circle" size={16} color="#dc2626" />
               <Text style={styles.errorText}>{error}</Text>
+            </View>
+          )}
+
+          {/* Bug 1: "already has account" card */}
+          {showAlreadyExists && mode === 'signup' && (
+            <View style={styles.alreadyExistsCard}>
+              <Text style={styles.alreadyExistsTitle}>You already have an account with this email.</Text>
+              <TouchableOpacity
+                style={styles.alreadyExistsBtn}
+                onPress={() => {
+                  setShowAlreadyExists(false);
+                  setMode('signin');
+                  setError(null);
+                  setPassword('');
+                  setConfirmPassword('');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Sign in instead"
+              >
+                <Text style={styles.alreadyExistsBtnText}>Sign in instead</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{ marginTop: 10, alignSelf: 'center' }}
+                onPress={() => {
+                  setShowAlreadyExists(false);
+                  setMode('signin');
+                  setError(null);
+                  setPassword('');
+                  setConfirmPassword('');
+                  handleStartReset();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Forgot your password?"
+              >
+                <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: colors.maroon }}>
+                  Forgot your password?
+                </Text>
+              </TouchableOpacity>
             </View>
           )}
 
@@ -1380,6 +1730,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFF5ED',
     borderWidth: 2.5,
   },
+  otpBoxError: {
+    borderColor: '#dc2626',
+    backgroundColor: '#fef2f2',
+  },
   otpBoxText: {
     fontSize: 22,
     fontFamily: fonts.bold,
@@ -1431,5 +1785,33 @@ const styles = StyleSheet.create({
   },
   socialButtonsContainer: {
     width: '100%',
+  },
+  // Bug 1: Already exists card
+  alreadyExistsCard: {
+    marginTop: 8,
+    marginBottom: 10,
+    padding: 18,
+    backgroundColor: '#FFF5ED',
+    borderRadius: 18,
+    borderWidth: 1.5,
+    borderColor: '#F0D8C8',
+  },
+  alreadyExistsTitle: {
+    fontSize: 14,
+    fontFamily: fonts.semiBold,
+    color: colors.textPrimary,
+    marginBottom: 14,
+    lineHeight: 20,
+  },
+  alreadyExistsBtn: {
+    backgroundColor: colors.maroon,
+    borderRadius: 14,
+    paddingVertical: 12,
+    alignItems: 'center' as const,
+  },
+  alreadyExistsBtnText: {
+    fontSize: 14,
+    fontFamily: fonts.bold,
+    color: 'white',
   },
 });
