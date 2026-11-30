@@ -385,7 +385,14 @@ export default function App() {
 
   const requestAIConsent = useCallback(async (): Promise<boolean> => {
     if (userData.aiConsentAt) return true;
-    if (aiDeclinedThisSessionRef.current) return false;
+    if (aiDeclinedThisSessionRef.current) {
+      Alert.alert(
+        'AI Features',
+        'AI features are off. Turn them on in Profile to use this.',
+        [{ text: 'OK' }]
+      );
+      return false;
+    }
     return new Promise<boolean>((resolve) => {
       aiConsentResolverRef.current = resolve;
       setShowAIConsentModal(true);
