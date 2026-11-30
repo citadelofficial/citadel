@@ -40,7 +40,8 @@ interface Props {
   userName: string;
   onAddClass?: (newClass: ClassData) => void;
   onOpenFile?: (classId: string, fileId: number) => void;
-  onRequestAIConsent?: () => Promise<boolean>;
+  onRequestAIConsent?: (featureName?: string) => Promise<boolean>;
+  requireAIConsent?: (featureName?: string) => Promise<boolean>;
   hasAIConsent?: boolean;
   tutorialStep?: number;
   onTutorialNext?: () => void;
@@ -114,12 +115,14 @@ export function ScanScreen({
   onAddClass,
   onOpenFile,
   onRequestAIConsent,
+  requireAIConsent: requireAIConsentProp,
   hasAIConsent = false,
   tutorialStep = 0,
   onTutorialNext = () => { },
   onTutorialBack = () => { },
   onTutorialSkip = () => { },
 }: Props) {
+  const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
   const insets = useSafeAreaInsets();
   const [scanMode, setScanMode] = useState<ScanMode>('notes');
   const [saving, setSaving] = useState(false);
@@ -257,7 +260,7 @@ export function ScanScreen({
     setScannedPages(prev => prev.filter((_, i) => i !== index));
   };
 
-  const finalizeMultiPageScan = () => {
+  const finalizeMultiPageScan = async () => {
     if (scannedPages.length === 0) return;
     const newPending: PendingScan = {
       uri: scannedPages[0].uri,
@@ -266,7 +269,13 @@ export function ScanScreen({
       pages: scannedPages.length,
       base64: scannedPages[0].base64,
     };
-    if (hasAIConsent) {
+
+    let hasConsent = false;
+    if (requireAIConsent) {
+      hasConsent = await requireAIConsent('Scan Text Extraction');
+    }
+
+    if (hasConsent) {
       setPending(newPending);
       if (scannedPages.length === 1) {
         runOcrOnImage(scannedPages[0].base64, scannedPages[0].mimeType);
@@ -507,8 +516,8 @@ export function ScanScreen({
   const handleAutoSort = async () => {
     if (!destinationClassId || scannedPages.length === 0) return;
 
-    if (onRequestAIConsent) {
-      const ok = await onRequestAIConsent();
+    if (requireAIConsent) {
+      const ok = await requireAIConsent('Auto-Sort');
       if (!ok) return;
     }
     
@@ -843,9 +852,9 @@ export function ScanScreen({
               }}
               onPress={finalizeMultiPageScan}
             >
-              <Ionicons name={hasAIConsent ? "sparkles" : "checkmark-circle"} size={18} color="white" />
+              <Ionicons name="sparkles" size={18} color="white" />
               <Text style={{ fontSize: 15, fontFamily: fonts.bold, color: 'white' }}>
-                {hasAIConsent ? 'Analyze' : 'Save'} {scannedPages.length} Page{scannedPages.length > 1 ? 's' : ''} as One Note
+                Analyze {scannedPages.length} Page{scannedPages.length > 1 ? 's' : ''} as One Note
               </Text>
             </TouchableOpacity>
 
@@ -889,10 +898,41 @@ export function ScanScreen({
               Source: {pending.source} • {pending.pages} page{pending.pages > 1 ? 's' : ''}
               {ocrProcessing ? ' • extracting text…' : (pending.ocrText && pending.ocrText !== 'Turn on AI features in Profile to extract text.') ? ' • text extracted ✓' : ''}
             </Text>
-            {!hasAIConsent && pending.ocrText === 'Turn on AI features in Profile to extract text.' && (
-              <View style={{ marginTop: 6, paddingVertical: 4, paddingHorizontal: 8, backgroundColor: '#FDF2F4', borderRadius: 6, alignSelf: 'flex-start' }}>
-                <Text style={{ fontSize: 11, fontFamily: fonts.regular, color: colors.maroon }}>Turn on AI features in Profile to extract text.</Text>
-              </View>
+            {pending.ocrText === 'Turn on AI features in Profile to extract text.' && (
+              <TouchableOpacity
+                style={{
+                  marginTop: 8,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingVertical: 6,
+                  paddingHorizontal: 12,
+                  backgroundColor: '#FFF5ED',
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: '#F0D0B8',
+                  alignSelf: 'flex-start',
+                }}
+                onPress={async () => {
+                  if (requireAIConsent) {
+                    const ok = await requireAIConsent('Scan Text Extraction');
+                    if (ok) {
+                      if (scannedPages.length === 1) {
+                        runOcrOnImage(scannedPages[0].base64, scannedPages[0].mimeType);
+                      } else if (scannedPages.length > 1) {
+                        runOcrOnMultiplePages(scannedPages);
+                      } else if (pending.base64) {
+                        runOcrOnImage(pending.base64);
+                      }
+                    }
+                  }
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Extract text with AI"
+              >
+                <Ionicons name="sparkles" size={14} color={colors.maroon} />
+                <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: colors.maroon }}>Extract text with AI</Text>
+              </TouchableOpacity>
             )}
 
             <Text style={styles.destinationTitle}>Choose Destination Class</Text>

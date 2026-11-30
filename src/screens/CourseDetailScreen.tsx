@@ -49,7 +49,8 @@ interface Props {
   onSendClassInvite?: (toUserId: string, classes: ClassData[]) => void;
   pendingScanNote?: { title: string; content: string; thumbnail: string } | null;
   onClearPendingScanNote?: () => void;
-  onRequestAIConsent?: () => Promise<boolean>;
+  onRequestAIConsent?: (featureName?: string) => Promise<boolean>;
+  requireAIConsent?: (featureName?: string) => Promise<boolean>;
   hasAIConsent?: boolean;
   tutorialStep?: number;
   onTutorialNext?: () => void;
@@ -116,12 +117,14 @@ export function CourseDetailScreen({
   pendingScanNote,
   onClearPendingScanNote,
   onRequestAIConsent,
+  requireAIConsent: requireAIConsentProp,
   hasAIConsent = false,
   tutorialStep = 0,
   onTutorialNext = () => { },
   onTutorialBack = () => { },
   onTutorialSkip = () => { },
 }: Props) {
+  const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
   const classAccent = classData.color || colors.maroon;
   const apCourseFramework = useMemo(() => getAPCourseFramework(classData.title), [classData.title]);
   const apPracticeUnits = apCourseFramework?.units || [];
@@ -160,30 +163,44 @@ export function CourseDetailScreen({
         const cached = await AsyncStorage.getItem(cacheKey);
         if (cached) { setClassSummary(cached); return; }
       } catch {}
-
-      // Never prompt for AI consent on class open.
-      // If the user has not granted AI consent, do not generate an AI summary.
-      if (!hasAIConsent) return;
-
-      setSummaryLoading(true);
-      try {
-        const result = await generateClassSummary(
-          classData.title, classData.teacher, classData.units,
-          totalNotes, completedSects, totalSections,
-        );
-        if (result.success && result.summary) {
-          setClassSummary(result.summary);
-          try {
-            const AsyncStorage = require('@react-native-async-storage/async-storage').default;
-            await AsyncStorage.setItem(cacheKey, result.summary);
-          } catch {}
-        }
-      } catch {}
-      setSummaryLoading(false);
     };
 
     loadSummary();
-  }, [classData.id, classData.units, classData.title, hasAIConsent]);
+  }, [classData.id, classData.units, classData.title]);
+
+  const handleGenerateClassSummary = async () => {
+    if (summaryLoading) return;
+    if (requireAIConsent) {
+      const ok = await requireAIConsent('Class Summary');
+      if (!ok) return;
+    }
+
+    setSummaryLoading(true);
+    try {
+      const totalNotes = classData.units.reduce((a, u) => a + u.subUnits.reduce((b, s) => b + s.notes.length, 0), 0);
+      const totalSections = classData.units.reduce((a, u) => a + u.subUnits.length, 0);
+      const completedSects = classData.units.reduce((a, u) =>
+        a + u.subUnits.filter((s) => unitProgress[`${classData.id}-${u.id}-${s.id}`]).length, 0);
+      const cacheKey = `citadel_class_summary_${classData.id}-${totalNotes}-${totalSections}-${completedSects}`;
+
+      const result = await generateClassSummary(
+        classData.title, classData.teacher, classData.units,
+        totalNotes, completedSects, totalSections,
+      );
+      if (result.success && result.summary) {
+        setClassSummary(result.summary);
+        try {
+          const AsyncStorage = require('@react-native-async-storage/async-storage').default;
+          await AsyncStorage.setItem(cacheKey, result.summary);
+        } catch {}
+      } else {
+        Alert.alert('Summary Notice', result.error || 'Could not generate summary.');
+      }
+    } catch {
+      Alert.alert('Summary Error', 'Failed to generate class summary.');
+    }
+    setSummaryLoading(false);
+  };
 
   // Refs to avoid stale closures in setTimeout callbacks
   const classDataRef = useRef(classData);
@@ -424,6 +441,10 @@ export function CourseDetailScreen({
 
   const explainQuizQuestion = useCallback(async (question: QuizQuestion, selectedIndex: number | null, key: string) => {
     if (answerExplanations[key] || explanationLoadingKey) return;
+    if (requireAIConsent) {
+      const ok = await requireAIConsent('Answer Explanation');
+      if (!ok) return;
+    }
     setExplanationLoadingKey(key);
     const explanation = await generateAnswerExplanation(
       question.question,
@@ -433,7 +454,7 @@ export function CourseDetailScreen({
     );
     setAnswerExplanations((prev) => ({ ...prev, [key]: explanation }));
     setExplanationLoadingKey(null);
-  }, [answerExplanations, explanationLoadingKey]);
+  }, [answerExplanations, explanationLoadingKey, requireAIConsent]);
 
   const tutorialGuide = tutorialStep === 3 ? {
     step: 3,
@@ -448,8 +469,8 @@ export function CourseDetailScreen({
   const addQuiz = async () => {
     if (!selectedUnit || !activeSubUnitId) return;
 
-    if (onRequestAIConsent) {
-      const ok = await onRequestAIConsent();
+    if (requireAIConsent) {
+      const ok = await requireAIConsent('Quiz Generation');
       if (!ok) {
         setShowAddQuiz(false);
         return;
@@ -560,8 +581,8 @@ export function CourseDetailScreen({
   const startAPPractice = useCallback(async () => {
     if (apPracticeLoading) return;
 
-    if (onRequestAIConsent) {
-      const ok = await onRequestAIConsent();
+    if (requireAIConsent) {
+      const ok = await requireAIConsent('AP Practice Test');
       if (!ok) {
         setShowAPPracticeSetup(false);
         return;
@@ -654,43 +675,47 @@ export function CourseDetailScreen({
     setQuizScore(score);
     setQuizSubmitted(true);
 
-    // Generate AI study advice
+    // Generate AI study advice only if AI consent is active
     setQuizAdvice(null);
-    setQuizAdviceLoading(true);
-    generateQuizAdvice(activeQuiz.questionData, quizAnswers)
-      .then((advice) => {
-        setQuizAdvice(advice);
-        // Persist advice into quiz data
-        setActiveQuiz((prev) => prev ? { ...prev, lastAdvice: advice } : prev);
-        // Save to class data — use classDataRef.current to avoid overwriting concurrent grading save
-        const freshData = classDataRef.current;
-        if (!activeQuizSubUnitId) {
-          // AP practice test path
-          onUpdateClass({
-            ...freshData,
-            apPracticeTests: (freshData.apPracticeTests || []).map((q) =>
-              q.id === activeQuiz.id ? { ...q, lastAdvice: advice } : q
-            ),
-          });
-        } else {
-          // Section quiz path
-          const updatedUnits = freshData.units.map((unit) => ({
-            ...unit,
-            subUnits: unit.subUnits.map((sub) =>
-              sub.id === activeQuizSubUnitId
-                ? {
-                  ...sub,
-                  quizzes: (sub.quizzes || []).map((q) =>
-                    q.id === activeQuiz.id ? { ...q, lastAdvice: advice } : q
-                  ),
-                }
-                : sub
-            ),
-          }));
-          onUpdateClass({ ...freshData, units: updatedUnits });
-        }
-      })
-      .finally(() => setQuizAdviceLoading(false));
+    if (hasAIConsent) {
+      setQuizAdviceLoading(true);
+      generateQuizAdvice(activeQuiz.questionData, quizAnswers)
+        .then((advice) => {
+          setQuizAdvice(advice);
+          // Persist advice into quiz data
+          setActiveQuiz((prev) => prev ? { ...prev, lastAdvice: advice } : prev);
+          // Save to class data — use classDataRef.current to avoid overwriting concurrent grading save
+          const freshData = classDataRef.current;
+          if (!activeQuizSubUnitId) {
+            // AP practice test path
+            onUpdateClass({
+              ...freshData,
+              apPracticeTests: (freshData.apPracticeTests || []).map((q) =>
+                q.id === activeQuiz.id ? { ...q, lastAdvice: advice } : q
+              ),
+            });
+          } else {
+            // Section quiz path
+            const updatedUnits = freshData.units.map((unit) => ({
+              ...unit,
+              subUnits: unit.subUnits.map((sub) =>
+                sub.id === activeQuizSubUnitId
+                  ? {
+                    ...sub,
+                    quizzes: (sub.quizzes || []).map((q) =>
+                      q.id === activeQuiz.id ? { ...q, lastAdvice: advice } : q
+                    ),
+                  }
+                  : sub
+              ),
+            }));
+            onUpdateClass({ ...freshData, units: updatedUnits });
+          }
+        })
+        .finally(() => setQuizAdviceLoading(false));
+    } else {
+      setQuizAdviceLoading(false);
+    }
 
     // Get current user info for the attempt record
     let userId = 'unknown';
@@ -1087,8 +1112,8 @@ export function CourseDetailScreen({
   const handleAutoSort = async () => {
     if (autoSortPages.length === 0) return;
 
-    if (onRequestAIConsent) {
-      const ok = await onRequestAIConsent();
+    if (requireAIConsent) {
+      const ok = await requireAIConsent('Auto-Sort');
       if (!ok) return;
     }
 
@@ -1460,7 +1485,12 @@ export function CourseDetailScreen({
     let noteTitle = scannedNotePages.length > 1 ? `Scanned Notes — ${formatToday()}` : `Scanned Note — ${formatToday()}`;
     let noteContent = '';
 
-    if (hasAIConsent) {
+    let hasConsent = false;
+    if (requireAIConsent) {
+      hasConsent = await requireAIConsent('Scan Text Extraction');
+    }
+
+    if (hasConsent) {
       setOcrProcessingNote(true);
       try {
         if (scannedNotePages.length === 1) {
@@ -1822,8 +1852,8 @@ export function CourseDetailScreen({
   };
 
   const openMergeNotesModal = async (subUnitId: string) => {
-    if (onRequestAIConsent) {
-      const ok = await onRequestAIConsent();
+    if (requireAIConsent) {
+      const ok = await requireAIConsent('Smart Merge');
       if (!ok) return;
     }
     setActiveSubUnitId(subUnitId);
@@ -1838,8 +1868,8 @@ export function CourseDetailScreen({
   const mergeSelectedNotes = async () => {
     if (!selectedUnit || !activeSubUnitId || selectedMergeNoteIds.length < 2) return;
 
-    if (onRequestAIConsent) {
-      const ok = await onRequestAIConsent();
+    if (requireAIConsent) {
+      const ok = await requireAIConsent('Smart Merge');
       if (!ok) {
         setShowMergeModal(false);
         return;
@@ -2690,6 +2720,10 @@ export function CourseDetailScreen({
                                 // Pre-generated hint exists, just reveal
                                 setQuizHintsShown(prev => { const n = new Set(prev); n.add(quizCurrentQ); return n; });
                               } else {
+                                if (requireAIConsent) {
+                                  const ok = await requireAIConsent('Quiz Hint');
+                                  if (!ok) return;
+                                }
                                 // Generate hint on-the-fly
                                 setHintLoading(true);
                                 const hint = await generateQuizHint(currentQuestion.question, [...currentQuestion.options]);
@@ -3047,9 +3081,9 @@ export function CourseDetailScreen({
                       }}
                       onPress={finalizeNotePages}
                     >
-                      <Ionicons name={hasAIConsent ? "sparkles" : "checkmark-circle"} size={18} color="white" />
+                      <Ionicons name="sparkles" size={18} color="white" />
                       <Text style={{ fontSize: 15, fontFamily: fonts.bold, color: 'white' }}>
-                        {hasAIConsent ? 'Analyze' : 'Save'} {scannedNotePages.length} Page{scannedNotePages.length > 1 ? 's' : ''}
+                        Analyze {scannedNotePages.length} Page{scannedNotePages.length > 1 ? 's' : ''}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -3602,9 +3636,32 @@ export function CourseDetailScreen({
           ) : classSummary ? (
             <Text style={styles.desc}>{classSummary}</Text>
           ) : summaryLoading ? (
-            <Text style={[styles.desc, { color: colors.textTertiary }]}>Loading summary...</Text>
+            <Text style={[styles.desc, { color: colors.textTertiary }]}>Generating summary...</Text>
           ) : (
-            <Text style={styles.desc}>{classData.title} — {classData.units.length} units</Text>
+            <View style={{ marginBottom: 6 }}>
+              <Text style={styles.desc}>{classData.title} — {classData.units.length} units</Text>
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginTop: 6,
+                  alignSelf: 'flex-start',
+                  paddingVertical: 6,
+                  paddingHorizontal: 12,
+                  backgroundColor: `${classAccent}14`,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: `${classAccent}30`,
+                }}
+                onPress={handleGenerateClassSummary}
+                accessibilityRole="button"
+                accessibilityLabel="Generate class summary"
+              >
+                <Ionicons name="sparkles" size={13} color={classAccent} />
+                <Text style={{ fontSize: 12, fontFamily: fonts.medium, color: classAccent }}>Generate summary</Text>
+              </TouchableOpacity>
+            </View>
           )}
 
           <View style={styles.sectionHeader}>
@@ -4083,6 +4140,10 @@ export function CourseDetailScreen({
                             if (currentQuestion.hint) {
                               setQuizHintsShown(prev => { const n = new Set(prev); n.add(quizCurrentQ); return n; });
                             } else {
+                              if (requireAIConsent) {
+                                const ok = await requireAIConsent('Quiz Hint');
+                                if (!ok) return;
+                              }
                               setHintLoading(true);
                               const hint = await generateQuizHint(currentQuestion.question, [...currentQuestion.options]);
                               setDynamicHints(prev => ({ ...prev, [quizCurrentQ]: hint }));

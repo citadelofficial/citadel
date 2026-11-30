@@ -383,21 +383,47 @@ export default function App() {
     }
   }, [session?.user?.id]);
 
-  const requestAIConsent = useCallback(async (): Promise<boolean> => {
+  const requireAIConsent = useCallback(async (featureName?: string): Promise<boolean> => {
+    // 1. Already allowed: continue
     if (userData.aiConsentAt) return true;
+
+    // 2. Declined this session: show alert with OK and Turn On buttons
     if (aiDeclinedThisSessionRef.current) {
-      Alert.alert(
-        'AI Features',
-        'AI features are off. Turn them on in Profile to use this.',
-        [{ text: 'OK' }]
-      );
-      return false;
+      return new Promise<boolean>((resolve) => {
+        Alert.alert(
+          'AI Features Off',
+          'AI features are off. Turn them on in Profile to use this.',
+          [
+            {
+              text: 'OK',
+              style: 'cancel',
+              onPress: () => resolve(false),
+            },
+            {
+              text: 'Turn On',
+              onPress: async () => {
+                const now = new Date().toISOString();
+                setUserData((prev) => ({ ...prev, aiConsentAt: now }));
+                aiDeclinedThisSessionRef.current = false;
+                if (session?.user?.id) {
+                  await supabase.from('profiles').update({ ai_consent_at: now }).eq('id', session.user.id);
+                }
+                resolve(true);
+              },
+            },
+          ]
+        );
+      });
     }
+
+    // 3. Never asked, or asked in an earlier session: show AI consent sheet
     return new Promise<boolean>((resolve) => {
       aiConsentResolverRef.current = resolve;
       setShowAIConsentModal(true);
     });
-  }, [userData.aiConsentAt]);
+  }, [userData.aiConsentAt, session?.user?.id]);
+
+  const requestAIConsent = requireAIConsent;
 
   const handleAcceptAIConsent = async () => {
     setShowAIConsentModal(false);
@@ -1666,6 +1692,7 @@ export default function App() {
             pendingScanNote={pendingScanNote}
             onClearPendingScanNote={() => setPendingScanNote(null)}
             onRequestAIConsent={requestAIConsent}
+            requireAIConsent={requireAIConsent}
             hasAIConsent={!!userData.aiConsentAt}
             tutorialStep={tutorialStep}
             onTutorialNext={advanceTutorial}
@@ -1684,6 +1711,7 @@ export default function App() {
             onFriends={() => { setInitialFileId(null); openFriends(); }}
             onUpdateClass={handleUpdateClass}
             onRequestAIConsent={requestAIConsent}
+            requireAIConsent={requireAIConsent}
             hasAIConsent={!!userData.aiConsentAt}
             tutorialStep={tutorialStep}
             onTutorialNext={advanceTutorial}
@@ -1703,6 +1731,7 @@ export default function App() {
             onOpenFile={(classId, fileId) => openFiles(classId, fileId)}
             userName={userData.name}
             onRequestAIConsent={requestAIConsent}
+            requireAIConsent={requireAIConsent}
             hasAIConsent={!!userData.aiConsentAt}
             tutorialStep={tutorialStep}
             onTutorialNext={advanceTutorial}

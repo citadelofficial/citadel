@@ -35,7 +35,8 @@ interface Props {
   onScan?: () => void;
   onFriends?: () => void;
   onUpdateClass: (updatedClass: ClassData) => void;
-  onRequestAIConsent?: () => Promise<boolean>;
+  onRequestAIConsent?: (featureName?: string) => Promise<boolean>;
+  requireAIConsent?: (featureName?: string) => Promise<boolean>;
   hasAIConsent?: boolean;
   tutorialStep?: number;
   onTutorialNext?: () => void;
@@ -74,12 +75,14 @@ export function FilesScreen({
   onFriends,
   onUpdateClass,
   onRequestAIConsent,
+  requireAIConsent: requireAIConsentProp,
   hasAIConsent = false,
   tutorialStep = 0,
   onTutorialNext = () => { },
   onTutorialBack = () => { },
   onTutorialSkip = () => { },
 }: Props) {
+  const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
   const initialIndex = Math.max(0, classes.findIndex((c) => c.id === initialClassId));
   const [activeTab, setActiveTab] = useState(initialIndex);
   const [selectedFile, setSelectedFile] = useState<FileData | null>(null);
@@ -215,46 +218,39 @@ export function FilesScreen({
       return;
     }
 
-    // Prevent duplicate concurrent fetches
-    if (summaryFetchingRef.current) return;
-    summaryFetchingRef.current = true;
+    // Reset state for un-summarized file
+    setAiSummaryBullets([]);
+    setAiSummaryError(null);
+    setAiSummaryLoading(false);
+  }, [detailTab, selectedFileId]);
 
-    let cancelled = false;
+  const fetchAiSummary = async () => {
+    if (!selectedFileId || !selectedFileText || summaryFetchingRef.current) return;
+
+    if (requireAIConsent) {
+      const ok = await requireAIConsent('Note Summary');
+      if (!ok) return;
+    }
+
+    summaryFetchingRef.current = true;
     setAiSummaryLoading(true);
     setAiSummaryError(null);
 
-    (async () => {
-      if (onRequestAIConsent) {
-        const ok = await onRequestAIConsent();
-        if (!ok || cancelled) {
-          setAiSummaryLoading(false);
-          setDetailTab('overview');
-          summaryFetchingRef.current = false;
-          return;
-        }
+    try {
+      const result = await generateNoteSummary(selectedFileTitle, selectedFileText);
+      if (result.success) {
+        summaryCache.current[selectedFileId] = result.bullets;
+        setAiSummaryBullets(result.bullets);
+      } else {
+        setAiSummaryError(result.error || 'Could not generate summary.');
       }
-
-      generateNoteSummary(selectedFileTitle, selectedFileText)
-        .then((result) => {
-          if (cancelled) return;
-          if (result.success) {
-            summaryCache.current[selectedFileId] = result.bullets;
-            setAiSummaryBullets(result.bullets);
-          } else {
-            setAiSummaryError(result.error || 'Could not generate summary.');
-          }
-        })
-        .catch(() => {
-          if (!cancelled) setAiSummaryError('Something went wrong. Please try again.');
-        })
-        .finally(() => {
-          if (!cancelled) setAiSummaryLoading(false);
-          summaryFetchingRef.current = false;
-        });
-    })();
-
-    return () => { cancelled = true; summaryFetchingRef.current = false; };
-  }, [detailTab, selectedFileId, onRequestAIConsent]);
+    } catch {
+      setAiSummaryError('Something went wrong. Please try again.');
+    } finally {
+      setAiSummaryLoading(false);
+      summaryFetchingRef.current = false;
+    }
+  };
 
   const toggleBatchSelect = (id: number) => {
     setSelectedFileIds((prev) =>
@@ -444,8 +440,8 @@ export function FilesScreen({
   };
 
   const openMergeModal = async () => {
-    if (onRequestAIConsent) {
-      const ok = await onRequestAIConsent();
+    if (requireAIConsent) {
+      const ok = await requireAIConsent('Smart Merge');
       if (!ok) return;
     }
     if (!currentClass || !selectedFile) return;
@@ -463,8 +459,8 @@ export function FilesScreen({
   const executeMerge = async () => {
     if (!selectedFile || !currentClass || !mergeUnitId || !mergeSubUnitId || selectedMergeNotes.length < 2) return;
 
-    if (onRequestAIConsent) {
-      const ok = await onRequestAIConsent();
+    if (requireAIConsent) {
+      const ok = await requireAIConsent('Smart Merge');
       if (!ok) {
         setShowMergeModal(false);
         return;
@@ -838,6 +834,22 @@ export function FilesScreen({
                     }}
                   >
                     <Text style={[styles.quickActionText, { color: classAccent }]}>Retry</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+              {!aiSummaryLoading && !aiSummaryError && aiSummaryBullets.length === 0 && (
+                <View style={{ paddingVertical: 16, alignItems: 'center' }}>
+                  <Text style={[styles.summaryText, { textAlign: 'center', marginBottom: 12 }]}>
+                    Generate key bullet points and review highlights for this file using AI.
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.modalSaveBtn, { backgroundColor: classAccent, paddingHorizontal: 20, paddingVertical: 10, alignSelf: 'center' }]}
+                    onPress={fetchAiSummary}
+                    accessibilityRole="button"
+                    accessibilityLabel="Generate summary"
+                  >
+                    <Ionicons name="sparkles" size={14} color="white" />
+                    <Text style={styles.modalSaveBtnText}>Generate summary</Text>
                   </TouchableOpacity>
                 </View>
               )}
