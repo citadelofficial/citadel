@@ -41,6 +41,7 @@ interface Props {
   onAddClass?: (newClass: ClassData) => void;
   onOpenFile?: (classId: string, fileId: number) => void;
   onRequestAIConsent?: () => Promise<boolean>;
+  hasAIConsent?: boolean;
   tutorialStep?: number;
   onTutorialNext?: () => void;
   onTutorialBack?: () => void;
@@ -113,6 +114,7 @@ export function ScanScreen({
   onAddClass,
   onOpenFile,
   onRequestAIConsent,
+  hasAIConsent = false,
   tutorialStep = 0,
   onTutorialNext = () => { },
   onTutorialBack = () => { },
@@ -264,11 +266,18 @@ export function ScanScreen({
       pages: scannedPages.length,
       base64: scannedPages[0].base64,
     };
-    setPending(newPending);
-    if (scannedPages.length === 1) {
-      runOcrOnImage(scannedPages[0].base64, scannedPages[0].mimeType);
+    if (hasAIConsent) {
+      setPending(newPending);
+      if (scannedPages.length === 1) {
+        runOcrOnImage(scannedPages[0].base64, scannedPages[0].mimeType);
+      } else {
+        runOcrOnMultiplePages(scannedPages);
+      }
     } else {
-      runOcrOnMultiplePages(scannedPages);
+      setPending({
+        ...newPending,
+        ocrText: 'Turn on AI features in Profile to extract text.',
+      });
     }
   };
 
@@ -825,7 +834,7 @@ export function ScanScreen({
               ))}
             </ScrollView>
 
-            {/* Analyze button */}
+            {/* Save / Analyze button */}
             <TouchableOpacity
               style={{
                 marginTop: 4, backgroundColor: colors.maroon, borderRadius: 14,
@@ -834,9 +843,9 @@ export function ScanScreen({
               }}
               onPress={finalizeMultiPageScan}
             >
-              <Ionicons name="sparkles" size={18} color="white" />
+              <Ionicons name={hasAIConsent ? "sparkles" : "checkmark-circle"} size={18} color="white" />
               <Text style={{ fontSize: 15, fontFamily: fonts.bold, color: 'white' }}>
-                Analyze {scannedPages.length} Page{scannedPages.length > 1 ? 's' : ''} as One Note
+                {hasAIConsent ? 'Analyze' : 'Save'} {scannedPages.length} Page{scannedPages.length > 1 ? 's' : ''} as One Note
               </Text>
             </TouchableOpacity>
 
@@ -878,8 +887,13 @@ export function ScanScreen({
             <Text style={styles.pendingFileName}>{pending.ocrTitle || pending.name}</Text>
             <Text style={styles.pendingMeta}>
               Source: {pending.source} • {pending.pages} page{pending.pages > 1 ? 's' : ''}
-              {ocrProcessing ? ' • extracting text…' : pending.ocrText ? ' • text extracted ✓' : ''}
+              {ocrProcessing ? ' • extracting text…' : (pending.ocrText && pending.ocrText !== 'Turn on AI features in Profile to extract text.') ? ' • text extracted ✓' : ''}
             </Text>
+            {!hasAIConsent && pending.ocrText === 'Turn on AI features in Profile to extract text.' && (
+              <View style={{ marginTop: 6, paddingVertical: 4, paddingHorizontal: 8, backgroundColor: '#FDF2F4', borderRadius: 6, alignSelf: 'flex-start' }}>
+                <Text style={{ fontSize: 11, fontFamily: fonts.regular, color: colors.maroon }}>Turn on AI features in Profile to extract text.</Text>
+              </View>
+            )}
 
             <Text style={styles.destinationTitle}>Choose Destination Class</Text>
             {classes.length > 0 ? (

@@ -90,6 +90,7 @@ export default function App() {
   // Apple 5.1.2(i) AI Disclosure & Consent
   const [showAIConsentModal, setShowAIConsentModal] = useState(false);
   const aiConsentResolverRef = useRef<((value: boolean) => void) | null>(null);
+  const aiDeclinedThisSessionRef = useRef(false);
 
   // Apple 5.1.4 Age gate for social logins
   const [pendingSocialUser, setPendingSocialUser] = useState<{
@@ -384,6 +385,7 @@ export default function App() {
 
   const requestAIConsent = useCallback(async (): Promise<boolean> => {
     if (userData.aiConsentAt) return true;
+    if (aiDeclinedThisSessionRef.current) return false;
     return new Promise<boolean>((resolve) => {
       aiConsentResolverRef.current = resolve;
       setShowAIConsentModal(true);
@@ -392,6 +394,7 @@ export default function App() {
 
   const handleAcceptAIConsent = async () => {
     setShowAIConsentModal(false);
+    aiDeclinedThisSessionRef.current = false;
     const now = new Date().toISOString();
     setUserData((prev) => ({ ...prev, aiConsentAt: now }));
     if (session?.user?.id) {
@@ -403,6 +406,7 @@ export default function App() {
 
   const handleDeclineAIConsent = () => {
     setShowAIConsentModal(false);
+    aiDeclinedThisSessionRef.current = true;
     aiConsentResolverRef.current?.(false);
     aiConsentResolverRef.current = null;
   };
@@ -1354,6 +1358,9 @@ export default function App() {
   };
 
   const handleUpdateProfile = async (updates: Partial<UserData>) => {
+    if (updates.aiConsentAt !== undefined) {
+      aiDeclinedThisSessionRef.current = false;
+    }
     setUserData((prev) => ({ ...prev, ...updates }));
 
     if (session?.user?.id) {
@@ -1652,6 +1659,7 @@ export default function App() {
             pendingScanNote={pendingScanNote}
             onClearPendingScanNote={() => setPendingScanNote(null)}
             onRequestAIConsent={requestAIConsent}
+            hasAIConsent={!!userData.aiConsentAt}
             tutorialStep={tutorialStep}
             onTutorialNext={advanceTutorial}
             onTutorialBack={retreatTutorial}
@@ -1669,6 +1677,7 @@ export default function App() {
             onFriends={() => { setInitialFileId(null); openFriends(); }}
             onUpdateClass={handleUpdateClass}
             onRequestAIConsent={requestAIConsent}
+            hasAIConsent={!!userData.aiConsentAt}
             tutorialStep={tutorialStep}
             onTutorialNext={advanceTutorial}
             onTutorialBack={retreatTutorial}
@@ -1687,6 +1696,7 @@ export default function App() {
             onOpenFile={(classId, fileId) => openFiles(classId, fileId)}
             userName={userData.name}
             onRequestAIConsent={requestAIConsent}
+            hasAIConsent={!!userData.aiConsentAt}
             tutorialStep={tutorialStep}
             onTutorialNext={advanceTutorial}
             onTutorialBack={retreatTutorial}

@@ -50,6 +50,7 @@ interface Props {
   pendingScanNote?: { title: string; content: string; thumbnail: string } | null;
   onClearPendingScanNote?: () => void;
   onRequestAIConsent?: () => Promise<boolean>;
+  hasAIConsent?: boolean;
   tutorialStep?: number;
   onTutorialNext?: () => void;
   onTutorialBack?: () => void;
@@ -115,6 +116,7 @@ export function CourseDetailScreen({
   pendingScanNote,
   onClearPendingScanNote,
   onRequestAIConsent,
+  hasAIConsent = false,
   tutorialStep = 0,
   onTutorialNext = () => { },
   onTutorialBack = () => { },
@@ -159,15 +161,12 @@ export function CourseDetailScreen({
         if (cached) { setClassSummary(cached); return; }
       } catch {}
 
+      // Never prompt for AI consent on class open.
+      // If the user has not granted AI consent, do not generate an AI summary.
+      if (!hasAIConsent) return;
+
       setSummaryLoading(true);
       try {
-        if (onRequestAIConsent) {
-          const ok = await onRequestAIConsent();
-          if (!ok) {
-            setSummaryLoading(false);
-            return;
-          }
-        }
         const result = await generateClassSummary(
           classData.title, classData.teacher, classData.units,
           totalNotes, completedSects, totalSections,
@@ -184,7 +183,7 @@ export function CourseDetailScreen({
     };
 
     loadSummary();
-  }, [classData.id, classData.units, classData.title]);
+  }, [classData.id, classData.units, classData.title, hasAIConsent]);
 
   // Refs to avoid stale closures in setTimeout callbacks
   const classDataRef = useRef(classData);
@@ -451,7 +450,10 @@ export function CourseDetailScreen({
 
     if (onRequestAIConsent) {
       const ok = await onRequestAIConsent();
-      if (!ok) return;
+      if (!ok) {
+        setShowAddQuiz(false);
+        return;
+      }
     }
 
     // Gather all notes from this sub-unit
@@ -560,7 +562,10 @@ export function CourseDetailScreen({
 
     if (onRequestAIConsent) {
       const ok = await onRequestAIConsent();
-      if (!ok) return;
+      if (!ok) {
+        setShowAPPracticeSetup(false);
+        return;
+      }
     }
 
     const selectedFrameworkUnits = apPracticeUnits.length > 0 ? apPracticeUnits : [{
@@ -1082,6 +1087,11 @@ export function CourseDetailScreen({
   const handleAutoSort = async () => {
     if (autoSortPages.length === 0) return;
 
+    if (onRequestAIConsent) {
+      const ok = await onRequestAIConsent();
+      if (!ok) return;
+    }
+
     setAutoSortProcessing(true);
     const totalPages = autoSortPages.length;
     const ocrResults: { title: string; content: string }[] = [];
@@ -1440,40 +1450,45 @@ export function CourseDetailScreen({
     setScannedNotePages(prev => prev.filter((_, i) => i !== index));
   };
 
-  // Finalize: run OCR on all scanned pages, then save as a note in the unit
+  // Finalize: run OCR on all scanned pages if AI consent granted, or save as plain file if not
   const finalizeNotePages = async () => {
     if (scannedNotePages.length === 0 || !selectedUnit || !activeSubUnitId) return;
 
     setShowAddNoteModal(false);
     setIsScanningNote(true);
-    setOcrProcessingNote(true);
 
-    let noteTitle = `Scanned Note — ${formatToday()}`;
+    let noteTitle = scannedNotePages.length > 1 ? `Scanned Notes — ${formatToday()}` : `Scanned Note — ${formatToday()}`;
     let noteContent = '';
 
-    try {
-      if (scannedNotePages.length === 1) {
-        const ocrResult = await extractTextFromImage(scannedNotePages[0].base64, scannedNotePages[0].mimeType);
-        if (ocrResult.success && ocrResult.text.trim().length > 0) {
-          noteTitle = ocrResult.title;
-          noteContent = ocrResult.text;
+    if (hasAIConsent) {
+      setOcrProcessingNote(true);
+      try {
+        if (scannedNotePages.length === 1) {
+          const ocrResult = await extractTextFromImage(scannedNotePages[0].base64, scannedNotePages[0].mimeType);
+          if (ocrResult.success && ocrResult.text.trim().length > 0) {
+            noteTitle = ocrResult.title;
+            noteContent = ocrResult.text;
+          }
+        } else {
+          const ocrResult = await extractTextFromMultipleImages(
+            scannedNotePages.map(p => ({ base64: p.base64, mimeType: p.mimeType }))
+          );
+          if (ocrResult.success && ocrResult.text.trim().length > 0) {
+            noteTitle = ocrResult.title;
+            noteContent = ocrResult.text;
+          }
         }
-      } else {
-        const ocrResult = await extractTextFromMultipleImages(
-          scannedNotePages.map(p => ({ base64: p.base64, mimeType: p.mimeType }))
-        );
-        if (ocrResult.success && ocrResult.text.trim().length > 0) {
-          noteTitle = ocrResult.title;
-          noteContent = ocrResult.text;
-        }
+      } catch (ocrErr) {
+        console.warn('OCR failed:', ocrErr);
       }
-    } catch (ocrErr) {
-      console.warn('OCR failed:', ocrErr);
-    }
+      setOcrProcessingNote(false);
 
-    if (!noteContent.trim()) {
-      noteContent = 'OCR could not extract text from these images. The scanned images are saved.';
-      Alert.alert('OCR Notice', 'Could not extract text from the images. The scan has been saved, but you may want to re-scan with clearer text.');
+      if (!noteContent.trim()) {
+        noteContent = 'OCR could not extract text from these images. The scanned images are saved.';
+        Alert.alert('OCR Notice', 'Could not extract text from the images. The scan has been saved, but you may want to re-scan with clearer text.');
+      }
+    } else {
+      noteContent = 'Turn on AI features in Profile to extract text.';
     }
 
     const scanName = `Scan_${Date.now()}.jpg`;
@@ -1806,7 +1821,11 @@ export function CourseDetailScreen({
     setShowAddNoteModal(false);
   };
 
-  const openMergeNotesModal = (subUnitId: string) => {
+  const openMergeNotesModal = async (subUnitId: string) => {
+    if (onRequestAIConsent) {
+      const ok = await onRequestAIConsent();
+      if (!ok) return;
+    }
     setActiveSubUnitId(subUnitId);
     setSelectedMergeNoteIds([]);
     setShowMergeModal(true);
@@ -1821,7 +1840,10 @@ export function CourseDetailScreen({
 
     if (onRequestAIConsent) {
       const ok = await onRequestAIConsent();
-      if (!ok) return;
+      if (!ok) {
+        setShowMergeModal(false);
+        return;
+      }
     }
 
     const sub = selectedUnit.subUnits.find((s) => s.id === activeSubUnitId);
@@ -3025,9 +3047,9 @@ export function CourseDetailScreen({
                       }}
                       onPress={finalizeNotePages}
                     >
-                      <Ionicons name="sparkles" size={18} color="white" />
+                      <Ionicons name={hasAIConsent ? "sparkles" : "checkmark-circle"} size={18} color="white" />
                       <Text style={{ fontSize: 15, fontFamily: fonts.bold, color: 'white' }}>
-                        Analyze {scannedNotePages.length} Page{scannedNotePages.length > 1 ? 's' : ''}
+                        {hasAIConsent ? 'Analyze' : 'Save'} {scannedNotePages.length} Page{scannedNotePages.length > 1 ? 's' : ''}
                       </Text>
                     </TouchableOpacity>
                   </View>

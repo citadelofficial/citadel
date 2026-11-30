@@ -36,6 +36,7 @@ interface Props {
   onFriends?: () => void;
   onUpdateClass: (updatedClass: ClassData) => void;
   onRequestAIConsent?: () => Promise<boolean>;
+  hasAIConsent?: boolean;
   tutorialStep?: number;
   onTutorialNext?: () => void;
   onTutorialBack?: () => void;
@@ -73,6 +74,7 @@ export function FilesScreen({
   onFriends,
   onUpdateClass,
   onRequestAIConsent,
+  hasAIConsent = false,
   tutorialStep = 0,
   onTutorialNext = () => { },
   onTutorialBack = () => { },
@@ -441,7 +443,11 @@ export function FilesScreen({
     setStatus('Moved into selected unit section.');
   };
 
-  const openMergeModal = () => {
+  const openMergeModal = async () => {
+    if (onRequestAIConsent) {
+      const ok = await onRequestAIConsent();
+      if (!ok) return;
+    }
     if (!currentClass || !selectedFile) return;
     const firstUnit = currentClass.units[0];
     setMergeUnitId(firstUnit?.id || null);
@@ -459,7 +465,10 @@ export function FilesScreen({
 
     if (onRequestAIConsent) {
       const ok = await onRequestAIConsent();
-      if (!ok) return;
+      if (!ok) {
+        setShowMergeModal(false);
+        return;
+      }
     }
 
     const selectedNotes = classNotes.filter((note) => selectedMergeNotes.includes(note.key));
