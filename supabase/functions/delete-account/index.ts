@@ -54,41 +54,56 @@ Deno.serve(async (req) => {
       console.warn('RPC reassign_or_delete_user_classes warning:', rpcError.message);
     }
 
-    // 2. Remove user files recursively across storage buckets: 'notes', 'avatars', 'user-files'
-    const buckets = ['notes', 'avatars', 'user-files'];
+    // 2. Remove user files recursively across all storage buckets
+    const defaultBuckets = ['notes', 'avatars', 'user-files', 'scan-images', 'school-images'];
+    const { data: listedBuckets, error: listBucketsError } = await adminClient.storage.listBuckets();
+    if (listBucketsError) {
+      console.warn('Storage listBuckets warning:', listBucketsError.message);
+    }
+    const buckets = Array.from(
+      new Set([
+        ...defaultBuckets,
+        ...(listedBuckets || []).map((b) => b.name).filter(Boolean),
+      ])
+    );
+
+    const listAllUserPaths = async (bucket: string, prefix: string): Promise<string[]> => {
+      const paths: string[] = [];
+      let offset = 0;
+      const pageSize = 1000;
+      while (true) {
+        const { data: items, error: listError } = await adminClient.storage
+          .from(bucket)
+          .list(prefix, { limit: pageSize, offset });
+        if (listError) {
+          console.warn(`Storage list warning in ${bucket}/${prefix}:`, listError.message);
+          break;
+        }
+        if (!items || items.length === 0) break;
+        for (const item of items) {
+          const fullPath = `${prefix}/${item.name}`;
+          if (item.id) {
+            paths.push(fullPath);
+          } else {
+            const nested = await listAllUserPaths(bucket, fullPath);
+            paths.push(...nested);
+          }
+        }
+        if (items.length < pageSize) break;
+        offset += pageSize;
+      }
+      return paths;
+    };
+
     for (const bucket of buckets) {
       try {
-        const { data: fileList, error: listError } = await adminClient.storage
-          .from(bucket)
-          .list(userId, { limit: 1000 });
-
-        if (!listError && fileList && fileList.length > 0) {
-          // Flatten files or subfolders
-          const pathsToDelete: string[] = [];
-          for (const item of fileList) {
-            if (item.id) {
-              // file
-              pathsToDelete.push(`${userId}/${item.name}`);
-            } else {
-              // subdirectory (e.g. class folders in user-files)
-              const { data: subFiles } = await adminClient.storage
-                .from(bucket)
-                .list(`${userId}/${item.name}`, { limit: 1000 });
-              if (subFiles) {
-                for (const sf of subFiles) {
-                  pathsToDelete.push(`${userId}/${item.name}/${sf.name}`);
-                }
-              }
-            }
-          }
-
-          if (pathsToDelete.length > 0) {
-            const { error: deleteStorageError } = await adminClient.storage
-              .from(bucket)
-              .remove(pathsToDelete);
-            if (deleteStorageError) {
-              console.warn(`Storage delete error in ${bucket}:`, deleteStorageError.message);
-            }
+        const pathsToDelete = await listAllUserPaths(bucket, userId);
+        if (pathsToDelete.length > 0) {
+          const { error: deleteStorageError } = await adminClient.storage
+            .from(bucket)
+            .remove(pathsToDelete);
+          if (deleteStorageError) {
+            console.warn(`Storage delete error in ${bucket}:`, deleteStorageError.message);
           }
         }
       } catch (bucketErr) {
@@ -96,30 +111,63 @@ Deno.serve(async (req) => {
       }
     }
 
+    // 2b. Query storage.objects for any remaining rows where owner_id = userId across any bucket
+    try {
+      const { data: ownedObjects, error: ownedError } = await adminClient
+        .schema('storage')
+        .from('objects')
+        .select('bucket_id, name')
+        .eq('owner_id', userId);
+
+      if (ownedError) {
+        console.warn('Storage objects owner_id query warning:', ownedError.message);
+      } else if (ownedObjects && ownedObjects.length > 0) {
+        const pathsByBucket: Record<string, string[]> = {};
+        for (const obj of ownedObjects) {
+          if (!obj.bucket_id || !obj.name) continue;
+          if (!pathsByBucket[obj.bucket_id]) pathsByBucket[obj.bucket_id] = [];
+          pathsByBucket[obj.bucket_id].push(obj.name);
+        }
+        for (const [bucket, paths] of Object.entries(pathsByBucket)) {
+          const { error: removeOwnedError } = await adminClient.storage
+            .from(bucket)
+            .remove(paths);
+          if (removeOwnedError) {
+            console.warn(`Storage remove error for owned objects in ${bucket}:`, removeOwnedError.message);
+          }
+        }
+      }
+    } catch (ownedErr) {
+      console.warn('Error querying owned storage.objects:', ownedErr);
+    }
+
     // 3. Explicitly delete user rows in non-cascading or related tables
-    const tableCleanups = [
-      () => adminClient.from('messages').delete().or(`sender_id.eq.${userId},receiver_id.eq.${userId}`),
-      () => adminClient.from('friend_requests').delete().or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`),
-      () => adminClient.from('friends').delete().or(`user_id.eq.${userId},friend_id.eq.${userId}`),
-      () => adminClient.from('class_invites').delete().or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`),
-      () => adminClient.from('study_sessions').delete().eq('creator_id', userId),
-      () => adminClient.from('message_reports').delete().eq('reporter_id', userId),
-      () => adminClient.from('reports').delete().or(`reporter_id.eq.${userId},reported_id.eq.${userId}`),
-      () => adminClient.from('blocked_users').delete().or(`blocker_id.eq.${userId},blocked_id.eq.${userId}`),
-      () => adminClient.from('nudges').delete().or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`),
-      () => adminClient.from('class_members').delete().eq('user_id', userId),
-      () => adminClient.from('user_classes').delete().eq('user_id', userId),
-      () => adminClient.from('user_progress').delete().eq('user_id', userId),
-      () => adminClient.from('user_shortcuts').delete().eq('user_id', userId),
-      () => adminClient.from('homework_tasks').delete().eq('user_id', userId),
-      () => adminClient.from('profiles').delete().eq('id', userId),
+    const tableCleanups: { table: string; run: () => PromiseLike<{ error: { message: string } | null }> }[] = [
+      { table: 'messages', run: () => adminClient.from('messages').delete().or(`sender_id.eq.${userId},receiver_id.eq.${userId}`) },
+      { table: 'friend_requests', run: () => adminClient.from('friend_requests').delete().or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`) },
+      { table: 'friends', run: () => adminClient.from('friends').delete().or(`user_id.eq.${userId},friend_id.eq.${userId}`) },
+      { table: 'class_invites', run: () => adminClient.from('class_invites').delete().or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`) },
+      { table: 'study_sessions', run: () => adminClient.from('study_sessions').delete().eq('user_id', userId) },
+      { table: 'message_reports', run: () => adminClient.from('message_reports').delete().eq('reporter_id', userId) },
+      { table: 'reports', run: () => adminClient.from('reports').delete().or(`reporter_id.eq.${userId},reported_id.eq.${userId}`) },
+      { table: 'blocked_users', run: () => adminClient.from('blocked_users').delete().or(`blocker_id.eq.${userId},blocked_id.eq.${userId}`) },
+      { table: 'nudges', run: () => adminClient.from('nudges').delete().or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`) },
+      { table: 'class_members', run: () => adminClient.from('class_members').delete().eq('user_id', userId) },
+      { table: 'user_classes', run: () => adminClient.from('user_classes').delete().eq('user_id', userId) },
+      { table: 'user_progress', run: () => adminClient.from('user_progress').delete().eq('user_id', userId) },
+      { table: 'user_shortcuts', run: () => adminClient.from('user_shortcuts').delete().eq('user_id', userId) },
+      { table: 'homework_tasks', run: () => adminClient.from('homework_tasks').delete().eq('user_id', userId) },
+      { table: 'profiles', run: () => adminClient.from('profiles').delete().eq('id', userId) },
     ];
 
-    for (const cleanup of tableCleanups) {
+    for (const { table, run } of tableCleanups) {
       try {
-        await cleanup();
+        const { error: cleanupError } = await run();
+        if (cleanupError) {
+          console.warn(`Table cleanup warning (${table}):`, cleanupError.message);
+        }
       } catch (err) {
-        console.warn('Table cleanup warning:', err);
+        console.warn(`Table cleanup warning (${table}):`, err);
       }
     }
 
@@ -139,7 +187,7 @@ Deno.serve(async (req) => {
     if (deleteUserError) {
       console.error('Failed to delete auth user:', deleteUserError.message);
       return new Response(
-        JSON.stringify({ error: `Failed to delete auth user: ${deleteUserError.message}` }),
+        JSON.stringify({ success: false, error: deleteUserError.message }),
         { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
