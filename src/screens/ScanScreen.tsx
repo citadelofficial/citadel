@@ -163,8 +163,8 @@ export function ScanScreen({
     [classes]
   );
 
-  const runOcrOnImage = async (base64: string, mimeType: string = 'image/jpeg') => {
-    if (onRequestAIConsent) {
+  const runOcrOnImage = async (base64: string, mimeType: string = 'image/jpeg', skipConsentCheck: boolean = false) => {
+    if (!skipConsentCheck && onRequestAIConsent) {
       const ok = await onRequestAIConsent();
       if (!ok) return;
     }
@@ -179,12 +179,13 @@ export function ScanScreen({
     } catch (e) {
       console.log('OCR error:', e);
       Alert.alert('OCR Error', 'Failed to analyze the image. Please try again or use a clearer photo.');
+    } finally {
+      setOcrProcessing(false);
     }
-    setOcrProcessing(false);
   };
 
-  const runOcrOnMultiplePages = async (pages: ScannedPage[]) => {
-    if (onRequestAIConsent) {
+  const runOcrOnMultiplePages = async (pages: ScannedPage[], skipConsentCheck: boolean = false) => {
+    if (!skipConsentCheck && onRequestAIConsent) {
       const ok = await onRequestAIConsent();
       if (!ok) return;
     }
@@ -201,8 +202,9 @@ export function ScanScreen({
     } catch (e) {
       console.log('Multi-page OCR error:', e);
       Alert.alert('OCR Error', 'Failed to analyze the pages. Please try again.');
+    } finally {
+      setOcrProcessing(false);
     }
-    setOcrProcessing(false);
   };
 
   const addPageFromCamera = async () => {
@@ -278,9 +280,9 @@ export function ScanScreen({
     if (hasConsent) {
       setPending(newPending);
       if (scannedPages.length === 1) {
-        runOcrOnImage(scannedPages[0].base64, scannedPages[0].mimeType);
+        runOcrOnImage(scannedPages[0].base64, scannedPages[0].mimeType, true);
       } else {
-        runOcrOnMultiplePages(scannedPages);
+        runOcrOnMultiplePages(scannedPages, true);
       }
     } else {
       setPending({
@@ -918,11 +920,11 @@ export function ScanScreen({
                     const ok = await requireAIConsent('Scan Text Extraction');
                     if (ok) {
                       if (scannedPages.length === 1) {
-                        runOcrOnImage(scannedPages[0].base64, scannedPages[0].mimeType);
+                        runOcrOnImage(scannedPages[0].base64, scannedPages[0].mimeType, true);
                       } else if (scannedPages.length > 1) {
-                        runOcrOnMultiplePages(scannedPages);
+                        runOcrOnMultiplePages(scannedPages, true);
                       } else if (pending.base64) {
-                        runOcrOnImage(pending.base64);
+                        runOcrOnImage(pending.base64, 'image/jpeg', true);
                       }
                     }
                   }

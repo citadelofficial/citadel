@@ -660,7 +660,7 @@ export function CourseDetailScreen({
     setQuizScore(null);
     setQuizHintsShown(new Set());
     setDynamicHints({});
-  }, [apPracticeDifficulty, apPracticeLoading, apPracticeQuestionCount, apPracticeUnitIds, apPracticeUnits, classData, onUpdateClass]);
+  }, [apPracticeDifficulty, apPracticeLoading, apPracticeQuestionCount, apPracticeUnitIds, apPracticeUnits, classData, onUpdateClass, requireAIConsent]);
 
   const submitQuiz = async () => {
     if (!activeQuiz?.questionData) return;
@@ -1479,116 +1479,119 @@ export function CourseDetailScreen({
   const finalizeNotePages = async () => {
     if (scannedNotePages.length === 0 || !selectedUnit || !activeSubUnitId) return;
 
+    let hasConsent = false;
+    if (requireAIConsent) {
+      hasConsent = await requireAIConsent('Scan Text Extraction');
+    }
+
     setShowAddNoteModal(false);
     setIsScanningNote(true);
 
     let noteTitle = scannedNotePages.length > 1 ? `Scanned Notes — ${formatToday()}` : `Scanned Note — ${formatToday()}`;
     let noteContent = '';
 
-    let hasConsent = false;
-    if (requireAIConsent) {
-      hasConsent = await requireAIConsent('Scan Text Extraction');
-    }
-
-    if (hasConsent) {
-      setOcrProcessingNote(true);
-      try {
-        if (scannedNotePages.length === 1) {
-          const ocrResult = await extractTextFromImage(scannedNotePages[0].base64, scannedNotePages[0].mimeType);
-          if (ocrResult.success && ocrResult.text.trim().length > 0) {
-            noteTitle = ocrResult.title;
-            noteContent = ocrResult.text;
-          }
-        } else {
-          const ocrResult = await extractTextFromMultipleImages(
-            scannedNotePages.map(p => ({ base64: p.base64, mimeType: p.mimeType }))
-          );
-          if (ocrResult.success && ocrResult.text.trim().length > 0) {
-            noteTitle = ocrResult.title;
-            noteContent = ocrResult.text;
-          }
-        }
-      } catch (ocrErr) {
-        console.warn('OCR failed:', ocrErr);
-      }
-      setOcrProcessingNote(false);
-
-      if (!noteContent.trim()) {
-        noteContent = 'OCR could not extract text from these images. The scanned images are saved.';
-        Alert.alert('OCR Notice', 'Could not extract text from the images. The scan has been saved, but you may want to re-scan with clearer text.');
-      }
-    } else {
-      noteContent = 'Turn on AI features in Profile to extract text.';
-    }
-
-    const scanName = `Scan_${Date.now()}.jpg`;
-    const wordCount = noteContent.trim().split(/\s+/).filter(Boolean).length;
-    const readTime = Math.max(1, Math.ceil(wordCount / 180));
-
-    // Upload first page image to private 'notes' bucket so owner and classmates can view it
-    let storagePath = scannedNotePages[0].uri;
     try {
-      const uploadedPath = await uploadScanImage(scannedNotePages[0].uri, `note_${Date.now()}`);
-      if (uploadedPath) {
-        storagePath = uploadedPath;
-      }
-    } catch (e) {
-      console.log('Note image upload failed, using local URI:', e);
-    }
-
-    // Save as file in class files tab (stores private storage path)
-    const file = {
-      id: Date.now(),
-      name: scanName,
-      date: formatToday(),
-      thumbnail: storagePath,
-      pages: scannedNotePages.length,
-      size: '1.0MB',
-      readTime: `${readTime} Min Read`,
-      previewTitle: noteTitle,
-      previewText: noteContent,
-      source: 'camera' as const,
-    };
-
-    // Save as note in the target unit/subUnit
-    const updatedUnits = classData.units.map((unit) =>
-      unit.id === selectedUnit.id
-        ? {
-          ...unit,
-          subUnits: unit.subUnits.map((sub) =>
-            sub.id === activeSubUnitId
-              ? {
-                ...sub,
-                notes: [
-                  ...sub.notes,
-                  {
-                    id: Date.now() + 1,
-                    title: noteTitle,
-                    author: userName || 'You',
-                    date: formatToday(),
-                    pages: scannedNotePages.length,
-                    content: noteContent,
-                  },
-                ],
-              }
-              : sub
-          ),
+      if (hasConsent) {
+        setOcrProcessingNote(true);
+        try {
+          if (scannedNotePages.length === 1) {
+            const ocrResult = await extractTextFromImage(scannedNotePages[0].base64, scannedNotePages[0].mimeType);
+            if (ocrResult.success && ocrResult.text.trim().length > 0) {
+              noteTitle = ocrResult.title;
+              noteContent = ocrResult.text;
+            }
+          } else {
+            const ocrResult = await extractTextFromMultipleImages(
+              scannedNotePages.map(p => ({ base64: p.base64, mimeType: p.mimeType }))
+            );
+            if (ocrResult.success && ocrResult.text.trim().length > 0) {
+              noteTitle = ocrResult.title;
+              noteContent = ocrResult.text;
+            }
+          }
+        } catch (ocrErr) {
+          console.warn('OCR failed:', ocrErr);
         }
-        : unit
-    );
+        setOcrProcessingNote(false);
 
-    const updatedClass = {
-      ...classData,
-      units: updatedUnits,
-      files: [file, ...classData.files],
-      documents: classData.documents + 1,
-    };
+        if (!noteContent.trim()) {
+          noteContent = 'OCR could not extract text from these images. The scanned images are saved.';
+          Alert.alert('OCR Notice', 'Could not extract text from the images. The scan has been saved, but you may want to re-scan with clearer text.');
+        }
+      } else {
+        noteContent = 'Turn on AI features in Profile to extract text.';
+      }
 
-    onUpdateClass(updatedClass);
-    setSelectedUnit(updatedUnits.find((u) => u.id === selectedUnit.id) || selectedUnit);
-    setIsScanningNote(false);
-    setOcrProcessingNote(false);
-    setScannedNotePages([]);
+      const scanName = `Scan_${Date.now()}.jpg`;
+      const wordCount = noteContent.trim().split(/\s+/).filter(Boolean).length;
+      const readTime = Math.max(1, Math.ceil(wordCount / 180));
+
+      // Upload first page image to private 'notes' bucket so owner and classmates can view it
+      let storagePath = scannedNotePages[0].uri;
+      try {
+        const uploadedPath = await uploadScanImage(scannedNotePages[0].uri, `note_${Date.now()}`);
+        if (uploadedPath) {
+          storagePath = uploadedPath;
+        }
+      } catch (e) {
+        console.log('Note image upload failed, using local URI:', e);
+      }
+
+      // Save as file in class files tab (stores private storage path)
+      const file = {
+        id: Date.now(),
+        name: scanName,
+        date: formatToday(),
+        thumbnail: storagePath,
+        pages: scannedNotePages.length,
+        size: '1.0MB',
+        readTime: `${readTime} Min Read`,
+        previewTitle: noteTitle,
+        previewText: noteContent,
+        source: 'camera' as const,
+      };
+
+      // Save as note in the target unit/subUnit
+      const updatedUnits = classData.units.map((unit) =>
+        unit.id === selectedUnit.id
+          ? {
+            ...unit,
+            subUnits: unit.subUnits.map((sub) =>
+              sub.id === activeSubUnitId
+                ? {
+                  ...sub,
+                  notes: [
+                    ...sub.notes,
+                    {
+                      id: Date.now() + 1,
+                      title: noteTitle,
+                      author: userName || 'You',
+                      date: formatToday(),
+                      pages: scannedNotePages.length,
+                      content: noteContent,
+                    },
+                  ],
+                }
+                : sub
+            ),
+          }
+          : unit
+      );
+
+      const updatedClass = {
+        ...classData,
+        units: updatedUnits,
+        files: [file, ...classData.files],
+        documents: classData.documents + 1,
+      };
+
+      onUpdateClass(updatedClass);
+      setSelectedUnit(updatedUnits.find((u) => u.id === selectedUnit.id) || selectedUnit);
+      setScannedNotePages([]);
+    } finally {
+      setIsScanningNote(false);
+      setOcrProcessingNote(false);
+    }
   };
 
   const pickNoteFromPhone = async () => {

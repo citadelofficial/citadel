@@ -88,8 +88,6 @@ export default function App() {
   const [blockedUserIds, setBlockedUserIds] = useState<Set<string>>(new Set());
 
   // Apple 5.1.2(i) AI Disclosure & Consent
-  const [showAIConsentModal, setShowAIConsentModal] = useState(false);
-  const aiConsentResolverRef = useRef<((value: boolean) => void) | null>(null);
   const aiDeclinedThisSessionRef = useRef(false);
 
   // Apple 5.1.4 Age gate for social logins
@@ -156,7 +154,7 @@ export default function App() {
         setClassInvites([]);
         setBlockedUserIds(new Set());
         setPendingSocialUser(null);
-        setShowAIConsentModal(false);
+        aiDeclinedThisSessionRef.current = false;
         dataLoadedRef.current = false;
         setCurrentScreen('onboarding');
       }
@@ -416,33 +414,41 @@ export default function App() {
       });
     }
 
-    // 3. Never asked, or asked in an earlier session: show AI consent sheet
+    // 3. Never asked, or asked in an earlier session: use native Alert (renders above any RN Modal)
     return new Promise<boolean>((resolve) => {
-      aiConsentResolverRef.current = resolve;
-      setShowAIConsentModal(true);
+      Alert.alert(
+        'Citadel AI Features',
+        "Citadel uses Google Gemini for smart study features like summaries, quizzes, and text from scans. The notes and images you choose are sent to Google's AI services only to create your result.",
+        [
+          {
+            text: 'Not Now',
+            style: 'cancel',
+            onPress: () => {
+              aiDeclinedThisSessionRef.current = true;
+              resolve(false);
+            },
+          },
+          {
+            text: 'Allow',
+            onPress: async () => {
+              const now = new Date().toISOString();
+              setUserData((prev) => ({ ...prev, aiConsentAt: now }));
+              aiDeclinedThisSessionRef.current = false;
+              if (session?.user?.id) {
+                try {
+                  await supabase.from('profiles').update({ ai_consent_at: now }).eq('id', session.user.id);
+                } catch {}
+              }
+              resolve(true);
+            },
+          },
+        ],
+        { cancelable: false }
+      );
     });
   }, [userData.aiConsentAt, session?.user?.id]);
 
   const requestAIConsent = requireAIConsent;
-
-  const handleAcceptAIConsent = async () => {
-    setShowAIConsentModal(false);
-    aiDeclinedThisSessionRef.current = false;
-    const now = new Date().toISOString();
-    setUserData((prev) => ({ ...prev, aiConsentAt: now }));
-    if (session?.user?.id) {
-      await supabase.from('profiles').update({ ai_consent_at: now }).eq('id', session.user.id);
-    }
-    aiConsentResolverRef.current?.(true);
-    aiConsentResolverRef.current = null;
-  };
-
-  const handleDeclineAIConsent = () => {
-    setShowAIConsentModal(false);
-    aiDeclinedThisSessionRef.current = true;
-    aiConsentResolverRef.current?.(false);
-    aiConsentResolverRef.current = null;
-  };
 
   const CURRENT_YEAR = new Date().getFullYear();
   const MAX_ALLOWED_BIRTH_YEAR = CURRENT_YEAR - 13;
@@ -1823,41 +1829,6 @@ export default function App() {
           </TouchableOpacity>
         )}
 
-        {/* Apple 5.1.2(i) AI Disclosure and Consent Modal */}
-        <Modal visible={showAIConsentModal} transparent animationType="fade">
-          <View style={styles.modalBackdrop}>
-            <View style={styles.aiConsentCard}>
-              <View style={styles.aiConsentIconCircle}>
-                <Ionicons name="sparkles" size={28} color={colors.maroon} />
-              </View>
-              <Text style={styles.aiConsentTitle}>Citadel AI Features</Text>
-              <Text style={styles.aiConsentBody}>
-                Citadel uses Google Gemini to provide smart study features such as summarizing your class notes, generating practice quizzes, and extracting text from scans.
-                {'\n\n'}
-                Your notes and scan images are sent securely to Google's AI services solely to generate these study materials and are not used to train AI models without consent.
-              </Text>
-              <View style={styles.aiConsentButtons}>
-                <TouchableOpacity
-                  style={[styles.aiConsentBtn, styles.aiConsentBtnSecondary]}
-                  onPress={handleDeclineAIConsent}
-                  accessibilityRole="button"
-                  accessibilityLabel="Not now"
-                >
-                  <Text style={styles.aiConsentBtnTextSecondary}>Not Now</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.aiConsentBtn, styles.aiConsentBtnPrimary]}
-                  onPress={handleAcceptAIConsent}
-                  accessibilityRole="button"
-                  accessibilityLabel="Allow AI features"
-                >
-                  <Text style={styles.aiConsentBtnTextPrimary}>Allow</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </View>
-        </Modal>
-
         {/* Apple 5.1.4 Age Gate & Terms for Social Sign-in Users */}
         <Modal visible={pendingSocialUser !== null} transparent animationType="slide">
           <View style={styles.modalBackdrop}>
@@ -1990,18 +1961,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 24,
   },
-  aiConsentCard: {
-    backgroundColor: '#FAF5EE',
-    borderRadius: 24,
-    padding: 24,
-    width: '100%',
-    maxWidth: 380,
-    alignItems: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowRadius: 20,
-    elevation: 8,
-  },
   aiConsentIconCircle: {
     width: 60,
     height: 60,
@@ -2017,42 +1976,6 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     marginBottom: 12,
     textAlign: 'center',
-  },
-  aiConsentBody: {
-    fontSize: 14,
-    fontFamily: fonts.regular,
-    color: colors.textSecondary,
-    lineHeight: 20,
-    textAlign: 'center',
-    marginBottom: 24,
-  },
-  aiConsentButtons: {
-    flexDirection: 'row',
-    gap: 12,
-    width: '100%',
-  },
-  aiConsentBtn: {
-    flex: 1,
-    paddingVertical: 14,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  aiConsentBtnSecondary: {
-    backgroundColor: '#EAE0D5',
-  },
-  aiConsentBtnPrimary: {
-    backgroundColor: colors.maroon,
-  },
-  aiConsentBtnTextSecondary: {
-    fontSize: 15,
-    fontFamily: fonts.medium,
-    color: colors.textPrimary,
-  },
-  aiConsentBtnTextPrimary: {
-    fontSize: 15,
-    fontFamily: fonts.bold,
-    color: '#FFF',
   },
   ageGateCard: {
     backgroundColor: '#FAF5EE',
