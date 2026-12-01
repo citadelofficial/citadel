@@ -26,6 +26,8 @@ import { getNoteSignedUrls, deleteNoteFiles } from '../lib/storage';
 import { supabase } from '../lib/supabase';
 import type { ClassData, FileData, UnitData } from '../types';
 
+const EMPTY_FILES: FileData[] = [];
+
 interface Props {
   classes: ClassData[];
   initialClassId: string;
@@ -109,7 +111,7 @@ export function FilesScreen({
 
   const currentClass = classes[activeTab] || classes[0];
   const classAccent = currentClass?.color || colors.maroon;
-  const files = currentClass?.files || [];
+  const files = useMemo(() => currentClass?.files ?? EMPTY_FILES, [currentClass?.files]);
 
   // AI-generated summary state
   const [aiSummaryBullets, setAiSummaryBullets] = useState<string[]>([]);

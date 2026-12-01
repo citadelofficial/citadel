@@ -67,6 +67,7 @@ const AP_PRACTICE_DIFFICULTIES = [
   { value: 'hard', label: 'Hard' },
 ] as const;
 type APPracticeDifficulty = typeof AP_PRACTICE_DIFFICULTIES[number]['value'];
+const EMPTY_AP_UNITS: never[] = [];
 
 function makeCustomCode(title: string) {
   const prefix =
@@ -127,7 +128,7 @@ export function CourseDetailScreen({
   const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
   const classAccent = classData.color || colors.maroon;
   const apCourseFramework = useMemo(() => getAPCourseFramework(classData.title), [classData.title]);
-  const apPracticeUnits = apCourseFramework?.units || [];
+  const apPracticeUnits = useMemo(() => apCourseFramework?.units ?? EMPTY_AP_UNITS, [apCourseFramework]);
   const isAPClass = !!apCourseFramework || /^AP\b/i.test(classData.title.trim()) || /AP Class/i.test(classData.description);
   const themeColorChoices = [
     { hex: colors.maroon, label: 'Maroon' },
@@ -463,7 +464,10 @@ export function CourseDetailScreen({
   } : null;
 
   useEffect(() => {
-    setAPPracticeUnitIds(apPracticeUnits.map((unit) => unit.id));
+    setAPPracticeUnitIds((prev) => {
+      const next = apPracticeUnits.map((unit) => unit.id);
+      return prev.length === next.length && prev.every((id, i) => id === next[i]) ? prev : next;
+    });
   }, [apPracticeUnits, classData.id]);
 
   const addQuiz = async () => {
