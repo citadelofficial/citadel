@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import {
   View,
@@ -32,8 +32,8 @@ import { FormattedText } from '../components/FormattedText';
 import AIWorkingSteps, { AIRotatingStepRow } from '../components/AIWorkingSteps';
 import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
-import { SwipeableRow } from '../components/SwipeableRow';
 import { EdgeSwipeBack } from '../components/EdgeSwipeBack';
+import { SwipeBackUnderlay } from '../components/SwipeBackUnderlay';
 import { tap, select, success, warning, error } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import { friendsDirectory } from '../data/friends';
@@ -59,6 +59,7 @@ interface Props {
   onRequestAIConsent?: (featureName?: string) => Promise<boolean>;
   requireAIConsent?: (featureName?: string) => Promise<boolean>;
   hasAIConsent?: boolean;
+  backSwipeProgress?: Animated.Value;
   tutorialStep?: number;
   onTutorialNext?: () => void;
   onTutorialBack?: () => void;
@@ -124,6 +125,7 @@ export function CourseDetailScreen({
   onRequestAIConsent,
   requireAIConsent: requireAIConsentProp,
   hasAIConsent = false,
+  backSwipeProgress,
   tutorialStep = 0,
   onTutorialNext = () => { },
   onTutorialBack = () => { },
@@ -131,7 +133,7 @@ export function CourseDetailScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const scrollY = useRef(new Animated.Value(0)).current;
-  const openSwipeCloseRef = useRef<(() => void) | null>(null);
+  const unitBackX = useRef(new Animated.Value(0)).current;
   const [reduceTransparency, setReduceTransparency] = useState(false);
   const [darkStatusBar, setDarkStatusBar] = useState(false);
   const darkStatusBarRef = useRef(false);
@@ -2244,12 +2246,22 @@ export function CourseDetailScreen({
     !autoSortResults &&
     !pickingImage;
 
-  if (selectedUnit) {
+  useLayoutEffect(() => {
+    unitBackX.setValue(0);
+  }, [selectedUnit, unitBackX]);
+
+  const renderUnitView = () => {
+    if (!selectedUnit) return null;
     const mergeCandidates = selectedUnit.subUnits.find((sub) => sub.id === activeSubUnitId)?.notes || [];
 
     return (
-      <EdgeSwipeBack onBack={() => setSelectedUnit(null)} enabled={edgeSwipeEnabled}>
+      <EdgeSwipeBack
+        onBack={() => setSelectedUnit(null)}
+        progress={unitBackX}
+        enabled={edgeSwipeEnabled}
+      >
         <View style={styles.container}>
+        <StatusBar style="dark" />
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic">
           <View style={styles.unitHeader}>
             <TouchableOpacity onPress={() => setSelectedUnit(null)} style={styles.backBtn}>
@@ -3650,23 +3662,25 @@ export function CourseDetailScreen({
             </View>
           </View>
         )}
-      </View >
+      </View>
       </EdgeSwipeBack>
     );
-  }
+  };
 
   return (
-    <EdgeSwipeBack onBack={onBack} enabled={edgeSwipeEnabled}>
-    <View style={styles.container}>
-      <StatusBar style={darkStatusBar ? 'dark' : 'light'} />
-      <Animated.ScrollView
-        style={styles.scroll}
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: 100 }]}
-        showsVerticalScrollIndicator={false}
-        onScrollBeginDrag={() => {
-          openSwipeCloseRef.current?.();
-          openSwipeCloseRef.current = null;
-        }}
+    <View style={{ flex: 1 }}>
+      <SwipeBackUnderlay progress={unitBackX} active={!!selectedUnit}>
+        <EdgeSwipeBack
+          onBack={onBack}
+          progress={backSwipeProgress}
+          enabled={edgeSwipeEnabled && !selectedUnit}
+        >
+          <View style={styles.container} pointerEvents={selectedUnit ? 'none' : 'auto'}>
+            {!selectedUnit && <StatusBar style={darkStatusBar ? 'dark' : 'light'} />}
+            <Animated.ScrollView
+              style={styles.scroll}
+              contentContainerStyle={[styles.scrollContent, { paddingBottom: 100 }]}
+              showsVerticalScrollIndicator={false}
         onScroll={Animated.event(
           [{ nativeEvent: { contentOffset: { y: scrollY } } }],
           { useNativeDriver: true }
@@ -4048,66 +4062,49 @@ export function CourseDetailScreen({
                     </TouchableOpacity>
 
                     {/* Unit info card */}
-                    <SwipeableRow
-                      style={{ flex: 1, marginBottom: 8 }}
-                      borderRadius={18}
-                      onDelete={() => deleteUnit(unit.id)}
-                      onOpen={(closeFn) => {
-                        if (openSwipeCloseRef.current && openSwipeCloseRef.current !== closeFn) {
-                          openSwipeCloseRef.current();
-                        }
-                        openSwipeCloseRef.current = closeFn;
-                      }}
-                      onClose={() => {
-                        // Cleared lazily if replaced or scrolled
-                      }}
-                    >
-                      <TouchableOpacity
-                        style={[styles.flightInfo, { marginBottom: 0 }]}
-                        onPress={() => setSelectedUnit(unit)}
-                        activeOpacity={0.7}
-                        delayLongPress={350}
-                        onLongPress={
-                          Platform.OS === 'ios'
-                            ? () => {
-                                openSwipeCloseRef.current?.();
-                                openSwipeCloseRef.current = null;
-                                select();
-                                ActionSheetIOS.showActionSheetWithOptions(
-                                  {
-                                    title: unit.title,
-                                    options: ['Rename', 'Delete', 'Cancel'],
-                                    destructiveButtonIndex: 1,
-                                    cancelButtonIndex: 2,
-                                  },
-                                  (buttonIndex) => {
-                                    if (buttonIndex === 0) {
-                                      openUnitEditor(unit);
-                                    } else if (buttonIndex === 1) {
-                                      deleteUnit(unit.id);
-                                    }
+                    <TouchableOpacity
+                      style={[styles.flightInfo, { flex: 1 }]}
+                      onPress={() => setSelectedUnit(unit)}
+                      activeOpacity={0.7}
+                      delayLongPress={350}
+                      onLongPress={
+                        Platform.OS === 'ios'
+                          ? () => {
+                              select();
+                              ActionSheetIOS.showActionSheetWithOptions(
+                                {
+                                  title: unit.title,
+                                  options: ['Rename', 'Delete', 'Cancel'],
+                                  destructiveButtonIndex: 1,
+                                  cancelButtonIndex: 2,
+                                },
+                                (buttonIndex) => {
+                                  if (buttonIndex === 0) {
+                                    openUnitEditor(unit);
+                                  } else if (buttonIndex === 1) {
+                                    deleteUnit(unit.id);
                                   }
-                                );
-                              }
-                            : undefined
-                        }
-                      >
-                        <Text style={styles.flightInfoTitle}>{unit.title}</Text>
-                        <Text style={styles.flightInfoMeta}>
-                          {sectionCount} sections • {totalNotes} notes
+                                }
+                              );
+                            }
+                          : undefined
+                      }
+                    >
+                      <Text style={styles.flightInfoTitle}>{unit.title}</Text>
+                      <Text style={styles.flightInfoMeta}>
+                        {sectionCount} sections • {totalNotes} notes
+                      </Text>
+                      {/* Mini progress bar */}
+                      <View style={styles.flightProgress}>
+                        <View style={[styles.flightProgressFill, { width: `${Math.round(unitProg * 100)}%`, backgroundColor: classAccent }]} />
+                      </View>
+                      <View style={styles.flightInfoBottom}>
+                        <Text maxFontSizeMultiplier={1.4} style={[styles.flightInfoDays, { color: isCurrentUnit ? classAccent : colors.textSecondary }]}>
+                          {unit.daysLeft > 0 ? `${unit.daysLeft}d left` : 'TBD'}
                         </Text>
-                        {/* Mini progress bar */}
-                        <View style={styles.flightProgress}>
-                          <View style={[styles.flightProgressFill, { width: `${Math.round(unitProg * 100)}%`, backgroundColor: classAccent }]} />
-                        </View>
-                        <View style={styles.flightInfoBottom}>
-                          <Text maxFontSizeMultiplier={1.4} style={[styles.flightInfoDays, { color: isCurrentUnit ? classAccent : colors.textSecondary }]}>
-                            {unit.daysLeft > 0 ? `${unit.daysLeft}d left` : 'TBD'}
-                          </Text>
-                          <Text style={styles.flightInfoExam}>{unit.examDate}</Text>
-                        </View>
-                      </TouchableOpacity>
-                    </SwipeableRow>
+                        <Text style={styles.flightInfoExam}>{unit.examDate}</Text>
+                      </View>
+                    </TouchableOpacity>
                   </View>
                 );
               })}
@@ -5094,8 +5091,15 @@ export function CourseDetailScreen({
           </View>
         </View>
       </View>
+          </View>
+        </EdgeSwipeBack>
+      </SwipeBackUnderlay>
+      {selectedUnit && (
+        <View style={StyleSheet.absoluteFill}>
+          {renderUnitView()}
+        </View>
+      )}
     </View>
-    </EdgeSwipeBack>
   );
 }
 

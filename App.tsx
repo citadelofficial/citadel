@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
-import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Share, AppState, Modal, ScrollView } from 'react-native';
+import { Animated, View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Share, AppState, Modal, ScrollView } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useFonts, SpaceGrotesk_400Regular, SpaceGrotesk_500Medium, SpaceGrotesk_600SemiBold, SpaceGrotesk_700Bold } from '@expo-google-fonts/space-grotesk';
 import { InstrumentSerif_400Regular } from '@expo-google-fonts/instrument-serif';
@@ -17,9 +17,10 @@ import { ProfileScreen } from './src/screens/ProfileScreen';
 import { PersonProfileScreen } from './src/screens/PersonProfileScreen';
 import { InfoPageScreen } from './src/screens/InfoPageScreen';
 import { SchoolScreen } from './src/screens/SchoolScreen';
-import { NativeTabs, isTabScreen } from './src/components/NativeTabs';
+import { NativeTabs, isTabScreen, type TabScreen } from './src/components/NativeTabs';
 import { ShortSheet } from './src/components/ShortSheet';
 import { EdgeSwipeBack } from './src/components/EdgeSwipeBack';
+import { SwipeBackUnderlay } from './src/components/SwipeBackUnderlay';
 import type { Screen, FriendData, ClassInvite } from './src/types';
 import type { UserData, ClassData, FileData, UnitData } from './src/types';
 import { defaultClasses } from './src/data/defaultClasses';
@@ -87,6 +88,13 @@ export default function App() {
   const [authInitialized, setAuthInitialized] = useState(false);
   const [tutorialStep, setTutorialStep] = useState(0);
   const pendingTutorialRef = useRef(false);
+  const classBackX = useRef(new Animated.Value(0)).current;
+  const pageBackX = useRef(new Animated.Value(0)).current;
+
+  useLayoutEffect(() => {
+    classBackX.setValue(0);
+    pageBackX.setValue(0);
+  }, [currentScreen, classBackX, pageBackX]);
 
   // Apple 1.2 & 5.1.1(v) Blocked users
   const [blockedUserIds, setBlockedUserIds] = useState<Set<string>>(new Set());
@@ -1559,6 +1567,170 @@ export default function App() {
     [classInvites, blockedUserIds]
   );
 
+  const isAuthOrSplash =
+    currentScreen === 'splash' ||
+    currentScreen === 'onboarding' ||
+    currentScreen === 'signin';
+  const isPushed = !isAuthOrSplash && !isTabScreen(currentScreen);
+
+  const baseTab: TabScreen = useMemo(() => {
+    if (isTabScreen(currentScreen)) return currentScreen;
+    for (let i = navigationHistory.length - 1; i >= 0; i--) {
+      const entry = navigationHistory[i];
+      if (isTabScreen(entry)) return entry;
+    }
+    return 'home';
+  }, [currentScreen, navigationHistory]);
+
+  const previousPushedScreen: Screen | null = useMemo(() => {
+    if (!isPushed || navigationHistory.length === 0) return null;
+    const prev = navigationHistory[navigationHistory.length - 1];
+    if (
+      isTabScreen(prev) ||
+      prev === 'splash' ||
+      prev === 'onboarding' ||
+      prev === 'signin'
+    ) {
+      return null;
+    }
+    return prev;
+  }, [isPushed, navigationHistory]);
+
+  const renderPushedPage = (screen: Screen, interactive = true) => {
+    const baseEnabled =
+      interactive &&
+      tutorialStep === 0 &&
+      pendingSocialUser === null &&
+      !showSocialBirthYearPicker;
+
+    if (screen === 'profile') {
+      return (
+        <EdgeSwipeBack
+          onBack={goBack}
+          progress={interactive ? pageBackX : undefined}
+          enabled={baseEnabled}
+        >
+          <ProfileScreen
+            userData={userData}
+            onUpdateProfile={handleUpdateProfile}
+            onBack={goBack}
+            onLogout={handleLogout}
+            classes={classes}
+            friends={activeFriends}
+            onPersonOpen={(person) => openPersonProfile(person)}
+            onInfoPage={openInfoPage}
+            onShareApp={handleShareApp}
+            onReplayTutorial={replayTutorial}
+            session={session}
+            onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
+          />
+        </EdgeSwipeBack>
+      );
+    }
+
+    if (screen === 'person-profile' && selectedPerson) {
+      return (
+        <EdgeSwipeBack
+          onBack={goBack}
+          progress={interactive ? pageBackX : undefined}
+          enabled={baseEnabled && !personModalOpen}
+        >
+          <PersonProfileScreen
+            person={selectedPerson}
+            onBack={goBack}
+            onChat={() => {
+              setPendingChatFriendId(selectedPerson.id);
+              navigateTo('friends');
+            }}
+            classes={classes}
+            isFriend={activeFriends.some(f => f.id === selectedPerson.id)}
+            onBlockUser={handleBlockUser}
+            onModalChange={setPersonModalOpen}
+            onAddFriend={async (personId) => {
+              if (!session?.user?.id) return;
+              // Look up the person's username to use the proper send request flow
+              const { data: targetProfile } = await supabase
+                .from('profiles')
+                .select('username, display_name')
+                .eq('id', personId)
+                .single();
+              if (targetProfile?.username) {
+                const result = await handleSendRequest(targetProfile.username);
+                if (result.success) success(); else hapticError();
+                Alert.alert(
+                  result.success ? 'Request Sent!' : 'Could Not Send',
+                  result.message
+                );
+              } else {
+                // Fallback: direct insert
+                const { error } = await supabase.from('friend_requests').insert({
+                  from_user_id: session.user.id,
+                  to_user_id: personId,
+                });
+                if (error) {
+                  hapticError();
+                  Alert.alert('Error', error.code === '23505' ? 'Friend request already sent.' : 'Could not send request. Please try again.');
+                } else {
+                  success();
+                  Alert.alert('Request Sent!', 'Your friend request has been sent.');
+                }
+              }
+            }}
+            onRemoveFriend={async (personId) => {
+              if (!session?.user?.id) return;
+              warning();
+              await supabase.from('friends').delete().eq('user_id', session.user.id).eq('friend_id', personId);
+              await supabase.from('friends').delete().eq('user_id', personId).eq('friend_id', session.user.id);
+              await loadFriends(session.user.id);
+              Alert.alert('Removed', 'Friend has been removed.');
+            }}
+            onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
+            onSendClassInvite={(toUserId: string, cls: ClassData[]) => handleSendClassInvite(toUserId, cls)}
+            session={session}
+          />
+        </EdgeSwipeBack>
+      );
+    }
+
+    if (screen === 'info-page') {
+      return (
+        <EdgeSwipeBack
+          onBack={goBack}
+          progress={interactive ? pageBackX : undefined}
+          enabled={baseEnabled}
+        >
+          <InfoPageScreen
+            page={activeInfoPage}
+            onBack={goBack}
+            supportEmail={SUPPORT_EMAIL}
+          />
+        </EdgeSwipeBack>
+      );
+    }
+
+    if (screen === 'school') {
+      return (
+        <EdgeSwipeBack
+          onBack={goBack}
+          progress={interactive ? pageBackX : undefined}
+          enabled={baseEnabled}
+        >
+          <SchoolScreen
+            schoolName={selectedSchool}
+            onBack={goBack}
+            onPersonOpen={(person) => openPersonProfile(person)}
+            classes={classes}
+            currentUserId={session?.user?.id || null}
+            onAddClass={handleAddClass}
+            onCourseOpen={handleOpenCourse}
+          />
+        </EdgeSwipeBack>
+      );
+    }
+
+    return null;
+  };
+
   if (!fontsLoaded || !authInitialized) {
     return (
       <View style={styles.loadingContainer}>
@@ -1588,271 +1760,185 @@ export default function App() {
             supportEmail={SUPPORT_EMAIL}
           />
         )}
-        {isTabScreen(currentScreen) && (
-          <NativeTabs
-            currentScreen={currentScreen}
-            unreadMessageCount={unreadMessageCount}
-            tutorialStep={tutorialStep}
-            onHome={() => {
-              setInitialFileId(null);
-              if (currentScreen === 'course-detail') {
-                goBack();
-              } else if (currentScreen !== 'home') {
-                navigateToRoot('home');
-              }
-            }}
-            onScan={() => {
-              setInitialFileId(null);
-              openScan();
-            }}
-            onPeople={() => {
-              setInitialFileId(null);
-              openFriends();
-            }}
-            onFiles={() => openFiles()}
-            renderTabContent={(key) => {
-              if (key === 'home') {
-                if (currentScreen === 'course-detail' && selectedClass) {
-                  return (
-                    <CourseDetailScreen
-                      classData={selectedClass}
-                      onBack={goBack}
-                      onUpdateClass={handleUpdateClass}
-                      onPersonOpen={(name) => openPersonByName(name)}
-                      unitProgress={unitProgress}
-                      onUpdateProgress={handleUpdateProgress}
-                      userName={userData.name}
-                      onSendClassInvite={(toUserId: string, cls: ClassData[]) => handleSendClassInvite(toUserId, cls)}
-                      pendingScanNote={pendingScanNote}
-                      onClearPendingScanNote={() => setPendingScanNote(null)}
-                      onRequestAIConsent={requestAIConsent}
-                      requireAIConsent={requireAIConsent}
-                      hasAIConsent={!!userData.aiConsentAt}
-                      tutorialStep={tutorialStep}
-                      onTutorialNext={advanceTutorial}
-                      onTutorialBack={retreatTutorial}
-                      onTutorialSkip={endTutorial}
-                    />
-                  );
-                }
-                return (
-                  <HomeScreen
-                    onCourseOpen={handleOpenCourse}
-                    onFilesOpen={openFiles}
-                    onScanOpen={openScan}
-                    onFriendsOpen={openFriends}
-                    onProfileOpen={() => navigateTo('profile')}
-                    userName={userData.name}
-                    profilePicture={userData.profilePicture}
-                    grade={userData.grade}
-                    school={userData.primarySchool}
-                    schools={userData.schools}
-                    onUpdateProfile={handleUpdateProfile}
-                    classes={classes}
-                    onAddClass={handleAddClass}
-                    onRemoveClass={handleRemoveClass}
-                    onUpdateClass={handleUpdateClass}
-                    shortcuts={shortcuts}
-                    onUpdateShortcuts={handleUpdateShortcuts}
-                    onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
-                    classInvites={classInvites}
-                    onAcceptClassInvite={handleAcceptClassInvite}
-                    onDeclineClassInvite={handleDeclineClassInvite}
-                    tutorialStep={tutorialStep}
-                    onTutorialNext={advanceTutorial}
-                    onTutorialBack={retreatTutorial}
-                    onTutorialSkip={endTutorial}
-                    friendsCount={activeFriends.length}
-                  />
-                );
-              }
-              if (key === 'files') {
-                return (
-                  <FilesScreen
-                    classes={classes}
-                    initialClassId={selectedClassId}
-                    initialFileId={initialFileId}
-                    onBack={() => { setInitialFileId(null); goBack(); }}
-                    onScan={() => { setInitialFileId(null); openScan(); }}
-                    onUpdateClass={handleUpdateClass}
-                    onRequestAIConsent={requestAIConsent}
-                    requireAIConsent={requireAIConsent}
-                    hasAIConsent={!!userData.aiConsentAt}
-                    tutorialStep={tutorialStep}
-                    onTutorialNext={advanceTutorial}
-                    onTutorialBack={retreatTutorial}
-                    onTutorialSkip={endTutorial}
-                  />
-                );
-              }
-              if (key === 'scan') {
-                return (
-                  <ScanScreen
-                    onHome={() => navigateToRoot('home')}
-                    classes={classes}
-                    onSaveScan={handleSaveScan}
-                    onAutoSort={handleAutoSort}
-                    onAddClass={handleAddClass}
-                    onOpenFile={(classId, fileId) => openFiles(classId, fileId)}
-                    userName={userData.name}
-                    onRequestAIConsent={requestAIConsent}
-                    requireAIConsent={requireAIConsent}
-                    hasAIConsent={!!userData.aiConsentAt}
-                    tutorialStep={tutorialStep}
-                    onTutorialNext={advanceTutorial}
-                    onTutorialBack={retreatTutorial}
-                    onTutorialSkip={endTutorial}
-                  />
-                );
-              }
-              return (
-                <FriendsScreen
-                  profilePicture={userData.profilePicture}
-                  userName={userData.name}
-                  userUsername={userData.username}
-                  onPersonOpen={(person) => openPersonProfile(person)}
-                  onProfileOpen={() => navigateTo('profile')}
-                  friends={activeFriends}
-                  friendRequests={activeFriendRequests}
-                  onSendRequest={handleSendRequest}
-                  onAcceptRequest={handleAcceptRequest}
-                  onDeclineRequest={handleDeclineRequest}
-                  onCancelRequest={handleCancelRequest}
-                  classes={classes}
-                  userSchool={userData.primarySchool}
-                  userSchools={userData.schools}
-                  onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
-                  classInvites={activeClassInvites}
-                  onAcceptClassInvite={handleAcceptClassInvite}
-                  onDeclineClassInvite={handleDeclineClassInvite}
-                  onRefreshFriends={handleRefreshFriends}
-                  onBlockUser={handleBlockUser}
-                  initialChatFriendId={pendingChatFriendId}
-                  onClearInitialChat={() => setPendingChatFriendId(null)}
+        {!isAuthOrSplash && (
+          <View style={{ flex: 1 }}>
+            <SwipeBackUnderlay
+              progress={pageBackX}
+              active={isPushed && !previousPushedScreen}
+            >
+              <View style={{ flex: 1 }} pointerEvents={isPushed ? 'none' : 'auto'}>
+                <NativeTabs
+                  currentScreen={baseTab}
+                  unreadMessageCount={unreadMessageCount}
                   tutorialStep={tutorialStep}
-                  onTutorialNext={advanceTutorial}
-                  onTutorialBack={retreatTutorial}
-                  onTutorialSkip={endTutorial}
-                  onTutorialFinish={endTutorial}
+                  onHome={() => {
+                    setInitialFileId(null);
+                    if (currentScreen === 'course-detail') {
+                      goBack();
+                    } else if (currentScreen !== 'home') {
+                      navigateToRoot('home');
+                    }
+                  }}
+                  onScan={() => {
+                    setInitialFileId(null);
+                    openScan();
+                  }}
+                  onPeople={() => {
+                    setInitialFileId(null);
+                    openFriends();
+                  }}
+                  onFiles={() => openFiles()}
+                  renderTabContent={(key) => {
+                    if (key === 'home') {
+                      const courseOpen = currentScreen === 'course-detail' && !!selectedClass;
+                      return (
+                        <View style={{ flex: 1 }}>
+                          <SwipeBackUnderlay progress={classBackX} active={courseOpen}>
+                            <View style={{ flex: 1 }} pointerEvents={courseOpen ? 'none' : 'auto'}>
+                              <HomeScreen
+                                onCourseOpen={handleOpenCourse}
+                                onFilesOpen={openFiles}
+                                onScanOpen={openScan}
+                                onFriendsOpen={openFriends}
+                                onProfileOpen={() => navigateTo('profile')}
+                                userName={userData.name}
+                                profilePicture={userData.profilePicture}
+                                grade={userData.grade}
+                                school={userData.primarySchool}
+                                schools={userData.schools}
+                                onUpdateProfile={handleUpdateProfile}
+                                classes={classes}
+                                onAddClass={handleAddClass}
+                                onRemoveClass={handleRemoveClass}
+                                onUpdateClass={handleUpdateClass}
+                                shortcuts={shortcuts}
+                                onUpdateShortcuts={handleUpdateShortcuts}
+                                onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
+                                classInvites={classInvites}
+                                onAcceptClassInvite={handleAcceptClassInvite}
+                                onDeclineClassInvite={handleDeclineClassInvite}
+                                tutorialStep={tutorialStep}
+                                onTutorialNext={advanceTutorial}
+                                onTutorialBack={retreatTutorial}
+                                onTutorialSkip={endTutorial}
+                                friendsCount={activeFriends.length}
+                              />
+                            </View>
+                          </SwipeBackUnderlay>
+                          {courseOpen && selectedClass && (
+                            <View style={StyleSheet.absoluteFill}>
+                              <CourseDetailScreen
+                                classData={selectedClass}
+                                onBack={goBack}
+                                onUpdateClass={handleUpdateClass}
+                                onPersonOpen={(name) => openPersonByName(name)}
+                                unitProgress={unitProgress}
+                                onUpdateProgress={handleUpdateProgress}
+                                userName={userData.name}
+                                onSendClassInvite={(toUserId: string, cls: ClassData[]) => handleSendClassInvite(toUserId, cls)}
+                                pendingScanNote={pendingScanNote}
+                                onClearPendingScanNote={() => setPendingScanNote(null)}
+                                onRequestAIConsent={requestAIConsent}
+                                requireAIConsent={requireAIConsent}
+                                hasAIConsent={!!userData.aiConsentAt}
+                                backSwipeProgress={classBackX}
+                                tutorialStep={tutorialStep}
+                                onTutorialNext={advanceTutorial}
+                                onTutorialBack={retreatTutorial}
+                                onTutorialSkip={endTutorial}
+                              />
+                            </View>
+                          )}
+                        </View>
+                      );
+                    }
+                    if (key === 'files') {
+                      return (
+                        <FilesScreen
+                          classes={classes}
+                          initialClassId={selectedClassId}
+                          initialFileId={initialFileId}
+                          onBack={() => { setInitialFileId(null); goBack(); }}
+                          onScan={() => { setInitialFileId(null); openScan(); }}
+                          onUpdateClass={handleUpdateClass}
+                          onRequestAIConsent={requestAIConsent}
+                          requireAIConsent={requireAIConsent}
+                          hasAIConsent={!!userData.aiConsentAt}
+                          tutorialStep={tutorialStep}
+                          onTutorialNext={advanceTutorial}
+                          onTutorialBack={retreatTutorial}
+                          onTutorialSkip={endTutorial}
+                        />
+                      );
+                    }
+                    if (key === 'scan') {
+                      return (
+                        <ScanScreen
+                          onHome={() => navigateToRoot('home')}
+                          classes={classes}
+                          onSaveScan={handleSaveScan}
+                          onAutoSort={handleAutoSort}
+                          onAddClass={handleAddClass}
+                          onOpenFile={(classId, fileId) => openFiles(classId, fileId)}
+                          userName={userData.name}
+                          onRequestAIConsent={requestAIConsent}
+                          requireAIConsent={requireAIConsent}
+                          hasAIConsent={!!userData.aiConsentAt}
+                          tutorialStep={tutorialStep}
+                          onTutorialNext={advanceTutorial}
+                          onTutorialBack={retreatTutorial}
+                          onTutorialSkip={endTutorial}
+                        />
+                      );
+                    }
+                    return (
+                      <FriendsScreen
+                        profilePicture={userData.profilePicture}
+                        userName={userData.name}
+                        userUsername={userData.username}
+                        onPersonOpen={(person) => openPersonProfile(person)}
+                        onProfileOpen={() => navigateTo('profile')}
+                        friends={activeFriends}
+                        friendRequests={activeFriendRequests}
+                        onSendRequest={handleSendRequest}
+                        onAcceptRequest={handleAcceptRequest}
+                        onDeclineRequest={handleDeclineRequest}
+                        onCancelRequest={handleCancelRequest}
+                        classes={classes}
+                        userSchool={userData.primarySchool}
+                        userSchools={userData.schools}
+                        onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
+                        classInvites={activeClassInvites}
+                        onAcceptClassInvite={handleAcceptClassInvite}
+                        onDeclineClassInvite={handleDeclineClassInvite}
+                        onRefreshFriends={handleRefreshFriends}
+                        onBlockUser={handleBlockUser}
+                        initialChatFriendId={pendingChatFriendId}
+                        onClearInitialChat={() => setPendingChatFriendId(null)}
+                        tutorialStep={tutorialStep}
+                        onTutorialNext={advanceTutorial}
+                        onTutorialBack={retreatTutorial}
+                        onTutorialSkip={endTutorial}
+                        onTutorialFinish={endTutorial}
+                      />
+                    );
+                  }}
                 />
-              );
-            }}
-          />
-        )}
-        {currentScreen === 'profile' && (
-          <EdgeSwipeBack
-            onBack={goBack}
-            enabled={tutorialStep === 0 && pendingSocialUser === null && !showSocialBirthYearPicker}
-          >
-            <ProfileScreen
-              userData={userData}
-              onUpdateProfile={handleUpdateProfile}
-              onBack={goBack}
-              onLogout={handleLogout}
-              classes={classes}
-              friends={activeFriends}
-              onPersonOpen={(person) => openPersonProfile(person)}
-              onInfoPage={openInfoPage}
-
-              onShareApp={handleShareApp}
-              onReplayTutorial={replayTutorial}
-              session={session}
-              onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
-            />
-          </EdgeSwipeBack>
-        )}
-        {currentScreen === 'person-profile' && selectedPerson && (
-          <EdgeSwipeBack
-            onBack={goBack}
-            enabled={
-              tutorialStep === 0 &&
-              pendingSocialUser === null &&
-              !showSocialBirthYearPicker &&
-              !personModalOpen
-            }
-          >
-            <PersonProfileScreen
-              person={selectedPerson}
-              onBack={goBack}
-              onChat={() => {
-                setPendingChatFriendId(selectedPerson.id);
-                navigateTo('friends');
-              }}
-              classes={classes}
-              isFriend={activeFriends.some(f => f.id === selectedPerson.id)}
-              onBlockUser={handleBlockUser}
-              onModalChange={setPersonModalOpen}
-              onAddFriend={async (personId) => {
-                if (!session?.user?.id) return;
-                // Look up the person's username to use the proper send request flow
-                const { data: targetProfile } = await supabase
-                  .from('profiles')
-                  .select('username, display_name')
-                  .eq('id', personId)
-                  .single();
-                if (targetProfile?.username) {
-                  const result = await handleSendRequest(targetProfile.username);
-                  if (result.success) success(); else hapticError();
-                  Alert.alert(
-                    result.success ? 'Request Sent!' : 'Could Not Send',
-                    result.message
-                  );
-                } else {
-                  // Fallback: direct insert
-                  const { error } = await supabase.from('friend_requests').insert({
-                    from_user_id: session.user.id,
-                    to_user_id: personId,
-                  });
-                  if (error) {
-                    hapticError();
-                    Alert.alert('Error', error.code === '23505' ? 'Friend request already sent.' : 'Could not send request. Please try again.');
-                  } else {
-                    success();
-                    Alert.alert('Request Sent!', 'Your friend request has been sent.');
-                  }
-                }
-              }}
-              onRemoveFriend={async (personId) => {
-                if (!session?.user?.id) return;
-                warning();
-                await supabase.from('friends').delete().eq('user_id', session.user.id).eq('friend_id', personId);
-                await supabase.from('friends').delete().eq('user_id', personId).eq('friend_id', session.user.id);
-                await loadFriends(session.user.id);
-                Alert.alert('Removed', 'Friend has been removed.');
-              }}
-              onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
-              onSendClassInvite={(toUserId: string, cls: ClassData[]) => handleSendClassInvite(toUserId, cls)}
-              session={session}
-            />
-          </EdgeSwipeBack>
-        )}
-        {currentScreen === 'info-page' && (
-          <EdgeSwipeBack
-            onBack={goBack}
-            enabled={tutorialStep === 0 && pendingSocialUser === null && !showSocialBirthYearPicker}
-          >
-            <InfoPageScreen
-              page={activeInfoPage}
-              onBack={goBack}
-              supportEmail={SUPPORT_EMAIL}
-            />
-          </EdgeSwipeBack>
-        )}
-        {currentScreen === 'school' && (
-          <EdgeSwipeBack
-            onBack={goBack}
-            enabled={tutorialStep === 0 && pendingSocialUser === null && !showSocialBirthYearPicker}
-          >
-            <SchoolScreen
-              schoolName={selectedSchool}
-              onBack={goBack}
-              onPersonOpen={(person) => openPersonProfile(person)}
-              classes={classes}
-              currentUserId={session?.user?.id || null}
-              onAddClass={handleAddClass}
-              onCourseOpen={handleOpenCourse}
-            />
-          </EdgeSwipeBack>
+              </View>
+            </SwipeBackUnderlay>
+            {isPushed && previousPushedScreen && (
+              <View style={StyleSheet.absoluteFill} pointerEvents="none">
+                <SwipeBackUnderlay progress={pageBackX} active>
+                  {renderPushedPage(previousPushedScreen, false)}
+                </SwipeBackUnderlay>
+              </View>
+            )}
+            {isPushed && (
+              <View style={StyleSheet.absoluteFill}>
+                {renderPushedPage(currentScreen, true)}
+              </View>
+            )}
+          </View>
         )}
 
         {/* Message Notification Banner */}
