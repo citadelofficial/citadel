@@ -85,6 +85,7 @@ export function NativeTabs({
       renderScene={({ route }) =>
         route.key === activeTabKey ? renderTabContent(route.key as TabKey) : null
       }
+      getLazy={() => false}
       labeled
       hapticFeedbackEnabled
       tabBarActiveTintColor={colors.maroon}
