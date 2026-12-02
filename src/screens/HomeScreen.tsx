@@ -16,6 +16,9 @@ import {
   Easing,
   Alert,
   ActivityIndicator,
+  LayoutAnimation,
+  UIManager,
+  AccessibilityInfo,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -34,6 +37,27 @@ import { getClassImage, resolveClassImage, sortClassesByBlock } from '../data/cl
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CARD_WIDTH = SCREEN_WIDTH - 48 - 56;
 const CARD_GAP = 14;
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
+
+const listMove = {
+  duration: 280,
+  create: { type: LayoutAnimation.Types.easeInEaseOut, property: LayoutAnimation.Properties.opacity },
+  update: { type: LayoutAnimation.Types.spring, springDamping: 0.85 },
+  delete: { type: LayoutAnimation.Types.easeInEaseOut, property: LayoutAnimation.Properties.opacity },
+};
+
+interface TaskItem {
+  id: number;
+  title: string;
+  classId: string | null;
+  done: boolean;
+  date: string;
+  dueDate: string | null;
+  supaId?: string;
+}
 
 type SearchFilter = 'all' | 'classes' | 'files' | 'friends' | 'actions';
 type ShortcutType = 'class' | 'school';
@@ -388,8 +412,14 @@ export function HomeScreen({
   const [editingBlockNewBlock, setEditingBlockNewBlock] = useState('');
 
   // === Tasks ===
-  interface TaskItem { id: number; title: string; classId: string | null; done: boolean; date: string; dueDate: string | null; supaId?: string; }
   const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [justToggledId, setJustToggledId] = useState<number | null>(null);
+  const [lastDeleted, setLastDeleted] = useState<{ task: TaskItem; index: number } | null>(null);
+  const [undoVisible, setUndoVisible] = useState(false);
+  const undoAnim = useRef(new Animated.Value(0)).current;
+  const reduceMotionRef = useRef(false);
+  const toggleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDelete = useRef<{ task: TaskItem; index: number; timer: ReturnType<typeof setTimeout> } | null>(null);
   const [showAddTask, setShowAddTask] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newTaskClassId, setNewTaskClassId] = useState<string | null>(null);
@@ -407,6 +437,47 @@ export function HomeScreen({
     const d = new Date();
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   };
+
+  useEffect(() => {
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((enabled) => { reduceMotionRef.current = enabled; })
+      .catch(() => {});
+    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', (enabled) => {
+      reduceMotionRef.current = enabled;
+    });
+    return () => {
+      sub.remove();
+    };
+  }, []);
+
+  const animateListMove = useCallback(() => {
+    if (!reduceMotionRef.current) {
+      LayoutAnimation.configureNext(listMove);
+    }
+  }, []);
+
+  const sortedTasks = useMemo(() => {
+    const due = (t: TaskItem) => (t.dueDate ? new Date(t.dueDate).getTime() : Number.POSITIVE_INFINITY);
+    return [...tasks].sort((a, b) => {
+      if (a.done !== b.done) return a.done ? 1 : -1;   // open tasks first
+      if (due(a) !== due(b)) return due(a) - due(b);   // soonest due first
+      return b.id - a.id;                              // newest first
+    });
+  }, [tasks]);
+
+  const commitDelete = useCallback(async (task: TaskItem) => {
+    try {
+      if (task.supaId) await supabase.from('homework_tasks').delete().eq('id', task.supaId);
+    } catch (e) { console.log(e); }
+  }, []);
+
+  useEffect(() => () => {
+    if (toggleTimerRef.current) clearTimeout(toggleTimerRef.current);
+    if (pendingDelete.current) {
+      clearTimeout(pendingDelete.current.timer);
+      commitDelete(pendingDelete.current.task);
+    }
+  }, [commitDelete]);
 
   // Load tasks from Supabase on mount
   useEffect(() => {
@@ -445,6 +516,7 @@ export function HomeScreen({
     const dateLabel = formatToday();
     const localId = Date.now();
     const newItem: TaskItem = { id: localId, title: newTaskTitle.trim(), classId: newTaskClassId, done: false, date: dateLabel, dueDate: newTaskDueDate };
+    animateListMove();
     setTasks((prev) => [newItem, ...prev]);
     setNewTaskTitle('');
     setNewTaskClassId(null);
@@ -477,6 +549,7 @@ export function HomeScreen({
   const saveEditTask = async () => {
     if (!editingTask || !editTaskTitle.trim()) return;
     const id = editingTask.id;
+    animateListMove();
     setTasks((prev) => prev.map((t) => t.id === id ? { ...t, title: editTaskTitle.trim(), classId: editTaskClassId, dueDate: editTaskDueDate } : t));
     setEditingTask(null);
     try {
@@ -494,18 +567,64 @@ export function HomeScreen({
     const task = tasks.find((t) => t.id === id);
     if (!task) return;
     const newDone = !task.done;
-    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, done: newDone } : t)));
+    if (reduceMotionRef.current) {
+      setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, done: newDone } : t)));
+    } else {
+      setJustToggledId(id);
+      if (toggleTimerRef.current) clearTimeout(toggleTimerRef.current);
+      toggleTimerRef.current = setTimeout(() => {
+        animateListMove();
+        setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, done: newDone } : t)));
+        setJustToggledId(null);
+        toggleTimerRef.current = null;
+      }, 180);
+    }
     try {
       if (task.supaId) await supabase.from('homework_tasks').update({ done: newDone }).eq('id', task.supaId);
     } catch (e) { console.log(e); }
   };
 
-  const removeTask = async (id: number) => {
-    const task = tasks.find((t) => t.id === id);
+  const removeTask = (id: number) => {
+    const index = sortedTasks.findIndex((t) => t.id === id);
+    const task = index >= 0 ? sortedTasks[index] : tasks.find((t) => t.id === id);
+    if (!task) return;
+    if (pendingDelete.current) {
+      clearTimeout(pendingDelete.current.timer);
+      commitDelete(pendingDelete.current.task);
+    }
+    animateListMove();
     setTasks((prev) => prev.filter((t) => t.id !== id));
-    try {
-      if (task?.supaId) await supabase.from('homework_tasks').delete().eq('id', task.supaId);
-    } catch (e) { console.log(e); }
+    const timer = setTimeout(() => {
+      commitDelete(task);
+      pendingDelete.current = null;
+      setLastDeleted(null);
+      setUndoVisible(false);
+    }, 4000);
+    pendingDelete.current = { task, index, timer };
+    setLastDeleted({ task, index });
+    setUndoVisible(true);
+    if (reduceMotionRef.current) {
+      undoAnim.setValue(1);
+    } else {
+      undoAnim.setValue(0);
+      Animated.timing(undoAnim, {
+        toValue: 1,
+        duration: 220,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    }
+  };
+
+  const undoDelete = () => {
+    const p = pendingDelete.current;
+    if (!p) return;
+    clearTimeout(p.timer);
+    pendingDelete.current = null;
+    setLastDeleted(null);
+    setUndoVisible(false);
+    animateListMove();
+    setTasks((prev) => (prev.some((t) => t.id === p.task.id) ? prev : [...prev, p.task]));
   };
 
   const flatListRef = useRef<FlatList>(null);
@@ -1581,15 +1700,17 @@ export function HomeScreen({
               </View>
             ) : (
               <View style={{ marginTop: 10, gap: 8 }}>
-                {tasks.map((task) => {
+                {sortedTasks.flatMap((task, idx) => {
+                  const isFirstDone = task.done && (idx === 0 || !sortedTasks[idx - 1].done);
+                  const displayDone = task.done !== (justToggledId === task.id);
                   const taskClass = classes.find((c) => c.id === task.classId);
-                  return (
-                    <View key={task.id} style={[styles.taskRow, task.done && styles.taskRowDone]}>
+                  const row = (
+                    <View key={task.id} style={[styles.taskRow, displayDone && styles.taskRowDone]}>
                       <TouchableOpacity onPress={() => toggleTask(task.id)} style={styles.taskCheck}>
-                        <Ionicons name={task.done ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={task.done ? '#059669' : colors.textTertiary} />
+                        <Ionicons name={displayDone ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={displayDone ? '#059669' : colors.textTertiary} />
                       </TouchableOpacity>
                       <View style={{ flex: 1 }}>
-                        <Text style={[styles.taskTitle, task.done && styles.taskTitleDone]}>{task.title}</Text>
+                        <Text style={[styles.taskTitle, displayDone && styles.taskTitleDone]}>{task.title}</Text>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 }}>
                           {taskClass && (
                             <View style={[styles.taskClassPill, { backgroundColor: `${taskClass.color}14` }]}>
@@ -1613,6 +1734,16 @@ export function HomeScreen({
                       </TouchableOpacity>
                     </View>
                   );
+                  return isFirstDone
+                    ? [
+                        <View key="done-divider" style={styles.doneDividerRow}>
+                          <View style={styles.doneDividerLine} />
+                          <Text style={styles.doneDividerText}>Done</Text>
+                          <View style={styles.doneDividerLine} />
+                        </View>,
+                        row,
+                      ]
+                    : [row];
                 })}
               </View>
             )}
@@ -1796,6 +1927,32 @@ export function HomeScreen({
           </Animated.View>
         )
       }
+
+      {undoVisible && lastDeleted && (
+        <Animated.View
+          style={[
+            styles.undoSnackbarWrap,
+            {
+              opacity: undoAnim,
+              transform: [
+                {
+                  translateY: undoAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [14, 0],
+                  }),
+                },
+              ],
+            },
+          ]}
+        >
+          <View style={styles.undoSnackbar}>
+            <Text style={styles.undoSnackbarText}>Task deleted</Text>
+            <TouchableOpacity onPress={undoDelete} hitSlop={8} style={styles.undoSnackbarBtn}>
+              <Text style={styles.undoSnackbarBtnText}>Undo</Text>
+            </TouchableOpacity>
+          </View>
+        </Animated.View>
+      )}
 
       <BottomNav active="home" onHome={() => { }} onScan={onScanOpen} onFriends={onFriendsOpen} onFiles={() => onFilesOpen()} messageBadge={unreadMessageCount} />
 
@@ -3147,6 +3304,63 @@ const styles = StyleSheet.create({
     borderColor: '#F0E0D0',
   },
   taskRowDone: { opacity: 0.55 },
+  doneDividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 6,
+    marginBottom: 2,
+    paddingHorizontal: 2,
+  },
+  doneDividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: colors.warmBorder,
+  },
+  doneDividerText: {
+    fontSize: 11,
+    fontFamily: fonts.bold,
+    color: colors.textTertiary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  undoSnackbarWrap: {
+    position: 'absolute',
+    bottom: 106,
+    left: 20,
+    right: 20,
+    zIndex: 1001,
+  },
+  undoSnackbar: {
+    backgroundColor: '#121111',
+    borderRadius: 16,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    shadowColor: '#000',
+    shadowOpacity: 0.22,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  undoSnackbarText: {
+    color: colors.cream,
+    fontSize: 14,
+    fontFamily: fonts.medium,
+  },
+  undoSnackbarBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+    backgroundColor: 'rgba(254, 245, 236, 0.14)',
+  },
+  undoSnackbarBtnText: {
+    color: colors.cream,
+    fontSize: 13,
+    fontFamily: fonts.bold,
+  },
   taskCheck: { width: 28 },
   taskTitle: { fontSize: 14, fontFamily: fonts.semiBold, color: colors.textPrimary },
   taskTitleDone: { textDecorationLine: 'line-through', color: colors.textTertiary },
