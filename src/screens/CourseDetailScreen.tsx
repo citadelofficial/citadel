@@ -16,9 +16,9 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  ActionSheetIOS,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { MenuView } from '@react-native-menu/menu';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
@@ -3753,87 +3753,98 @@ export function CourseDetailScreen({
                   {(classData.apPracticeTests || []).map((quiz) => {
                     const latestAttempt = quiz.scoreHistory?.[quiz.scoreHistory.length - 1];
                     const isGraded = quiz.status === 'graded' && latestAttempt;
-                    const apQuizMenuActions = [
-                      ...(isGraded && latestAttempt ? [{ id: 'review', title: 'Review', image: 'doc.text.magnifyingglass' }] : []),
-                      { id: 'retake', title: quiz.scoreHistory?.length ? 'Retake' : 'Take', image: 'arrow.clockwise' },
-                      ...((quiz.scoreHistory?.length || 0) > 1 ? [{ id: 'history', title: 'Score History', image: 'chart.bar' }] : []),
-                      { id: 'delete', title: 'Delete', image: 'trash', attributes: { destructive: true } },
+                    const apQuizActions: { label: string; destructive?: boolean; run: () => void }[] = [
+                      ...(isGraded && latestAttempt
+                        ? [{ label: 'Review', run: () => openQuizAttemptReview(quiz, latestAttempt, null) }]
+                        : []),
+                      { label: quiz.scoreHistory?.length ? 'Retake' : 'Take', run: () => startQuiz(null, quiz) },
+                      ...((quiz.scoreHistory?.length || 0) > 1
+                        ? [{ label: 'Score History', run: () => openScoreHistory(quiz, null) }]
+                        : []),
+                      { label: 'Delete', destructive: true, run: () => deleteAPPractice(quiz.id) },
                     ];
                     return (
-                      <MenuView
+                      <TouchableOpacity
                         key={quiz.id}
-                        shouldOpenOnLongPress={true}
-                        onOpenMenu={() => select()}
-                        actions={apQuizMenuActions}
-                        onPressAction={({ nativeEvent }) => {
-                          if (nativeEvent.event === 'review' && latestAttempt) {
-                            openQuizAttemptReview(quiz, latestAttempt, null);
-                          } else if (nativeEvent.event === 'retake') {
-                            startQuiz(null, quiz);
-                          } else if (nativeEvent.event === 'history') {
-                            openScoreHistory(quiz, null);
-                          } else if (nativeEvent.event === 'delete') {
-                            deleteAPPractice(quiz.id);
-                          }
-                        }}
+                        style={styles.quizRow}
+                        activeOpacity={isGraded ? 0.72 : 1}
+                        onPress={() => isGraded ? openLatestQuizAttempt(quiz, null) : undefined}
+                        delayLongPress={350}
+                        onLongPress={
+                          Platform.OS === 'ios'
+                            ? () => {
+                                select();
+                                const options = [...apQuizActions.map((a) => a.label), 'Cancel'];
+                                const destructiveButtonIndex = apQuizActions.findIndex((a) => a.destructive);
+                                const cancelButtonIndex = options.length - 1;
+                                ActionSheetIOS.showActionSheetWithOptions(
+                                  {
+                                    title: quiz.title,
+                                    options,
+                                    destructiveButtonIndex,
+                                    cancelButtonIndex,
+                                  },
+                                  (buttonIndex) => {
+                                    if (buttonIndex < apQuizActions.length) {
+                                      apQuizActions[buttonIndex].run();
+                                    }
+                                  }
+                                );
+                              }
+                            : undefined
+                        }
                       >
-                        <TouchableOpacity
-                          style={styles.quizRow}
-                          activeOpacity={isGraded ? 0.72 : 1}
-                          onPress={() => isGraded ? openLatestQuizAttempt(quiz, null) : undefined}
-                        >
-                          <View style={styles.quizIconSlot}>
-                            <Ionicons name="ribbon" size={14} color={colors.textSecondary} />
+                        <View style={styles.quizIconSlot}>
+                          <Ionicons name="ribbon" size={14} color={colors.textSecondary} />
+                        </View>
+                        <View style={styles.quizBody}>
+                          <View style={styles.quizTextBlock}>
+                            <Text style={styles.quizTitle}>{quiz.title}</Text>
+                            <Text style={styles.quizMeta}>
+                              {quiz.questions} questions • {quiz.date}{latestAttempt ? ` • Last: ${latestAttempt.score}%` : ''}
+                            </Text>
                           </View>
-                          <View style={styles.quizBody}>
-                            <View style={styles.quizTextBlock}>
-                              <Text style={styles.quizTitle}>{quiz.title}</Text>
-                              <Text style={styles.quizMeta}>
-                                {quiz.questions} questions • {quiz.date}{latestAttempt ? ` • Last: ${latestAttempt.score}%` : ''}
-                              </Text>
-                            </View>
-                            <View style={styles.quizActions}>
-                              {quiz.score !== undefined && (
-                                <View style={[styles.quizScorePill, { backgroundColor: quiz.score >= 80 ? '#D1FAE5' : quiz.score >= 50 ? '#FEF3C7' : '#FEE2E2' }]}>
-                                  <Text maxFontSizeMultiplier={1.4} style={[styles.quizScoreText, { color: quiz.score >= 80 ? '#047857' : quiz.score >= 50 ? '#92400E' : '#dc2626' }]}>{quiz.score}%</Text>
-                                </View>
-                              )}
-                              {(quiz.scoreHistory?.length || 0) > 0 && latestAttempt && (
-                                <TouchableOpacity
-                                  style={[styles.quizTakeBtn, { backgroundColor: '#F3ECE6' }]}
-                                  onPress={() => openQuizAttemptReview(quiz, latestAttempt, null)}
-                                  hitSlop={6}
-                                >
-                                  <Text maxFontSizeMultiplier={1.4} style={[styles.quizTakeBtnText, { color: colors.textPrimary }]}>Review</Text>
-                                </TouchableOpacity>
-                              )}
-                              <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(null, quiz)} hitSlop={6}>
-                                <Text maxFontSizeMultiplier={1.4} style={styles.quizTakeBtnText}>{quiz.scoreHistory?.length ? 'Retake' : 'Take'}</Text>
-                              </TouchableOpacity>
-                              {(quiz.scoreHistory?.length || 0) > 1 && (
-                                <TouchableOpacity
-                                  onPress={() => openScoreHistory(quiz, null)}
-                                  hitSlop={14}
-                                  style={styles.quizIconAction}
-                                  accessibilityRole="button"
-                                  accessibilityLabel="Score history"
-                                >
-                                  <Ionicons name="stats-chart" size={15} color={colors.textSecondary} />
-                                </TouchableOpacity>
-                              )}
+                          <View style={styles.quizActions}>
+                            {quiz.score !== undefined && (
+                              <View style={[styles.quizScorePill, { backgroundColor: quiz.score >= 80 ? '#D1FAE5' : quiz.score >= 50 ? '#FEF3C7' : '#FEE2E2' }]}>
+                                <Text maxFontSizeMultiplier={1.4} style={[styles.quizScoreText, { color: quiz.score >= 80 ? '#047857' : quiz.score >= 50 ? '#92400E' : '#dc2626' }]}>{quiz.score}%</Text>
+                              </View>
+                            )}
+                            {(quiz.scoreHistory?.length || 0) > 0 && latestAttempt && (
                               <TouchableOpacity
-                                onPress={() => deleteAPPractice(quiz.id)}
+                                style={[styles.quizTakeBtn, { backgroundColor: '#F3ECE6' }]}
+                                onPress={() => openQuizAttemptReview(quiz, latestAttempt, null)}
+                                hitSlop={6}
+                              >
+                                <Text maxFontSizeMultiplier={1.4} style={[styles.quizTakeBtnText, { color: colors.textPrimary }]}>Review</Text>
+                              </TouchableOpacity>
+                            )}
+                            <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(null, quiz)} hitSlop={6}>
+                              <Text maxFontSizeMultiplier={1.4} style={styles.quizTakeBtnText}>{quiz.scoreHistory?.length ? 'Retake' : 'Take'}</Text>
+                            </TouchableOpacity>
+                            {(quiz.scoreHistory?.length || 0) > 1 && (
+                              <TouchableOpacity
+                                onPress={() => openScoreHistory(quiz, null)}
                                 hitSlop={14}
                                 style={styles.quizIconAction}
                                 accessibilityRole="button"
-                                accessibilityLabel="Delete quiz"
+                                accessibilityLabel="Score history"
                               >
-                                <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
+                                <Ionicons name="stats-chart" size={15} color={colors.textSecondary} />
                               </TouchableOpacity>
-                            </View>
+                            )}
+                            <TouchableOpacity
+                              onPress={() => deleteAPPractice(quiz.id)}
+                              hitSlop={14}
+                              style={styles.quizIconAction}
+                              accessibilityRole="button"
+                              accessibilityLabel="Delete quiz"
+                            >
+                              <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
+                            </TouchableOpacity>
                           </View>
-                        </TouchableOpacity>
-                      </MenuView>
+                        </View>
+                      </TouchableOpacity>
                     );
                   })}
                 </View>
@@ -3957,61 +3968,71 @@ export function CourseDetailScreen({
                     </TouchableOpacity>
 
                     {/* Unit info card */}
-                    <MenuView
-                      style={{ flex: 1 }}
-                      shouldOpenOnLongPress={true}
-                      onOpenMenu={() => select()}
-                      actions={[
-                        { id: 'rename', title: 'Rename', image: 'pencil' },
-                        { id: 'delete', title: 'Delete', image: 'trash', attributes: { destructive: true } },
-                      ]}
-                      onPressAction={({ nativeEvent }) => {
-                        if (nativeEvent.event === 'rename') {
-                          openUnitEditor(unit);
-                        } else if (nativeEvent.event === 'delete') {
-                          deleteUnit(unit.id);
-                        }
-                      }}
+                    <TouchableOpacity
+                      style={styles.flightInfo}
+                      onPress={() => setSelectedUnit(unit)}
+                      activeOpacity={0.7}
+                      delayLongPress={350}
+                      onLongPress={
+                        Platform.OS === 'ios'
+                          ? () => {
+                              select();
+                              ActionSheetIOS.showActionSheetWithOptions(
+                                {
+                                  title: unit.title,
+                                  options: ['Rename', 'Delete', 'Cancel'],
+                                  destructiveButtonIndex: 1,
+                                  cancelButtonIndex: 2,
+                                },
+                                (buttonIndex) => {
+                                  if (buttonIndex === 0) {
+                                    openUnitEditor(unit);
+                                  } else if (buttonIndex === 1) {
+                                    deleteUnit(unit.id);
+                                  }
+                                }
+                              );
+                            }
+                          : undefined
+                      }
                     >
-                      <TouchableOpacity style={styles.flightInfo} onPress={() => setSelectedUnit(unit)} activeOpacity={0.7}>
-                        <View style={styles.flightInfoTop}>
-                          <Text style={styles.flightInfoTitle}>{unit.title}</Text>
-                          <View style={styles.flightInfoActions}>
-                            <TouchableOpacity
-                              style={styles.flightInfoActionBtn}
-                              onPress={() => openUnitEditor(unit)}
-                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                              accessibilityRole="button"
-                              accessibilityLabel={`Edit unit ${unit.title}`}
-                            >
-                              <Ionicons name="pencil" size={12} color={colors.textSecondary} />
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                              style={styles.flightInfoActionBtn}
-                              onPress={() => deleteUnit(unit.id)}
-                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                              accessibilityRole="button"
-                              accessibilityLabel={`Delete unit ${unit.title}`}
-                            >
-                              <Ionicons name="trash" size={12} color="#b91c1c" />
-                            </TouchableOpacity>
-                          </View>
+                      <View style={styles.flightInfoTop}>
+                        <Text style={styles.flightInfoTitle}>{unit.title}</Text>
+                        <View style={styles.flightInfoActions}>
+                          <TouchableOpacity
+                            style={styles.flightInfoActionBtn}
+                            onPress={() => openUnitEditor(unit)}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Edit unit ${unit.title}`}
+                          >
+                            <Ionicons name="pencil" size={12} color={colors.textSecondary} />
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.flightInfoActionBtn}
+                            onPress={() => deleteUnit(unit.id)}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Delete unit ${unit.title}`}
+                          >
+                            <Ionicons name="trash" size={12} color="#b91c1c" />
+                          </TouchableOpacity>
                         </View>
-                        <Text style={styles.flightInfoMeta}>
-                          {sectionCount} sections • {totalNotes} notes
+                      </View>
+                      <Text style={styles.flightInfoMeta}>
+                        {sectionCount} sections • {totalNotes} notes
+                      </Text>
+                      {/* Mini progress bar */}
+                      <View style={styles.flightProgress}>
+                        <View style={[styles.flightProgressFill, { width: `${Math.round(unitProg * 100)}%`, backgroundColor: classAccent }]} />
+                      </View>
+                      <View style={styles.flightInfoBottom}>
+                        <Text maxFontSizeMultiplier={1.4} style={[styles.flightInfoDays, { color: isCurrentUnit ? classAccent : colors.textSecondary }]}>
+                          {unit.daysLeft > 0 ? `${unit.daysLeft}d left` : 'TBD'}
                         </Text>
-                        {/* Mini progress bar */}
-                        <View style={styles.flightProgress}>
-                          <View style={[styles.flightProgressFill, { width: `${Math.round(unitProg * 100)}%`, backgroundColor: classAccent }]} />
-                        </View>
-                        <View style={styles.flightInfoBottom}>
-                          <Text maxFontSizeMultiplier={1.4} style={[styles.flightInfoDays, { color: isCurrentUnit ? classAccent : colors.textSecondary }]}>
-                            {unit.daysLeft > 0 ? `${unit.daysLeft}d left` : 'TBD'}
-                          </Text>
-                          <Text style={styles.flightInfoExam}>{unit.examDate}</Text>
-                        </View>
-                      </TouchableOpacity>
-                    </MenuView>
+                        <Text style={styles.flightInfoExam}>{unit.examDate}</Text>
+                      </View>
+                    </TouchableOpacity>
                   </View>
                 );
               })}
