@@ -1126,6 +1126,7 @@ export function CourseDetailScreen({
   };
 
   const handleAutoSort = async () => {
+    if (autoSortProcessing) return;
     if (autoSortPages.length === 0) return;
 
     if (requireAIConsent) {
@@ -1141,6 +1142,7 @@ export function CourseDetailScreen({
     setAutoSortProcessing(true);
     const startedAt = Date.now();
     const ocrResults: { title: string; content: string }[] = [];
+    let succeeded = false;
 
     try {
       // Phase 1: OCR each page individually
@@ -1168,7 +1170,11 @@ export function CourseDetailScreen({
       const classification = await classifyNotesIntoUnits(ocrResults, existingUnits);
 
       if (!classification.success) {
-        Alert.alert('Sort Failed', classification.error || 'Could not classify notes. Try again.');
+        Alert.alert(
+          'Sort Failed',
+          classification.error || 'Could not classify notes. Try again.',
+          [{ text: 'OK', onPress: () => setShowAutoSortCapture(true) }]
+        );
         return;
       }
 
@@ -1253,11 +1259,19 @@ export function CourseDetailScreen({
 
       setAutoSortResults(results);
       setAutoSortPages([]);
+      succeeded = true;
     } catch (err) {
-      Alert.alert('Error', 'An error occurred during auto-sort. Please try again.');
+      Alert.alert(
+        'Error',
+        'An error occurred during auto-sort. Please try again.',
+        [{ text: 'OK', onPress: () => setShowAutoSortCapture(true) }]
+      );
     } finally {
       setAutoSortProcessing(false);
       setAutoSortFinished(false);
+      if (!succeeded) {
+        // Pages are preserved in autoSortPages; capture sheet reopens via the Alert OK handler
+      }
     }
   };
 

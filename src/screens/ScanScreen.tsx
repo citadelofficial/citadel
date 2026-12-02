@@ -534,6 +534,7 @@ export function ScanScreen({
   };
 
   const handleAutoSort = async () => {
+    if (autoSortProcessing) return;
     if (!destinationClassId || scannedPages.length === 0) return;
 
     if (requireAIConsent) {

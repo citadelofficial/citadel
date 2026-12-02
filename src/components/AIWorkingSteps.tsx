@@ -136,7 +136,11 @@ export default function AIWorkingSteps({
     }).start();
   }, [shown, rawStep, steps.length, finished, progress]);
 
-  if (!shown) return null;
+  if (!shown) {
+    return overlay && visible
+      ? <View style={[StyleSheet.absoluteFill, { zIndex: 9999 }]} pointerEvents="auto" />
+      : null;
+  }
 
   const card = (
     <Animated.View style={[s.card, compact && s.cardCompact, { opacity: cardOpacity }]}>
