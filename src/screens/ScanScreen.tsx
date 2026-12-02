@@ -24,6 +24,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { BottomNav } from '../components/BottomNav';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
+import AIWorkingSteps from '../components/AIWorkingSteps';
 import { colors, fonts } from '../theme';
 import type { ClassData, FileData, UnitData } from '../types';
 import { extractTextFromImage, extractTextFromMultipleImages, classifyNotesIntoUnits } from '../lib/gemini';
@@ -134,7 +135,9 @@ export function ScanScreen({
   const [newClassTeacher, setNewClassTeacher] = useState('');
   const [newClassBlock, setNewClassBlock] = useState('');
   const [autoSortProcessing, setAutoSortProcessing] = useState(false);
-  const [autoSortProgress, setAutoSortProgress] = useState({ current: 0, total: 0, phase: '' });
+  const [autoSortFinished, setAutoSortFinished] = useState(false);
+  const [autoSortTotal, setAutoSortTotal] = useState(0);
+  const [autoSortProgress, setAutoSortProgress] = useState({ current: 0, total: 0, phase: '', step: 0 });
   const [autoSortResults, setAutoSortResults] = useState<{ noteTitle: string; unitTitle: string; isNew: boolean }[] | null>(null);
   const [pickingImage, setPickingImage] = useState(false);
   const tutorialGuide = tutorialStep === 5 ? {
@@ -168,10 +171,16 @@ export function ScanScreen({
       const ok = await onRequestAIConsent();
       if (!ok) return;
     }
+    const startedAt = Date.now();
+    setOcrFinished(false);
     setOcrProcessing(true);
     try {
       const result = await extractTextFromImage(base64, mimeType);
       if (result.success) {
+        if (Date.now() - startedAt >= 300) {
+          setOcrFinished(true);
+          await new Promise((r) => setTimeout(r, 350));
+        }
         setPending(prev => prev ? { ...prev, ocrTitle: result.title, ocrText: result.text } : null);
       } else {
         Alert.alert('OCR Notice', result.text || 'Could not extract text from this image.');
@@ -181,6 +190,7 @@ export function ScanScreen({
       Alert.alert('OCR Error', 'Failed to analyze the image. Please try again or use a clearer photo.');
     } finally {
       setOcrProcessing(false);
+      setOcrFinished(false);
     }
   };
 
@@ -189,12 +199,18 @@ export function ScanScreen({
       const ok = await onRequestAIConsent();
       if (!ok) return;
     }
+    const startedAt = Date.now();
+    setOcrFinished(false);
     setOcrProcessing(true);
     try {
       const result = await extractTextFromMultipleImages(
         pages.map(p => ({ base64: p.base64, mimeType: p.mimeType }))
       );
       if (result.success) {
+        if (Date.now() - startedAt >= 300) {
+          setOcrFinished(true);
+          await new Promise((r) => setTimeout(r, 350));
+        }
         setPending(prev => prev ? { ...prev, ocrTitle: result.title, ocrText: result.text } : null);
       } else {
         Alert.alert('OCR Notice', result.text || 'Could not extract text from these images.');
@@ -204,6 +220,7 @@ export function ScanScreen({
       Alert.alert('OCR Error', 'Failed to analyze the pages. Please try again.');
     } finally {
       setOcrProcessing(false);
+      setOcrFinished(false);
     }
   };
 
@@ -455,6 +472,7 @@ export function ScanScreen({
   };
 
   const [ocrProcessing, setOcrProcessing] = useState(false);
+  const [ocrFinished, setOcrFinished] = useState(false);
 
   const saveScan = async () => {
     if (!pending) return;
@@ -529,14 +547,18 @@ export function ScanScreen({
       return;
     }
 
-    setAutoSortProcessing(true);
     const totalPages = scannedPages.length;
+    setAutoSortTotal(totalPages);
+    setAutoSortFinished(false);
+    setAutoSortProgress({ current: 1, total: totalPages, phase: `Scanning note 1 of ${totalPages}...`, step: 0 });
+    setAutoSortProcessing(true);
+    const startedAt = Date.now();
     const ocrResults: { title: string; content: string }[] = [];
 
     try {
       // Phase 1: OCR each page individually
       for (let i = 0; i < scannedPages.length; i++) {
-        setAutoSortProgress({ current: i + 1, total: totalPages, phase: `Scanning note ${i + 1} of ${totalPages}...` });
+        setAutoSortProgress({ current: i + 1, total: totalPages, phase: `Scanning note ${i + 1} of ${totalPages}...`, step: 0 });
         const page = scannedPages[i];
         const result = await extractTextFromImage(page.base64, page.mimeType);
         if (result.success) {
@@ -551,7 +573,7 @@ export function ScanScreen({
       }
 
       // Phase 2: Classify notes into units
-      setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Sorting into units...' });
+      setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Sorting into units...', step: 1 });
       const existingUnits = targetClass.units.map((u) => ({
         title: u.title,
         subUnits: u.subUnits.map((s) => ({ title: s.title })),
@@ -561,12 +583,11 @@ export function ScanScreen({
       
       if (!classification.success) {
         Alert.alert('Sort Failed', classification.error || 'Could not classify notes. Try again.');
-        setAutoSortProcessing(false);
         return;
       }
 
       // Phase 3: Apply classifications - build updated units and files
-      setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Organizing notes...' });
+      setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Organizing notes...', step: 2 });
       
       const updatedUnits = [...targetClass.units];
       const newFiles: FileData[] = [];
@@ -658,14 +679,20 @@ export function ScanScreen({
         results.push({ noteTitle, unitTitle: cls.unitTitle, isNew: cls.isNewUnit });
       }
 
+      if (Date.now() - startedAt >= 300) {
+        setAutoSortFinished(true);
+        await new Promise((r) => setTimeout(r, 350));
+      }
+
       // Save and show results
       setAutoSortResults(results);
-      setAutoSortProcessing(false);
       onAutoSort(destinationClassId, updatedUnits, newFiles);
       setScannedPages([]);
     } catch (err) {
       Alert.alert('Error', 'An error occurred during auto-sort. Please try again.');
+    } finally {
       setAutoSortProcessing(false);
+      setAutoSortFinished(false);
     }
   };
 
@@ -885,12 +912,22 @@ export function ScanScreen({
           </View>
         ) : pending ? (
           <View style={styles.pendingPanel}>
-            <View style={styles.pendingHeader}>
-              <View style={styles.pendingCheckIcon}>
-                <Ionicons name={ocrProcessing ? 'sparkles' : 'checkmark-circle'} size={20} color={ocrProcessing ? colors.maroon : '#059669'} />
+            {ocrProcessing ? (
+              <AIWorkingSteps
+                visible={ocrProcessing}
+                finished={ocrFinished}
+                compact
+                title="Reading your page"
+                steps={['Uploading photo', 'Extracting text', 'Cleaning up formatting']}
+              />
+            ) : (
+              <View style={styles.pendingHeader}>
+                <View style={styles.pendingCheckIcon}>
+                  <Ionicons name="checkmark-circle" size={20} color="#059669" />
+                </View>
+                <Text style={styles.pendingTitle}>Ready to Save</Text>
               </View>
-              <Text style={styles.pendingTitle}>{ocrProcessing ? 'AI Analyzing...' : 'Ready to Save'}</Text>
-            </View>
+            )}
             <View style={styles.modeBadge}>
               <Ionicons name={modeIcon(scanMode)} size={12} color={colors.maroon} />
               <Text style={styles.modeBadgeText}>{MODE_CONFIG[scanMode].badge}</Text>
@@ -898,7 +935,7 @@ export function ScanScreen({
             <Text style={styles.pendingFileName}>{pending.ocrTitle || pending.name}</Text>
             <Text style={styles.pendingMeta}>
               Source: {pending.source} • {pending.pages} page{pending.pages > 1 ? 's' : ''}
-              {ocrProcessing ? ' • extracting text…' : (pending.ocrText && pending.ocrText !== 'Turn on AI features in Profile to extract text.') ? ' • text extracted ✓' : ''}
+              {!ocrProcessing && pending.ocrText && pending.ocrText !== 'Turn on AI features in Profile to extract text.' ? ' • text extracted ✓' : ''}
             </Text>
             {pending.ocrText === 'Turn on AI features in Profile to extract text.' && (
               <TouchableOpacity
@@ -1199,44 +1236,19 @@ export function ScanScreen({
       </Modal>
 
       {/* Auto-Sort Processing Modal */}
-      {autoSortProcessing && (
-        <View style={{
-          position: 'absolute',
-          top: 0, left: 0, right: 0, bottom: 0,
-          backgroundColor: 'rgba(0,0,0,0.4)',
-          justifyContent: 'center',
-          alignItems: 'center',
-          zIndex: 9999,
-          padding: 24,
-        }}>
-          <View style={{
-            backgroundColor: '#FFF8F2',
-            borderRadius: 28,
-            padding: 32,
-            alignItems: 'center',
-            width: '100%',
-            maxWidth: 320,
-          }}>
-            <ActivityIndicator size="large" color={colors.maroon} style={{ marginBottom: 20 }} />
-            <Text style={{ color: colors.textPrimary, fontFamily: fonts.bold, fontSize: 18, marginBottom: 8, textAlign: 'center' }}>
-              Auto-Sorting Notes
-            </Text>
-            <Text style={{ color: colors.textSecondary, fontFamily: fonts.regular, fontSize: 14, textAlign: 'center', marginBottom: 16 }}>
-              {autoSortProgress.phase}
-            </Text>
-            {autoSortProgress.total > 0 && (
-              <View style={{ width: '100%', height: 6, backgroundColor: '#F0E0D0', borderRadius: 3 }}>
-                <View style={{
-                  height: 6,
-                  backgroundColor: colors.maroon,
-                  borderRadius: 3,
-                  width: `${Math.round((autoSortProgress.current / autoSortProgress.total) * 100)}%`,
-                }} />
-              </View>
-            )}
-          </View>
-        </View>
-      )}
+      <AIWorkingSteps
+        visible={autoSortProcessing}
+        finished={autoSortFinished}
+        overlay
+        title="Sorting your notes"
+        steps={[
+          `Reading ${autoSortTotal} ${autoSortTotal === 1 ? 'note' : 'notes'}`,
+          'Matching to units',
+          'Placing each note',
+        ]}
+        activeStep={autoSortProgress.step}
+        subtitle={autoSortProgress.total > 0 ? `${autoSortProgress.current} of ${autoSortProgress.total}` : undefined}
+      />
 
       {/* Auto-Sort Results Modal */}
       {autoSortResults && !autoSortProcessing && (

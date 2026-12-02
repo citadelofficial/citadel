@@ -25,6 +25,7 @@ import { BottomNav } from '../components/BottomNav';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { FormattedText } from '../components/FormattedText';
+import AIWorkingSteps, { AIRotatingStepRow } from '../components/AIWorkingSteps';
 import { colors, fonts } from '../theme';
 import { friendsDirectory } from '../data/friends';
 import { getAPCourseFramework } from '../data/apCourseFrameworks';
@@ -322,6 +323,9 @@ export function CourseDetailScreen({
   const [ocrProcessingNote, setOcrProcessingNote] = useState(false);
   const [selectedMergeNoteIds, setSelectedMergeNoteIds] = useState<number[]>([]);
   const [isMerging, setIsMerging] = useState(false);
+  const [mergeFinished, setMergeFinished] = useState(false);
+  const [mergingNoteCount, setMergingNoteCount] = useState(0);
+  const [finishingQuizIds, setFinishingQuizIds] = useState<number[]>([]);
   const [mergedResult, setMergedResult] = useState<{ title: string; content: string } | null>(null);
   const [showMergedViewer, setShowMergedViewer] = useState(false);
   const [activeNote, setActiveNote] = useState<{ note: SubUnitNote; sectionTitle: string } | null>(null);
@@ -341,7 +345,9 @@ export function CourseDetailScreen({
   const [autoSortPages, setAutoSortPages] = useState<AutoSortPage[]>([]);
   const [pickingImage, setPickingImage] = useState(false);
   const [autoSortProcessing, setAutoSortProcessing] = useState(false);
-  const [autoSortProgress, setAutoSortProgress] = useState({ current: 0, total: 0, phase: '' });
+  const [autoSortFinished, setAutoSortFinished] = useState(false);
+  const [autoSortTotal, setAutoSortTotal] = useState(0);
+  const [autoSortProgress, setAutoSortProgress] = useState({ current: 0, total: 0, phase: '', step: 0 });
   const [autoSortResults, setAutoSortResults] = useState<{ noteTitle: string; unitTitle: string; isNew: boolean }[] | null>(null);
 
   const setUnitProgress = (updater: Record<string, boolean> | ((prev: Record<string, boolean>) => Record<string, boolean>)) => {
@@ -521,6 +527,7 @@ export function CourseDetailScreen({
         ),
       ]);
 
+    const startedAt = Date.now();
     let result = await generateWithTimeout();
 
     // Auto-retry once on timeout
@@ -529,6 +536,11 @@ export function CourseDetailScreen({
     }
 
     if (result.success) {
+      if (Date.now() - startedAt >= 300) {
+        setFinishingQuizIds((prev) => [...prev, quizId]);
+        await new Promise((r) => setTimeout(r, 350));
+        setFinishingQuizIds((prev) => prev.filter((id) => id !== quizId));
+      }
       updateSelectedUnitDeferred((unit) => ({
         ...unit,
         subUnits: unit.subUnits.map((sub) => ({
@@ -1121,14 +1133,19 @@ export function CourseDetailScreen({
       if (!ok) return;
     }
 
-    setAutoSortProcessing(true);
     const totalPages = autoSortPages.length;
+    setShowAutoSortCapture(false);
+    setAutoSortTotal(totalPages);
+    setAutoSortFinished(false);
+    setAutoSortProgress({ current: 1, total: totalPages, phase: `Scanning note 1 of ${totalPages}...`, step: 0 });
+    setAutoSortProcessing(true);
+    const startedAt = Date.now();
     const ocrResults: { title: string; content: string }[] = [];
 
     try {
       // Phase 1: OCR each page individually
       for (let i = 0; i < autoSortPages.length; i++) {
-        setAutoSortProgress({ current: i + 1, total: totalPages, phase: `Scanning note ${i + 1} of ${totalPages}...` });
+        setAutoSortProgress({ current: i + 1, total: totalPages, phase: `Scanning note ${i + 1} of ${totalPages}...`, step: 0 });
         const page = autoSortPages[i];
         const result = await extractTextFromImage(page.base64, page.mimeType);
         if (result.success) {
@@ -1142,7 +1159,7 @@ export function CourseDetailScreen({
       }
 
       // Phase 2: Classify notes into units
-      setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Sorting into units...' });
+      setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Sorting into units...', step: 1 });
       const existingUnits = classData.units.map((u) => ({
         title: u.title,
         subUnits: u.subUnits.map((s) => ({ title: s.title })),
@@ -1152,12 +1169,11 @@ export function CourseDetailScreen({
 
       if (!classification.success) {
         Alert.alert('Sort Failed', classification.error || 'Could not classify notes. Try again.');
-        setAutoSortProcessing(false);
         return;
       }
 
       // Phase 3: Apply classifications
-      setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Organizing notes...' });
+      setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Organizing notes...', step: 2 });
 
       const updatedUnits = [...classData.units.map((u) => ({ ...u, subUnits: u.subUnits.map((s) => ({ ...s, notes: [...s.notes] })) }))];
       const newFiles: FileData[] = [];
@@ -1230,13 +1246,18 @@ export function CourseDetailScreen({
       const updatedClass = { ...classData, units: updatedUnits, files: [...newFiles, ...classData.files], documents: classData.documents + newFiles.length };
       onUpdateClass(updatedClass);
 
+      if (Date.now() - startedAt >= 300) {
+        setAutoSortFinished(true);
+        await new Promise((r) => setTimeout(r, 350));
+      }
+
       setAutoSortResults(results);
-      setAutoSortProcessing(false);
-      setShowAutoSortCapture(false);
       setAutoSortPages([]);
     } catch (err) {
       Alert.alert('Error', 'An error occurred during auto-sort. Please try again.');
+    } finally {
       setAutoSortProcessing(false);
+      setAutoSortFinished(false);
     }
   };
 
@@ -1887,11 +1908,25 @@ export function CourseDetailScreen({
     if (!sub) return;
     const chosen = sub.notes.filter((note) => selectedMergeNoteIds.includes(note.id));
 
+    setMergingNoteCount(chosen.length);
+    setMergeFinished(false);
     setIsMerging(true);
-    const result = await mergeNotesWithAI(
-      chosen.map((n) => ({ title: n.title, content: n.content, author: n.author }))
-    );
-    setIsMerging(false);
+    const startedAt = Date.now();
+    let result: { success: boolean; title: string; content: string };
+    try {
+      result = await mergeNotesWithAI(
+        chosen.map((n) => ({ title: n.title, content: n.content, author: n.author }))
+      );
+      if (result.success && Date.now() - startedAt >= 300) {
+        setMergeFinished(true);
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    } catch {
+      result = { success: false, title: 'Merged Study Guide', content: 'Merge failed. Try again.' };
+    } finally {
+      setIsMerging(false);
+      setMergeFinished(false);
+    }
 
     if (!result.success) {
       setShowMergeModal(false);
@@ -2314,19 +2349,34 @@ export function CourseDetailScreen({
                                   disabled={isGenerating || isGrading}
                                 >
                                   <View style={styles.quizIconSlot}>
-                                    {isGenerating || isGrading ? (
+                                    {isGrading ? (
                                       <ActivityIndicator size="small" color={classAccent} />
+                                    ) : isGenerating ? (
+                                      <Ionicons name="school" size={14} color={colors.textTertiary} />
                                     ) : (
                                       <Ionicons name="school" size={14} color={classAccent} />
                                     )}
                                   </View>
                                   <View style={styles.quizBody}>
                                     <View style={styles.quizTextBlock}>
-                                      <Text style={[styles.quizTitle, (isGenerating || isGrading) && { color: colors.textTertiary }]}>
-                                        {isGenerating ? 'Generating…' : isGrading ? 'Grading…' : quiz.title}
-                                      </Text>
-                                      {!isGenerating && (
-                                        <Text style={styles.quizMeta}>{quiz.questions} questions • {quiz.date}</Text>
+                                      {isGenerating ? (
+                                        <AIRotatingStepRow
+                                          steps={[
+                                            'Reading your notes',
+                                            'Picking key ideas',
+                                            `Writing ${quiz.questions} questions`,
+                                            'Checking answers',
+                                          ]}
+                                          color={classAccent}
+                                          finished={finishingQuizIds.includes(quiz.id)}
+                                        />
+                                      ) : (
+                                        <>
+                                          <Text style={[styles.quizTitle, isGrading && { color: colors.textTertiary }]}>
+                                            {isGrading ? 'Grading…' : quiz.title}
+                                          </Text>
+                                          <Text style={styles.quizMeta}>{quiz.questions} questions • {quiz.date}</Text>
+                                        </>
                                       )}
                                     </View>
                                     {isGenerating || isGrading ? null : isGraded ? (
@@ -3151,49 +3201,60 @@ export function CourseDetailScreen({
           </View>
         </Modal>
 
-        <Modal visible={showMergeModal} transparent animationType="fade" onRequestClose={() => setShowMergeModal(false)}>
+        <Modal visible={showMergeModal} transparent animationType="fade" onRequestClose={() => { if (!isMerging) setShowMergeModal(false); }}>
           <View style={styles.modalBackdropCentered}>
             <View style={styles.noteModalCard}>
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>Merge Notes</Text>
-                <TouchableOpacity onPress={() => setShowMergeModal(false)}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
+                <TouchableOpacity onPress={() => { if (!isMerging) setShowMergeModal(false); }} disabled={isMerging}>
+                  <Ionicons name="close" size={22} color={isMerging ? colors.textTertiary : colors.textPrimary} />
                 </TouchableOpacity>
               </View>
-              <Text style={styles.mergeHint}>Select 2 or more notes to combine into one merged summary.</Text>
+              {!isMerging && (
+                <Text style={styles.mergeHint}>Select 2 or more notes to combine into one merged summary.</Text>
+              )}
 
-              <ScrollView style={styles.mergeList}>
-                {mergeCandidates.map((note) => {
-                  const selected = selectedMergeNoteIds.includes(note.id);
-                  return (
-                    <TouchableOpacity key={note.id} style={styles.mergeItem} onPress={() => toggleMergeNote(note.id)}>
-                      <View style={[styles.mergeCheckbox, selected && [styles.mergeCheckboxActive, { borderColor: classAccent, backgroundColor: classAccent }]]}>
-                        {selected && <Ionicons name="checkmark" size={14} color="white" />}
-                      </View>
-                      <View style={styles.mergeItemInfo}>
-                        <Text style={styles.mergeItemTitle}>{note.title}</Text>
-                        <Text style={styles.mergeItemMeta}>
-                          {note.author} • {note.date}
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
+              {isMerging ? (
+                <View style={{ paddingVertical: 12, alignItems: 'center' }}>
+                  <AIWorkingSteps
+                    visible={isMerging}
+                    finished={mergeFinished}
+                    title="Merging your notes"
+                    steps={[
+                      `Reading ${mergingNoteCount || selectedMergeNoteIds.length} notes`,
+                      'Finding what overlaps',
+                      'Keeping every unique detail',
+                      'Writing one clean version',
+                    ]}
+                  />
+                </View>
+              ) : (
+                <ScrollView style={styles.mergeList}>
+                  {mergeCandidates.map((note) => {
+                    const selected = selectedMergeNoteIds.includes(note.id);
+                    return (
+                      <TouchableOpacity key={note.id} style={styles.mergeItem} onPress={() => toggleMergeNote(note.id)}>
+                        <View style={[styles.mergeCheckbox, selected && [styles.mergeCheckboxActive, { borderColor: classAccent, backgroundColor: classAccent }]]}>
+                          {selected && <Ionicons name="checkmark" size={14} color="white" />}
+                        </View>
+                        <View style={styles.mergeItemInfo}>
+                          <Text style={styles.mergeItemTitle}>{note.title}</Text>
+                          <Text style={styles.mergeItemMeta}>
+                            {note.author} • {note.date}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              )}
 
               <TouchableOpacity
                 style={[styles.modalSaveBtn, { backgroundColor: classAccent }, (selectedMergeNoteIds.length < 2 || isMerging) && styles.modalSaveBtnDisabled]}
                 onPress={mergeSelectedNotes}
                 disabled={selectedMergeNoteIds.length < 2 || isMerging}
               >
-                {isMerging ? (
-                  <View style={styles.mergingRow}>
-                    <ActivityIndicator size="small" color="white" />
-                    <Text style={styles.modalSaveBtnText}>  AI Merging…</Text>
-                  </View>
-                ) : (
-                  <Text style={styles.modalSaveBtnText}>✨ Merge with AI</Text>
-                )}
+                <Text style={styles.modalSaveBtnText}>{isMerging ? 'Merging…' : '✨ Merge with AI'}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -4607,22 +4668,19 @@ export function CourseDetailScreen({
       </Modal>
 
       {/* Auto-Sort Processing Overlay */}
-      {autoSortProcessing && (
-        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center', zIndex: 9999 }}>
-          <View style={{ backgroundColor: '#FFF8F2', borderRadius: 28, padding: 32, alignItems: 'center', width: '80%', maxWidth: 320 }}>
-            <ActivityIndicator size="large" color={classAccent} style={{ marginBottom: 20 }} />
-            <Text style={{ color: colors.textPrimary, fontFamily: fonts.bold, fontSize: 18, marginBottom: 8, textAlign: 'center' }}>Auto-Sorting Notes</Text>
-            <Text style={{ color: colors.textSecondary, fontFamily: fonts.regular, fontSize: 14, textAlign: 'center', marginBottom: 16 }}>
-              {autoSortProgress.phase}
-            </Text>
-            {autoSortProgress.total > 0 && (
-              <View style={{ width: '100%', height: 6, backgroundColor: '#F0E0D0', borderRadius: 3 }}>
-                <View style={{ height: 6, backgroundColor: classAccent, borderRadius: 3, width: `${Math.round((autoSortProgress.current / autoSortProgress.total) * 100)}%` }} />
-              </View>
-            )}
-          </View>
-        </View>
-      )}
+      <AIWorkingSteps
+        visible={autoSortProcessing}
+        finished={autoSortFinished}
+        overlay
+        title="Sorting your notes"
+        steps={[
+          `Reading ${autoSortTotal} ${autoSortTotal === 1 ? 'note' : 'notes'}`,
+          'Matching to units',
+          'Placing each note',
+        ]}
+        activeStep={autoSortProgress.step}
+        subtitle={autoSortProgress.total > 0 ? `${autoSortProgress.current} of ${autoSortProgress.total}` : undefined}
+      />
 
       {/* Auto-Sort Results Modal */}
       {autoSortResults && !autoSortProcessing && (
