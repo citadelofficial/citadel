@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { SchoolPicker } from '../components/SchoolPicker';
 import { colors, fonts, spacing } from '../theme';
 import { supabase } from '../lib/supabase';
 import { normalizeSchoolName } from '../lib/schoolUtils';
@@ -39,12 +40,7 @@ const grades = [
   'Graduate Student',
 ];
 
-// Schools fetched from NCES EDGE API by zip code
-const NCES_API_URL = 'https://nces.ed.gov/opengis/rest/services/K12_School_Locations/EDGE_GEOCODE_PUBLICSCH_2324/MapServer/0/query';
-
 const TOTAL_STEPS = 4;
-
-type NCESSchool = { name: string; city: string; state: string };
 
 export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
   const [step, setStep] = useState(0);
@@ -52,13 +48,8 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
   const [username, setUsername] = useState('');
   const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
   const [grade, setGrade] = useState('');
-  const [zipCode, setZipCode] = useState('');
   const [selectedSchools, setSelectedSchools] = useState<string[]>([]);
   const [showGradePicker, setShowGradePicker] = useState(false);
-  const [ncesSchools, setNcesSchools] = useState<NCESSchool[]>([]);
-  const [zipLoading, setZipLoading] = useState(false);
-  const [zipSearched, setZipSearched] = useState(false);
-  const [customSchoolName, setCustomSchoolName] = useState('');
   const scrollRef = useRef<any>(null);
   const nameInputRef = useRef<any>(null);
   const usernameInputRef = useRef<any>(null);
@@ -76,65 +67,6 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
       return () => clearTimeout(t);
     }
   }, [step]);
-
-  // Fetch schools from NCES EDGE API when zip code is 5 digits
-  const zipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    if (zipTimerRef.current) clearTimeout(zipTimerRef.current);
-    setZipSearched(false);
-    setNcesSchools([]);
-
-    const zip = zipCode.trim();
-    if (zip.length !== 5 || !/^\d{5}$/.test(zip)) return;
-
-    setZipLoading(true);
-    zipTimerRef.current = setTimeout(async () => {
-      try {
-        const url = `${NCES_API_URL}?where=ZIP+%3D+%27${zip}%27&outFields=NAME,CITY,STATE&returnGeometry=false&f=json&resultRecordCount=100`;
-        const res = await fetch(url);
-        const json = await res.json();
-        if (json.features && Array.isArray(json.features)) {
-          const schools: NCESSchool[] = json.features
-            .map((f: any) => ({
-              name: (f.attributes?.NAME || '').trim(),
-              city: (f.attributes?.CITY || '').trim(),
-              state: (f.attributes?.STATE || '').trim(),
-            }))
-            .filter((s: NCESSchool) => s.name.length > 0);
-
-          // Sort: high schools first, then general schools, then middle schools last
-          const getSchoolPriority = (n: string) => {
-            const lower = n.toLowerCase();
-            if (lower.includes('high') || lower.includes('senior')) return 0;
-            if (lower.includes('middle') || lower.includes('junior')) return 2;
-            return 1;
-          };
-          schools.sort((a, b) => {
-            const pa = getSchoolPriority(a.name);
-            const pb = getSchoolPriority(b.name);
-            if (pa !== pb) return pa - pb;
-            return a.name.localeCompare(b.name);
-          });
-
-          setNcesSchools(schools);
-
-          // Dismiss keyboard so the button drops back to the bottom
-          Keyboard.dismiss();
-          // Gentle scroll to show the school list (not all the way to bottom)
-          setTimeout(() => {
-            scrollRef.current?.scrollTo?.({ y: 180, animated: true });
-          }, 300);
-        }
-      } catch (e) {
-        console.log('Error fetching schools from NCES:', e);
-      } finally {
-        setZipLoading(false);
-        setZipSearched(true);
-      }
-    }, 400);
-
-    return () => { if (zipTimerRef.current) clearTimeout(zipTimerRef.current); };
-  }, [zipCode]);
 
   const usernameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -233,7 +165,7 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
 
     return () => pulse.stop();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, name, username, usernameStatus, grade, zipCode, ctaScale]);
+  }, [step, name, username, usernameStatus, grade, selectedSchools, ctaScale]);
 
   // Debounced username uniqueness check
   useEffect(() => {
@@ -284,15 +216,6 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
 
   const removeSchoolFromList = (schoolName: string) => {
     setSelectedSchools(prev => prev.filter(s => s !== schoolName));
-  };
-
-  const addCustomSchoolToList = () => {
-    const trimmed = customSchoolName.trim();
-    if (trimmed.length < 2) return;
-    const normalized = normalizeSchoolName(trimmed);
-    if (!normalized) return;
-    addSchoolToList(normalized);
-    setCustomSchoolName('');
   };
 
   const goNext = () => {
@@ -650,97 +573,12 @@ export function OnboardingScreen({ onGetStarted, onSignIn }: Props) {
                 </View>
               )}
 
-              <Text style={styles.label}>Zip Code</Text>
-              <View style={styles.searchInputWrap}>
-                <Ionicons name="location" size={18} color={colors.textTertiary} />
-                <TextInput
-                  style={styles.searchInput}
-                  placeholder="e.g. 22030"
-                  placeholderTextColor={colors.textTertiary}
-                  value={zipCode}
-                  onChangeText={(t) => setZipCode(t.replace(/[^0-9]/g, '').slice(0, 5))}
-                  keyboardType="number-pad"
-                  maxLength={5}
-                  returnKeyType="done"
-                  onSubmitEditing={() => Keyboard.dismiss()}
-                />
-                {zipCode.length > 0 && (
-                  <TouchableOpacity onPress={() => setZipCode('')}>
-                    <Ionicons name="close-circle" size={18} color={colors.textTertiary} />
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              {/* Loading indicator */}
-              {zipLoading && (
-                <View style={{ alignItems: 'center', paddingVertical: 20 }}>
-                  <ActivityIndicator size="small" color={colors.maroon} />
-                  <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textSecondary, marginTop: 8 }}>Finding schools...</Text>
-                </View>
-              )}
-
-              {/* NCES school results */}
-              {!zipLoading && zipSearched && ncesSchools.length > 0 && (
-                <View style={{ marginTop: 10 }}>
-                  <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: colors.textSecondary, marginBottom: 8 }}>
-                    {ncesSchools.length} school{ncesSchools.length !== 1 ? 's' : ''} found
-                  </Text>
-                  <View style={styles.suggestionsWrap}>
-                  <ScrollView style={{ maxHeight: 260 }} nestedScrollEnabled showsVerticalScrollIndicator>
-                    {ncesSchools.map((item, idx) => {
-                      const isSelected = selectedSchools.some(s => s.toLowerCase() === item.name.toLowerCase());
-                      return (
-                        <TouchableOpacity
-                          key={`${item.name}-${idx}`}
-                          style={[styles.suggestionItem, isSelected && { backgroundColor: `${colors.maroon}10` }]}
-                          onPress={() => isSelected ? removeSchoolFromList(item.name) : addSchoolToList(item.name)}
-                        >
-                          <Ionicons name={isSelected ? 'checkmark-circle' : 'school-outline'} size={16} color={isSelected ? colors.maroon : colors.textSecondary} />
-                          <View style={{ flex: 1 }}>
-                            <Text style={[styles.suggestionText, isSelected && { color: colors.maroon, fontFamily: fonts.semiBold }]}>{item.name}</Text>
-                            <Text style={{ fontSize: 11, fontFamily: fonts.regular, color: colors.textTertiary }}>{item.city}, {item.state}</Text>
-                          </View>
-                          {isSelected ? <Ionicons name="checkmark" size={16} color={colors.maroon} /> : <Ionicons name="add" size={16} color={colors.textTertiary} />}
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </ScrollView>
-                  </View>
-                </View>
-              )}
-
-              {/* No results */}
-              {!zipLoading && zipSearched && ncesSchools.length === 0 && (
-                <View style={{ alignItems: 'center', paddingVertical: 16 }}>
-                  <Ionicons name="alert-circle-outline" size={24} color={colors.textTertiary} />
-                  <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textSecondary, marginTop: 6 }}>No schools found for this zip code</Text>
-                </View>
-              )}
-
-              {/* Can't find school? Add manually */}
-              {zipSearched && (
-                <View style={{ marginTop: 12 }}>
-                  <Text style={{ fontSize: 12, fontFamily: fonts.semiBold, color: colors.textSecondary, marginBottom: 6 }}>Can't find your school?</Text>
-                  <View style={styles.searchInputWrap}>
-                    <Ionicons name="create-outline" size={18} color={colors.textTertiary} />
-                    <TextInput
-                      style={styles.searchInput}
-                      placeholder="Type school name manually"
-                      placeholderTextColor={colors.textTertiary}
-                      value={customSchoolName}
-                      onChangeText={setCustomSchoolName}
-                      autoCapitalize="words"
-                      returnKeyType="done"
-                      onSubmitEditing={addCustomSchoolToList}
-                    />
-                    {customSchoolName.trim().length > 1 && (
-                      <TouchableOpacity onPress={addCustomSchoolToList}>
-                        <Ionicons name="add-circle" size={22} color={colors.maroon} />
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                </View>
-              )}
+              <SchoolPicker
+                selectedSchools={selectedSchools}
+                onAdd={addSchoolToList}
+                onRemove={removeSchoolFromList}
+                onResultsShown={() => scrollRef.current?.scrollTo?.({ y: 180, animated: true })}
+              />
 
               {selectedSchools.length > 0 && (
                 <View style={styles.checkWrapSchool}>
@@ -1008,50 +846,6 @@ const styles = StyleSheet.create({
   pickerText: { fontSize: 14, color: colors.textPrimary, fontFamily: fonts.medium },
   pickerTextActive: { fontFamily: fonts.bold, color: colors.maroon },
   // Removed: schoolTag styles (High School/College/University pills removed)
-  searchInputWrap: {
-    height: 56,
-    borderRadius: 18,
-    backgroundColor: '#FFF5ED',
-    borderWidth: 2,
-    borderColor: '#F0E0D0',
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 15,
-    fontFamily: fonts.medium,
-    color: colors.textPrimary,
-  },
-  suggestionsWrap: {
-    marginTop: 10,
-    borderRadius: 18,
-    borderWidth: 2,
-    borderColor: '#F0E0D0',
-    overflow: 'hidden',
-    backgroundColor: 'white',
-  },
-  suggestionItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-    paddingHorizontal: 14,
-    paddingVertical: 13,
-    borderBottomWidth: 1,
-    borderBottomColor: '#FFF5ED',
-  },
-  suggestionText: { fontSize: 14, color: colors.textPrimary, fontFamily: fonts.medium, flex: 1 },
-  addSchoolItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-    paddingHorizontal: 14,
-    paddingVertical: 13,
-    backgroundColor: '#FFF5ED',
-  },
-  addSchoolText: { fontSize: 13, color: colors.maroon, fontFamily: fonts.bold },
   checkWrapSchool: { marginTop: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   checkSchoolText: { fontSize: 13, color: '#047857', fontFamily: fonts.semiBold },
   footer: { paddingHorizontal: spacing.xl, position: 'absolute', left: 0, right: 0, backgroundColor: '#FFF8F2' },

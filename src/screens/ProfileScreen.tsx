@@ -11,17 +11,19 @@ import {
     Animated,
     Easing,
     ActivityIndicator,
+    Modal,
     Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { colors, fonts } from '../theme';
 import { AnimatedPressable } from '../components/AnimatedPressable';
-import { tap, warning, error as hapticError } from '../utils/haptics';
+import { SheetHeader } from '../components/SheetHeader';
+import { SchoolPicker } from '../components/SchoolPicker';
+import { tap, success, warning, error as hapticError } from '../utils/haptics';
 
 import { supabase } from '../lib/supabase';
 import { uploadAvatar, deleteUserNotes } from '../lib/storage';
-import { normalizeSchoolName } from '../lib/schoolUtils';
 import type { UserData, ClassData, FriendData } from '../types';
 import { Session } from '@supabase/supabase-js';
 
@@ -39,115 +41,6 @@ interface Props {
     onShareApp?: () => void;
     onReplayTutorial?: () => void;
     onSchoolOpen?: (schoolName: string) => void;
-}
-
-// Autocomplete school editing with Supabase-sourced suggestions
-function SchoolEditField({ value, onChange, onSave, saveScale, saveSpinInterp }: {
-    value: string;
-    onChange: (v: string) => void;
-    onSave: () => void;
-    saveScale: Animated.Value;
-    saveSpinInterp: Animated.AnimatedInterpolation<string>;
-}) {
-    const [suggestions, setSuggestions] = useState<string[]>([]);
-    const [allSchools, setAllSchools] = useState<string[]>([]);
-
-    useEffect(() => {
-        (async () => {
-            try {
-                // Fetch only the school column with a limit to avoid
-                // pulling every profile row from the database (H-4 fix).
-                // Ideally this should be a dedicated Supabase RPC or view
-                // that returns DISTINCT school names server-side.
-                const { data } = await supabase
-                    .from('profiles')
-                    .select('school, schools')
-                    .limit(200);
-                if (data) {
-                    const allNames: string[] = [];
-                    for (const row of data) {
-                        const r = row as any;
-                        if (r.school && typeof r.school === 'string') allNames.push(r.school);
-                        if (Array.isArray(r.schools)) {
-                            for (const s of r.schools) {
-                                if (s && typeof s === 'string') allNames.push(s);
-                            }
-                        }
-                    }
-                    const unique = [...new Set(allNames.filter(Boolean))];
-                    setAllSchools(unique.sort());
-                }
-            } catch (e) {
-                console.log('Error fetching schools:', e);
-            }
-        })();
-    }, []);
-
-    useEffect(() => {
-        const q = value.trim().toLowerCase();
-        if (!q) { setSuggestions([]); return; }
-        setSuggestions(allSchools.filter(s => s.toLowerCase().includes(q)).slice(0, 5));
-    }, [value, allSchools]);
-
-    return (
-        <View>
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <TextInput
-                    style={{
-                        flex: 1,
-                        fontSize: 15,
-                        fontFamily: fonts.medium,
-                        color: colors.textPrimary,
-                        borderBottomWidth: 1.5,
-                        borderBottomColor: colors.maroon,
-                        paddingVertical: 4,
-                    }}
-                    value={value}
-                    onChangeText={onChange}
-                    autoFocus
-                    placeholder="Type school name..."
-                    placeholderTextColor={colors.textTertiary}
-                />
-                <AnimatedPressable onPress={onSave} style={{
-                    width: 30, height: 30, borderRadius: 10,
-                    backgroundColor: colors.maroon, alignItems: 'center', justifyContent: 'center', marginLeft: 8,
-                }} scaleDown={0.75}>
-                    <Animated.View style={{ transform: [{ rotate: saveSpinInterp }, { scale: saveScale }] }}>
-                        <Ionicons name="checkmark" size={16} color="white" />
-                    </Animated.View>
-                </AnimatedPressable>
-            </View>
-            {suggestions.length > 0 && (
-                <View style={{
-                    backgroundColor: 'white',
-                    borderRadius: 12,
-                    borderWidth: 1.5,
-                    borderColor: '#F0E0D0',
-                    marginTop: 6,
-                    overflow: 'hidden',
-                }}>
-                    {suggestions.map((s, i) => (
-                        <TouchableOpacity
-                            key={s}
-                            style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                paddingHorizontal: 12,
-                                paddingVertical: 10,
-                                borderTopWidth: i > 0 ? 1 : 0,
-                                borderTopColor: '#F0E0D0',
-                                gap: 8,
-                            }}
-                            onPress={() => onChange(s)}
-                        >
-                            <Ionicons name="school-outline" size={14} color={colors.textSecondary} />
-                            <Text style={{ fontSize: 14, fontFamily: fonts.medium, color: colors.textPrimary }}>{s}</Text>
-                        </TouchableOpacity>
-                    ))}
-                </View>
-            )}
-        </View>
-    );
 }
 
 export function ProfileScreen({
@@ -169,7 +62,9 @@ export function ProfileScreen({
     const [editUsername, setEditUsername] = useState(userData.username || '');
     const [editEmail, setEditEmail] = useState(userData.email || '');
     const [editGrade, setEditGrade] = useState(userData.grade || '');
-    const [editSchool, setEditSchool] = useState('');
+    const [showAddSchoolModal, setShowAddSchoolModal] = useState(false);
+    const [addSchoolModalKey, setAddSchoolModalKey] = useState(0);
+    const [pendingSchools, setPendingSchools] = useState<string[]>([]);
     const [editingField, setEditingField] = useState<string | null>(null);
 
     const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -346,15 +241,6 @@ export function ProfileScreen({
             if (field === 'name') updates.name = editName.trim();
             if (field === 'username') updates.username = editUsername.trim().toLowerCase();
             if (field === 'grade') updates.grade = editGrade.trim();
-            if (field === 'school') {
-                const newSchool = normalizeSchoolName(editSchool);
-                // Replace the school being edited, or add if new
-                const existingSchools = userData.schools || [];
-                if (!existingSchools.includes(newSchool) && newSchool) {
-                    updates.schools = [...existingSchools, newSchool];
-                    if (!userData.primarySchool) updates.primarySchool = newSchool;
-                }
-            }
 
             setEditingField(null);
             await onUpdateProfile(updates);
@@ -382,7 +268,54 @@ export function ProfileScreen({
                 Animated.timing(bannerSlide, { toValue: -30, duration: 250, useNativeDriver: true }),
             ]).start(() => setSavedBanner(false));
         }, 1600);
-    }, [editName, editUsername, editEmail, editGrade, editSchool, usernameStatus, onUpdateProfile, saveScale, saveRotation, bannerSlide, bannerOpacity]);
+    }, [editName, editUsername, editEmail, editGrade, usernameStatus, onUpdateProfile, saveScale, saveRotation, bannerSlide, bannerOpacity]);
+
+    const openAddSchoolModal = useCallback(() => {
+        setPendingSchools([]);
+        setAddSchoolModalKey((k) => k + 1);
+        setShowAddSchoolModal(true);
+    }, []);
+
+    const closeAddSchoolModal = useCallback(() => {
+        setPendingSchools([]);
+        setShowAddSchoolModal(false);
+    }, []);
+
+    const handleAddPickedSchool = useCallback((name: string) => {
+        const trimmed = name.trim();
+        if (!trimmed) return;
+        const existing = userData.schools || [];
+        if (existing.some((s) => s.toLowerCase() === trimmed.toLowerCase())) return;
+        setPendingSchools((prev) =>
+            prev.some((s) => s.toLowerCase() === trimmed.toLowerCase()) ? prev : [...prev, trimmed]
+        );
+    }, [userData.schools]);
+
+    const handleRemovePickedSchool = useCallback((name: string) => {
+        setPendingSchools((prev) => prev.filter((s) => s.toLowerCase() !== name.toLowerCase()));
+    }, []);
+
+    const saveAddedSchools = useCallback(async () => {
+        const existing = userData.schools || [];
+        const nextSchools = [...existing];
+        for (const school of pendingSchools) {
+            if (school && !nextSchools.some((s) => s.toLowerCase() === school.toLowerCase())) {
+                nextSchools.push(school);
+            }
+        }
+        if (nextSchools.length === existing.length) {
+            closeAddSchoolModal();
+            return;
+        }
+        const updates: Partial<UserData> = {
+            schools: nextSchools,
+            ...(userData.primarySchool ? {} : { primarySchool: nextSchools[0] || '' }),
+        };
+        await onUpdateProfile(updates);
+        success();
+        setPendingSchools([]);
+        setShowAddSchoolModal(false);
+    }, [userData.schools, userData.primarySchool, pendingSchools, onUpdateProfile, closeAddSchoolModal]);
 
     const saveSpinInterp = saveRotation.interpolate({
         inputRange: [0, 1],
@@ -723,23 +656,12 @@ export function ProfileScreen({
                                 )}
                                 {/* Add school button */}
                                 <TouchableOpacity
-                                    onPress={() => setEditingField('school')}
+                                    onPress={openAddSchoolModal}
                                     style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10 }}
                                 >
                                     <Ionicons name="add-circle-outline" size={18} color={colors.maroon} />
                                     <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: colors.maroon }}>Add School</Text>
                                 </TouchableOpacity>
-                                {editingField === 'school' && (
-                                    <View style={{ marginTop: 8 }}>
-                                        <SchoolEditField
-                                            value={editSchool}
-                                            onChange={setEditSchool}
-                                            onSave={() => saveField('school')}
-                                            saveScale={saveScale}
-                                            saveSpinInterp={saveSpinInterp}
-                                        />
-                                    </View>
-                                )}
                                 <Text style={{ fontSize: 11, fontFamily: fonts.regular, color: colors.textTertiary, marginTop: 6 }}>Long press a school to set as primary or remove</Text>
                             </View>
                         </View>
@@ -982,6 +904,68 @@ export function ProfileScreen({
                     </View>
                 </View>
             )}
+
+            {/* Add School Sheet */}
+            <Modal
+                visible={showAddSchoolModal}
+                animationType="slide"
+                presentationStyle="pageSheet"
+                onRequestClose={closeAddSchoolModal}
+            >
+                <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+                    <SheetHeader
+                        title="Add School"
+                        onCancel={closeAddSchoolModal}
+                        actionLabel="Done"
+                        onAction={saveAddedSchools}
+                        actionDisabled={pendingSchools.length === 0}
+                    />
+                    <ScrollView
+                        style={{ flex: 1 }}
+                        contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+                        keyboardShouldPersistTaps="handled"
+                    >
+                        {pendingSchools.length > 0 && (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+                                {pendingSchools.map((s) => (
+                                    <View
+                                        key={s}
+                                        style={{
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 6,
+                                            backgroundColor: `${colors.maroon}14`,
+                                            borderRadius: 14,
+                                            paddingHorizontal: 14,
+                                            paddingVertical: 8,
+                                            borderWidth: 1.5,
+                                            borderColor: colors.maroon,
+                                        }}
+                                    >
+                                        <Ionicons name="school" size={14} color={colors.maroon} />
+                                        <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: colors.maroon }}>{s}</Text>
+                                        <TouchableOpacity
+                                            onPress={() => handleRemovePickedSchool(s)}
+                                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                            accessibilityRole="button"
+                                            accessibilityLabel={`Remove ${s}`}
+                                        >
+                                            <Ionicons name="close-circle" size={16} color={colors.maroon} />
+                                        </TouchableOpacity>
+                                    </View>
+                                ))}
+                            </View>
+                        )}
+                        <SchoolPicker
+                            key={addSchoolModalKey}
+                            selectedSchools={[...(userData.schools || []), ...pendingSchools]}
+                            onAdd={handleAddPickedSchool}
+                            onRemove={handleRemovePickedSchool}
+                            autoFocusZip={showAddSchoolModal}
+                        />
+                    </ScrollView>
+                </View>
+            </Modal>
         </View>
     );
 }
