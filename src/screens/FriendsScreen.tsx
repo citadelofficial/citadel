@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   Image,
   StyleSheet,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Modal,
   Alert,
@@ -19,7 +20,8 @@ import {
   Share,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { BottomNav } from '../components/BottomNav';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BottomTabBarHeightContext } from 'react-native-bottom-tabs';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { colors, fonts } from '../theme';
@@ -44,9 +46,6 @@ interface FriendRequest {
 }
 
 interface Props {
-  onHome: () => void;
-  onScan: () => void;
-  onFiles: () => void;
   profilePicture: string | null;
   userName: string;
   userUsername: string;
@@ -363,7 +362,7 @@ function DiscoverSection({
 }
 
 export function FriendsScreen({
-  onHome, onScan, onFiles, profilePicture, userName, userUsername,
+  profilePicture, userName, userUsername,
   onPersonOpen, onProfileOpen, friends, friendRequests,
   onSendRequest, onAcceptRequest, onDeclineRequest, onCancelRequest, classes,
   userSchool, userSchools, onSchoolOpen,
@@ -378,6 +377,21 @@ export function FriendsScreen({
   onTutorialSkip = () => { },
   onTutorialFinish = () => { },
 }: Props) {
+  const insets = useSafeAreaInsets();
+  const tabBarHeight = useContext(BottomTabBarHeightContext) ?? 0;
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, () => setKeyboardOpen(true));
+    const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardOpen(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
   const [activeTab, setActiveTab] = useState<Tab>('friends');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
@@ -1218,7 +1232,8 @@ export function FriendsScreen({
 
         {/* Polished Composer */}
         <View style={{
-          paddingHorizontal: 16, paddingVertical: 12, paddingBottom: 34,
+          paddingHorizontal: 16, paddingVertical: 12,
+          paddingBottom: keyboardOpen ? 12 : Math.max(tabBarHeight + 10, insets.bottom + 66),
           backgroundColor: '#FFF8F2', borderTopWidth: 1, borderTopColor: '#F0E0D0',
         }}>
           <View style={{
@@ -1260,7 +1275,7 @@ export function FriendsScreen({
 
   return (
     <View style={styles.container}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic" showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
           <View>
             <Text style={styles.title}>Friends</Text>
@@ -1951,8 +1966,6 @@ export function FriendsScreen({
           onCancel={() => setDatePickerVisibility(false)}
         />
       )}
-
-      <BottomNav active="people" onHome={onHome} onScan={onScan} onFriends={() => { }} onFiles={onFiles} />
     </View>
   );
 }
@@ -1960,7 +1973,7 @@ export function FriendsScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#FFF8F2' },
   scroll: { flex: 1 },
-  scrollContent: { paddingTop: 56, paddingHorizontal: 24, paddingBottom: 120 },
+  scrollContent: { paddingTop: 56, paddingHorizontal: 24, paddingBottom: 24 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
   title: { fontSize: 30, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.5 },
   subtitle: { fontSize: 14, color: colors.textSecondary, marginTop: 4, fontFamily: fonts.regular },

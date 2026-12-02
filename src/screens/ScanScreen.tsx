@@ -21,7 +21,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as DocumentPicker from 'expo-document-picker';
-import { BottomNav } from '../components/BottomNav';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import AIWorkingSteps from '../components/AIWorkingSteps';
@@ -33,8 +32,6 @@ import * as FileSystem from 'expo-file-system/legacy';
 
 interface Props {
   onHome: () => void;
-  onFiles: () => void;
-  onFriends: () => void;
   classes: ClassData[];
   onSaveScan: (classId: string, file: FileData) => void;
   onAutoSort: (classId: string, updatedUnits: UnitData[], newFiles: FileData[]) => void;
@@ -107,8 +104,6 @@ const TUTORIAL_TOTAL_STEPS = 7;
 
 export function ScanScreen({
   onHome,
-  onFiles,
-  onFriends,
   classes,
   onSaveScan,
   onAutoSort,
@@ -143,7 +138,7 @@ export function ScanScreen({
   const tutorialGuide = tutorialStep === 5 ? {
     step: 5,
     title: 'Capture the next handout',
-    body: 'Scan paper notes, whiteboards, or worksheets and save them directly to a class. Next, head to People so sharing has somewhere to go.',
+    body: 'Scan paper notes, whiteboards, or worksheets and save them directly to a class. Next, tap People in the bar below so sharing has somewhere to go.',
   } : null;
 
   const recentScans = useMemo(
@@ -705,7 +700,7 @@ export function ScanScreen({
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.content} contentInsetAdjustmentBehavior="automatic" showsVerticalScrollIndicator={false}>
         {/* Header */}
         <View style={styles.topBar}>
           <AnimatedPressable onPress={onHome} style={styles.backBtn} scaleDown={0.88} accessibilityRole="button" accessibilityLabel="Go back">
@@ -1151,8 +1146,6 @@ export function ScanScreen({
         </View>
       </ScrollView>
 
-      <BottomNav active="scan" onHome={onHome} onFiles={onFiles} onScan={() => { }} onFriends={onFriends} highlightedTab={tutorialStep === 5 ? 'people' : undefined} />
-
       {/* ── Crop Modal ── */}
       <Modal visible={showCropModal} animationType="slide" statusBarTranslucent>
         <View style={cropStyles.container}>
@@ -1335,7 +1328,7 @@ export function ScanScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#FFF8F2' },
   scroll: { flex: 1 },
-  content: { paddingHorizontal: 24, paddingBottom: 120 },
+  content: { paddingHorizontal: 24, paddingBottom: 24 },
 
   topBar: {
     flexDirection: 'row',

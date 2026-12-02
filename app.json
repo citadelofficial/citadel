@@ -58,7 +58,8 @@
           "backgroundColor": "#3D0C11"
         }
       ],
-      "expo-status-bar"
+      "expo-status-bar",
+      "react-native-bottom-tabs"
     ],
     "extra": {
       "eas": {
@@ -66,7 +67,7 @@
       }
     },
     "runtimeVersion": {
-      "policy": "sdkVersion"
+      "policy": "appVersion"
     },
     "updates": {
       "url": "https://u.expo.dev/9871221b-3c55-4364-81c0-28793224b33d"

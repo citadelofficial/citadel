@@ -21,7 +21,6 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
-import { BottomNav } from '../components/BottomNav';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { FormattedText } from '../components/FormattedText';
@@ -39,9 +38,6 @@ import type { ClassData, FileData, SubUnitNote, UnitData, Quiz, QuizQuestion, Qu
 interface Props {
   classData: ClassData;
   onBack: () => void;
-  onFilesOpen: () => void;
-  onScan?: () => void;
-  onFriends?: () => void;
   onUpdateClass: (updatedClass: ClassData) => void;
   onPersonOpen?: (name: string) => void;
   unitProgress: Record<string, boolean>;
@@ -107,9 +103,6 @@ function buildClassmateList(total: number, preset: string[] | undefined, seed: s
 export function CourseDetailScreen({
   classData,
   onBack,
-  onFilesOpen,
-  onScan,
-  onFriends,
   onUpdateClass,
   onPersonOpen,
   unitProgress,
@@ -466,7 +459,7 @@ export function CourseDetailScreen({
   const tutorialGuide = tutorialStep === 3 ? {
     step: 3,
     title: 'See the class hub',
-    body: 'Units and sections keep the class from turning into a pile. Next, open Files to see everything saved for this class in one place.',
+    body: 'Units and sections keep the class from turning into a pile. Next, tap Files in the bar below to see everything saved for this class in one place.',
   } : null;
 
   useEffect(() => {
@@ -2170,7 +2163,7 @@ export function CourseDetailScreen({
 
     return (
       <View style={styles.container}>
-        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic">
           <View style={styles.unitHeader}>
             <TouchableOpacity onPress={() => setSelectedUnit(null)} style={styles.backBtn}>
               <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
@@ -2467,10 +2460,6 @@ export function CourseDetailScreen({
 
 
         </ScrollView>
-
-        <BottomNav active="home" onHome={onBack} onScan={onScan} onFriends={onFriends} onFiles={onFilesOpen} highlightedTab={tutorialStep === 3 ? 'files' : undefined} />
-
-
 
         {/* Add / Edit Quiz Modal */}
         <Modal visible={showAddQuiz} transparent animationType="fade" onRequestClose={() => { setShowAddQuiz(false); setEditingQuizId(null); setEditingQuizSubUnitId(null); }}>
@@ -3516,7 +3505,7 @@ export function CourseDetailScreen({
 
   return (
     <View style={styles.container}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic" showsVerticalScrollIndicator={false}>
         <View style={styles.hero}>
           <Image source={{ uri: resolveClassImage(classData.image, classData.title) }} style={styles.heroImage} />
           <View style={styles.heroOverlay} />
@@ -3875,8 +3864,6 @@ export function CourseDetailScreen({
           )}
         </View>
       </ScrollView>
-
-      <BottomNav active="home" onHome={onBack} onScan={onScan} onFriends={onFriends} onFiles={onFilesOpen} highlightedTab={tutorialStep === 3 ? 'files' : undefined} />
 
       <Modal visible={showAPPracticeSetup} transparent animationType="fade" onRequestClose={() => setShowAPPracticeSetup(false)}>
         <View style={styles.modalBackdropCentered}>
@@ -4750,7 +4737,7 @@ export function CourseDetailScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#FFF8F2' },
   scroll: { flex: 1 },
-  scrollContent: { paddingBottom: 120 },
+  scrollContent: { paddingBottom: 24 },
 
   hero: { height: 260, width: '100%' },
   heroImage: { ...StyleSheet.absoluteFill },

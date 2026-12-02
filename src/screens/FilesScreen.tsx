@@ -17,7 +17,6 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import { BottomNav } from '../components/BottomNav';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { FormattedText } from '../components/FormattedText';
 import { colors, fonts } from '../theme';
@@ -33,9 +32,7 @@ interface Props {
   initialClassId: string;
   initialFileId?: number | null;
   onBack: () => void;
-  onHome: () => void;
   onScan?: () => void;
-  onFriends?: () => void;
   onUpdateClass: (updatedClass: ClassData) => void;
   onRequestAIConsent?: (featureName?: string) => Promise<boolean>;
   requireAIConsent?: (featureName?: string) => Promise<boolean>;
@@ -72,9 +69,7 @@ export function FilesScreen({
   initialClassId,
   initialFileId,
   onBack,
-  onHome,
   onScan,
-  onFriends,
   onUpdateClass,
   onRequestAIConsent,
   requireAIConsent: requireAIConsentProp,
@@ -359,7 +354,7 @@ export function FilesScreen({
   const tutorialGuide = tutorialStep === 4 ? {
     step: 4,
     title: 'Find what you save',
-    body: 'Files collects scans, uploads, and merged notes in one searchable workspace. Next, jump to Scan so you can add something new.',
+    body: 'Files collects scans, uploads, and merged notes in one searchable workspace. Next, tap Scan in the bar below to add something new.',
   } : null;
 
   const filteredFiles = useMemo(() => {
@@ -664,7 +659,7 @@ export function FilesScreen({
 
     return (
       <View style={styles.container}>
-        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic">
           <View style={styles.header}>
             <TouchableOpacity onPress={() => setSelectedFile(null)} style={styles.backBtn} accessibilityRole="button" accessibilityLabel="Go back">
               <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
@@ -1297,15 +1292,13 @@ export function FilesScreen({
             </ScrollView>
           </View>
         </Modal>
-
-        <BottomNav active="files" onHome={onHome} onScan={onScan} onFriends={onFriends} onFiles={() => { }} highlightedTab={tutorialStep === 4 ? 'scan' : undefined} />
       </View>
     );
   }
 
   return (
     <View style={styles.container}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic">
         <View style={styles.topBar}>
           <TouchableOpacity onPress={onBack} style={styles.backBtn}>
             <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
@@ -1590,8 +1583,6 @@ export function FilesScreen({
         </Modal>
 
       </ScrollView>
-
-      <BottomNav active="files" onHome={onHome} onScan={onScan} onFriends={onFriends} onFiles={() => { }} highlightedTab={tutorialStep === 4 ? 'scan' : undefined} />
     </View>
   );
 }
@@ -1599,7 +1590,7 @@ export function FilesScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#FFF8F2' },
   scroll: { flex: 1 },
-  scrollContent: { paddingTop: 56, paddingHorizontal: 24, paddingBottom: 120 },
+  scrollContent: { paddingTop: 56, paddingHorizontal: 24, paddingBottom: 24 },
   topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
   backBtn: { width: 42, height: 42, borderRadius: 16, backgroundColor: 'white', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#F0E0D0' },
   titleCenter: { alignItems: 'center' },

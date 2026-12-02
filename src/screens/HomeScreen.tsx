@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -22,7 +22,8 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { BottomNav } from '../components/BottomNav';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BottomTabBarHeightContext } from 'react-native-bottom-tabs';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { SATDailyPractice } from '../components/SATDailyPractice';
@@ -102,7 +103,6 @@ interface Props {
   onTutorialNext?: () => void;
   onTutorialBack?: () => void;
   onTutorialSkip?: () => void;
-  unreadMessageCount?: number;
   friendsCount?: number;
 }
 
@@ -372,9 +372,11 @@ export function HomeScreen({
   onTutorialNext = () => { },
   onTutorialBack = () => { },
   onTutorialSkip = () => { },
-  unreadMessageCount = 0,
   friendsCount = 0,
 }: Props) {
+  const insets = useSafeAreaInsets();
+  const tabBarHeight = useContext(BottomTabBarHeightContext) ?? 0;
+  const bottomOverlayOffset = Math.max(tabBarHeight, insets.bottom + 56) + 12;
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFilter, setSearchFilter] = useState<SearchFilter>('all');
   const [showFilterMenu, setShowFilterMenu] = useState(false);
@@ -1207,7 +1209,7 @@ export function HomeScreen({
 
   return (
     <View style={styles.container}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic" showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
           <View>
             <Text style={styles.greeting}>{userName ? `Hello, ${userName}` : 'Welcome Back'}</Text>
@@ -1897,7 +1899,7 @@ export function HomeScreen({
           <Animated.View
             style={{
               position: 'absolute',
-              bottom: 120,
+              bottom: bottomOverlayOffset,
               left: 30,
               right: 30,
               alignItems: 'center',
@@ -1933,6 +1935,7 @@ export function HomeScreen({
           style={[
             styles.undoSnackbarWrap,
             {
+              bottom: bottomOverlayOffset,
               opacity: undoAnim,
               transform: [
                 {
@@ -1953,8 +1956,6 @@ export function HomeScreen({
           </View>
         </Animated.View>
       )}
-
-      <BottomNav active="home" onHome={() => { }} onScan={onScanOpen} onFriends={onFriendsOpen} onFiles={() => onFilesOpen()} messageBadge={unreadMessageCount} />
 
       {/* Notification Tray Modal */}
       <Modal visible={showNotificationTray} transparent animationType="fade" onRequestClose={() => setShowNotificationTray(false)}>
@@ -2712,7 +2713,7 @@ export function HomeScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#FFF8F2' },
   scroll: { flex: 1 },
-  scrollContent: { paddingTop: 56, paddingHorizontal: 24, paddingBottom: 120 },
+  scrollContent: { paddingTop: 56, paddingHorizontal: 24, paddingBottom: 24 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
   greeting: { fontSize: 30, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.5 },
   subtitle: { fontSize: 14, color: colors.textSecondary, marginTop: 4, fontFamily: fonts.regular },

@@ -17,6 +17,7 @@ import { ProfileScreen } from './src/screens/ProfileScreen';
 import { PersonProfileScreen } from './src/screens/PersonProfileScreen';
 import { InfoPageScreen } from './src/screens/InfoPageScreen';
 import { SchoolScreen } from './src/screens/SchoolScreen';
+import { NativeTabs, isTabScreen } from './src/components/NativeTabs';
 import type { Screen, FriendData, ClassInvite } from './src/types';
 import type { UserData, ClassData, FileData, UnitData } from './src/types';
 import { defaultClasses } from './src/data/defaultClasses';
@@ -1577,35 +1578,155 @@ export default function App() {
             supportEmail={SUPPORT_EMAIL}
           />
         )}
-        {currentScreen === 'home' && (
-          <HomeScreen
-            onCourseOpen={handleOpenCourse}
-            onFilesOpen={openFiles}
-            onScanOpen={openScan}
-            onFriendsOpen={openFriends}
-            onProfileOpen={() => navigateTo('profile')}
-            userName={userData.name}
-            profilePicture={userData.profilePicture}
-            grade={userData.grade}
-            school={userData.primarySchool}
-            schools={userData.schools}
-            onUpdateProfile={handleUpdateProfile}
-            classes={classes}
-            onAddClass={handleAddClass}
-            onRemoveClass={handleRemoveClass}
-            onUpdateClass={handleUpdateClass}
-            shortcuts={shortcuts}
-            onUpdateShortcuts={handleUpdateShortcuts}
-            onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
-            classInvites={classInvites}
-            onAcceptClassInvite={handleAcceptClassInvite}
-            onDeclineClassInvite={handleDeclineClassInvite}
-            tutorialStep={tutorialStep}
-            onTutorialNext={advanceTutorial}
-            onTutorialBack={retreatTutorial}
-            onTutorialSkip={endTutorial}
+        {isTabScreen(currentScreen) && (
+          <NativeTabs
+            currentScreen={currentScreen}
             unreadMessageCount={unreadMessageCount}
-            friendsCount={activeFriends.length}
+            tutorialStep={tutorialStep}
+            onHome={() => {
+              setInitialFileId(null);
+              if (currentScreen === 'course-detail') {
+                goBack();
+              } else if (currentScreen !== 'home') {
+                navigateToRoot('home');
+              }
+            }}
+            onScan={() => {
+              setInitialFileId(null);
+              openScan();
+            }}
+            onPeople={() => {
+              setInitialFileId(null);
+              openFriends();
+            }}
+            onFiles={() => openFiles()}
+            renderTabContent={(key) => {
+              if (key === 'home') {
+                if (currentScreen === 'course-detail' && selectedClass) {
+                  return (
+                    <CourseDetailScreen
+                      classData={selectedClass}
+                      onBack={goBack}
+                      onUpdateClass={handleUpdateClass}
+                      onPersonOpen={(name) => openPersonByName(name)}
+                      unitProgress={unitProgress}
+                      onUpdateProgress={handleUpdateProgress}
+                      userName={userData.name}
+                      onSendClassInvite={(toUserId: string, cls: ClassData[]) => handleSendClassInvite(toUserId, cls)}
+                      pendingScanNote={pendingScanNote}
+                      onClearPendingScanNote={() => setPendingScanNote(null)}
+                      onRequestAIConsent={requestAIConsent}
+                      requireAIConsent={requireAIConsent}
+                      hasAIConsent={!!userData.aiConsentAt}
+                      tutorialStep={tutorialStep}
+                      onTutorialNext={advanceTutorial}
+                      onTutorialBack={retreatTutorial}
+                      onTutorialSkip={endTutorial}
+                    />
+                  );
+                }
+                return (
+                  <HomeScreen
+                    onCourseOpen={handleOpenCourse}
+                    onFilesOpen={openFiles}
+                    onScanOpen={openScan}
+                    onFriendsOpen={openFriends}
+                    onProfileOpen={() => navigateTo('profile')}
+                    userName={userData.name}
+                    profilePicture={userData.profilePicture}
+                    grade={userData.grade}
+                    school={userData.primarySchool}
+                    schools={userData.schools}
+                    onUpdateProfile={handleUpdateProfile}
+                    classes={classes}
+                    onAddClass={handleAddClass}
+                    onRemoveClass={handleRemoveClass}
+                    onUpdateClass={handleUpdateClass}
+                    shortcuts={shortcuts}
+                    onUpdateShortcuts={handleUpdateShortcuts}
+                    onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
+                    classInvites={classInvites}
+                    onAcceptClassInvite={handleAcceptClassInvite}
+                    onDeclineClassInvite={handleDeclineClassInvite}
+                    tutorialStep={tutorialStep}
+                    onTutorialNext={advanceTutorial}
+                    onTutorialBack={retreatTutorial}
+                    onTutorialSkip={endTutorial}
+                    friendsCount={activeFriends.length}
+                  />
+                );
+              }
+              if (key === 'files') {
+                return (
+                  <FilesScreen
+                    classes={classes}
+                    initialClassId={selectedClassId}
+                    initialFileId={initialFileId}
+                    onBack={() => { setInitialFileId(null); goBack(); }}
+                    onScan={() => { setInitialFileId(null); openScan(); }}
+                    onUpdateClass={handleUpdateClass}
+                    onRequestAIConsent={requestAIConsent}
+                    requireAIConsent={requireAIConsent}
+                    hasAIConsent={!!userData.aiConsentAt}
+                    tutorialStep={tutorialStep}
+                    onTutorialNext={advanceTutorial}
+                    onTutorialBack={retreatTutorial}
+                    onTutorialSkip={endTutorial}
+                  />
+                );
+              }
+              if (key === 'scan') {
+                return (
+                  <ScanScreen
+                    onHome={() => navigateToRoot('home')}
+                    classes={classes}
+                    onSaveScan={handleSaveScan}
+                    onAutoSort={handleAutoSort}
+                    onAddClass={handleAddClass}
+                    onOpenFile={(classId, fileId) => openFiles(classId, fileId)}
+                    userName={userData.name}
+                    onRequestAIConsent={requestAIConsent}
+                    requireAIConsent={requireAIConsent}
+                    hasAIConsent={!!userData.aiConsentAt}
+                    tutorialStep={tutorialStep}
+                    onTutorialNext={advanceTutorial}
+                    onTutorialBack={retreatTutorial}
+                    onTutorialSkip={endTutorial}
+                  />
+                );
+              }
+              return (
+                <FriendsScreen
+                  profilePicture={userData.profilePicture}
+                  userName={userData.name}
+                  userUsername={userData.username}
+                  onPersonOpen={(person) => openPersonProfile(person)}
+                  onProfileOpen={() => navigateTo('profile')}
+                  friends={activeFriends}
+                  friendRequests={activeFriendRequests}
+                  onSendRequest={handleSendRequest}
+                  onAcceptRequest={handleAcceptRequest}
+                  onDeclineRequest={handleDeclineRequest}
+                  onCancelRequest={handleCancelRequest}
+                  classes={classes}
+                  userSchool={userData.primarySchool}
+                  userSchools={userData.schools}
+                  onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
+                  classInvites={activeClassInvites}
+                  onAcceptClassInvite={handleAcceptClassInvite}
+                  onDeclineClassInvite={handleDeclineClassInvite}
+                  onRefreshFriends={handleRefreshFriends}
+                  onBlockUser={handleBlockUser}
+                  initialChatFriendId={pendingChatFriendId}
+                  onClearInitialChat={() => setPendingChatFriendId(null)}
+                  tutorialStep={tutorialStep}
+                  onTutorialNext={advanceTutorial}
+                  onTutorialBack={retreatTutorial}
+                  onTutorialSkip={endTutorial}
+                  onTutorialFinish={endTutorial}
+                />
+              );
+            }}
           />
         )}
         {currentScreen === 'profile' && (
@@ -1680,103 +1801,6 @@ export default function App() {
             page={activeInfoPage}
             onBack={goBack}
             supportEmail={SUPPORT_EMAIL}
-          />
-        )}
-        {currentScreen === 'course-detail' && selectedClass && (
-          <CourseDetailScreen
-            classData={selectedClass}
-            onBack={goBack}
-            onFilesOpen={() => openFiles()}
-            onScan={openScan}
-            onFriends={openFriends}
-            onUpdateClass={handleUpdateClass}
-            onPersonOpen={(name) => openPersonByName(name)}
-            unitProgress={unitProgress}
-            onUpdateProgress={handleUpdateProgress}
-            userName={userData.name}
-            onSendClassInvite={(toUserId: string, cls: ClassData[]) => handleSendClassInvite(toUserId, cls)}
-            pendingScanNote={pendingScanNote}
-            onClearPendingScanNote={() => setPendingScanNote(null)}
-            onRequestAIConsent={requestAIConsent}
-            requireAIConsent={requireAIConsent}
-            hasAIConsent={!!userData.aiConsentAt}
-            tutorialStep={tutorialStep}
-            onTutorialNext={advanceTutorial}
-            onTutorialBack={retreatTutorial}
-            onTutorialSkip={endTutorial}
-          />
-        )}
-        {currentScreen === 'files' && (
-          <FilesScreen
-            classes={classes}
-            initialClassId={selectedClassId}
-            initialFileId={initialFileId}
-            onBack={() => { setInitialFileId(null); goBack(); }}
-            onHome={() => { setInitialFileId(null); navigateToRoot('home'); }}
-            onScan={() => { setInitialFileId(null); openScan(); }}
-            onFriends={() => { setInitialFileId(null); openFriends(); }}
-            onUpdateClass={handleUpdateClass}
-            onRequestAIConsent={requestAIConsent}
-            requireAIConsent={requireAIConsent}
-            hasAIConsent={!!userData.aiConsentAt}
-            tutorialStep={tutorialStep}
-            onTutorialNext={advanceTutorial}
-            onTutorialBack={retreatTutorial}
-            onTutorialSkip={endTutorial}
-          />
-        )}
-        {currentScreen === 'scan' && (
-          <ScanScreen
-            onHome={() => navigateToRoot('home')}
-            onFiles={() => openFiles()}
-            onFriends={openFriends}
-            classes={classes}
-            onSaveScan={handleSaveScan}
-            onAutoSort={handleAutoSort}
-            onAddClass={handleAddClass}
-            onOpenFile={(classId, fileId) => openFiles(classId, fileId)}
-            userName={userData.name}
-            onRequestAIConsent={requestAIConsent}
-            requireAIConsent={requireAIConsent}
-            hasAIConsent={!!userData.aiConsentAt}
-            tutorialStep={tutorialStep}
-            onTutorialNext={advanceTutorial}
-            onTutorialBack={retreatTutorial}
-            onTutorialSkip={endTutorial}
-          />
-        )}
-        {currentScreen === 'friends' && (
-          <FriendsScreen
-            onHome={() => navigateToRoot('home')}
-            onScan={openScan}
-            onFiles={() => openFiles()}
-            profilePicture={userData.profilePicture}
-            userName={userData.name}
-            userUsername={userData.username}
-            onPersonOpen={(person) => openPersonProfile(person)}
-            onProfileOpen={() => navigateTo('profile')}
-            friends={activeFriends}
-            friendRequests={activeFriendRequests}
-            onSendRequest={handleSendRequest}
-            onAcceptRequest={handleAcceptRequest}
-            onDeclineRequest={handleDeclineRequest}
-            onCancelRequest={handleCancelRequest}
-            classes={classes}
-            userSchool={userData.primarySchool}
-            userSchools={userData.schools}
-            onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
-            classInvites={activeClassInvites}
-            onAcceptClassInvite={handleAcceptClassInvite}
-            onDeclineClassInvite={handleDeclineClassInvite}
-            onRefreshFriends={handleRefreshFriends}
-            onBlockUser={handleBlockUser}
-            initialChatFriendId={pendingChatFriendId}
-            onClearInitialChat={() => setPendingChatFriendId(null)}
-            tutorialStep={tutorialStep}
-            onTutorialNext={advanceTutorial}
-            onTutorialBack={retreatTutorial}
-            onTutorialSkip={endTutorial}
-            onTutorialFinish={endTutorial}
           />
         )}
         {currentScreen === 'school' && (
