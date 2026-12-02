@@ -1142,22 +1142,24 @@ export default function App() {
   const handleSendRequest = async (username: string): Promise<{ success: boolean; message: string }> => {
     if (!session?.user?.id) return { success: false, message: 'Not logged in.' };
     const userId = session.user.id;
+    const clean = username.trim().replace(/^@/, '').toLowerCase();
 
     try {
       // Can't add yourself
-      if (username.toLowerCase() === userData.username.toLowerCase()) {
+      if (clean === userData.username.trim().toLowerCase()) {
         return { success: false, message: "That's your own username!" };
       }
 
-      // Find user by username
-      const { data: targetProfile } = await supabase
-        .from('profiles')
-        .select('id, username, display_name')
-        .eq('username', username)
-        .maybeSingle();
+      // Find user by username via RLS-safe RPC
+      const { data, error: searchError } = await supabase.rpc('find_user_by_username', { p_username: clean });
+      if (searchError) {
+        console.error('Username lookup error:', searchError);
+        return { success: false, message: 'Could not search right now. Please try again.' };
+      }
+      const targetProfile = Array.isArray(data) ? data[0] : data;
 
       if (!targetProfile) {
-        return { success: false, message: `No user found with username "${username}".` };
+        return { success: false, message: `No user found with username "${clean}".` };
       }
 
       // Check if already friends
@@ -1169,7 +1171,7 @@ export default function App() {
         .maybeSingle();
 
       if (existingFriend) {
-        return { success: false, message: `You're already friends with ${targetProfile.display_name || username}.` };
+        return { success: false, message: `You're already friends with ${targetProfile.display_name || clean}.` };
       }
 
       // Check if request already sent
@@ -1198,7 +1200,7 @@ export default function App() {
         return { success: false, message: 'Could not send request. Please try again.' };
       }
 
-      return { success: true, message: `Request sent to ${targetProfile.display_name || username}!` };
+      return { success: true, message: `Request sent to ${targetProfile.display_name || clean}!` };
     } catch (err: any) {
       console.error('Friend request exception:', err);
       return { success: false, message: 'Something went wrong. Please try again.' };
