@@ -5,7 +5,7 @@ export const colors = {
   bgSecondary: '#FFF8F2',
   textPrimary: '#111111',
   textSecondary: '#666666',
-  textTertiary: '#999999',
+  textTertiary: '#737373',
   inputBg: '#FFF5ED',
   warmBorder: '#F0E0D0',
   cream: '#FEF5EC',

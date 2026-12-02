@@ -18,6 +18,7 @@ import {
   Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { MenuView } from '@react-native-menu/menu';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
@@ -2285,6 +2286,8 @@ export function CourseDetailScreen({
                       }
                     }}
                     scaleDown={0.85}
+                    accessibilityRole="button"
+                    accessibilityLabel={done ? `Unit ${idx + 1} complete` : `Mark unit ${idx + 1} complete`}
                   >
                     {done ? (
                       <Ionicons name="checkmark" size={18} color="white" />
@@ -2412,40 +2415,68 @@ export function CourseDetailScreen({
                                       <View style={styles.quizActions}>
                                         {quiz.score !== undefined && (
                                           <View style={[styles.quizScorePill, { backgroundColor: quiz.score >= 80 ? '#D1FAE5' : '#FEF3C7' }]}>
-                                            <Text style={[styles.quizScoreText, { color: quiz.score >= 80 ? '#059669' : '#d97706' }]}>{quiz.score}%</Text>
+                                            <Text maxFontSizeMultiplier={1.4} style={[styles.quizScoreText, { color: quiz.score >= 80 ? '#047857' : '#92400E' }]}>{quiz.score}%</Text>
                                           </View>
                                         )}
                                         {quiz.score === undefined && (
                                           <View style={[styles.quizScorePill, { backgroundColor: '#EDE9FE' }]}>
-                                            <Text style={[styles.quizScoreText, { color: '#7c3aed' }]}>Awaiting AI</Text>
+                                            <Text maxFontSizeMultiplier={1.4} style={[styles.quizScoreText, { color: '#7c3aed' }]}>Awaiting AI</Text>
                                           </View>
                                         )}
                                         {(quiz.scoreHistory?.length || 0) > 0 && (
-                                          <TouchableOpacity style={[styles.quizTakeBtn, { backgroundColor: `${classAccent}15` }]} onPress={() => openLatestQuizAttempt(quiz, subUnit.id)}>
-                                            <Text style={[styles.quizTakeBtnText, { color: classAccent }]}>Review</Text>
+                                          <TouchableOpacity
+                                            style={[styles.quizTakeBtn, { backgroundColor: '#F3ECE6' }]}
+                                            onPress={() => openLatestQuizAttempt(quiz, subUnit.id)}
+                                            hitSlop={6}
+                                          >
+                                            <Text maxFontSizeMultiplier={1.4} style={[styles.quizTakeBtnText, { color: colors.textPrimary }]}>Review</Text>
                                           </TouchableOpacity>
                                         )}
-                                        <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(subUnit.id, quiz)}>
-                                          <Text style={styles.quizTakeBtnText}>Retake</Text>
+                                        <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(subUnit.id, quiz)} hitSlop={6}>
+                                          <Text maxFontSizeMultiplier={1.4} style={styles.quizTakeBtnText}>Retake</Text>
                                         </TouchableOpacity>
                                         {(quiz.scoreHistory?.length || 0) > 1 && (
-                                          <TouchableOpacity onPress={() => openScoreHistory(quiz, subUnit.id)} hitSlop={8} style={styles.quizIconAction}>
-                                            <Ionicons name="stats-chart" size={15} color={classAccent} />
+                                          <TouchableOpacity
+                                            onPress={() => openScoreHistory(quiz, subUnit.id)}
+                                            hitSlop={14}
+                                            style={styles.quizIconAction}
+                                            accessibilityRole="button"
+                                            accessibilityLabel="Score history"
+                                          >
+                                            <Ionicons name="stats-chart" size={15} color={colors.textSecondary} />
                                           </TouchableOpacity>
                                         )}
-                                        <TouchableOpacity onPress={() => deleteQuiz(subUnit.id, quiz.id)} hitSlop={8} style={styles.quizIconAction}>
+                                        <TouchableOpacity
+                                          onPress={() => deleteQuiz(subUnit.id, quiz.id)}
+                                          hitSlop={14}
+                                          style={styles.quizIconAction}
+                                          accessibilityRole="button"
+                                          accessibilityLabel="Delete quiz"
+                                        >
                                           <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
                                         </TouchableOpacity>
                                       </View>
                                     ) : isReady ? (
                                       <View style={styles.quizActions}>
-                                        <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(subUnit.id, quiz)}>
-                                          <Text style={styles.quizTakeBtnText}>Take</Text>
+                                        <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(subUnit.id, quiz)} hitSlop={6}>
+                                          <Text maxFontSizeMultiplier={1.4} style={styles.quizTakeBtnText}>Take</Text>
                                         </TouchableOpacity>
-                                        <TouchableOpacity onPress={() => openEditQuiz(quiz, subUnit.id)} hitSlop={8} style={styles.quizIconAction}>
+                                        <TouchableOpacity
+                                          onPress={() => openEditQuiz(quiz, subUnit.id)}
+                                          hitSlop={14}
+                                          style={styles.quizIconAction}
+                                          accessibilityRole="button"
+                                          accessibilityLabel="Edit quiz"
+                                        >
                                           <Ionicons name="pencil" size={15} color={colors.textTertiary} />
                                         </TouchableOpacity>
-                                        <TouchableOpacity onPress={() => deleteQuiz(subUnit.id, quiz.id)} hitSlop={8} style={styles.quizIconAction}>
+                                        <TouchableOpacity
+                                          onPress={() => deleteQuiz(subUnit.id, quiz.id)}
+                                          hitSlop={14}
+                                          style={styles.quizIconAction}
+                                          accessibilityRole="button"
+                                          accessibilityLabel="Delete quiz"
+                                        >
                                           <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
                                         </TouchableOpacity>
                                       </View>
@@ -2942,7 +2973,7 @@ export function CourseDetailScreen({
                               </Text>
                             </View>
                             <View style={[styles.quizScorePill, { backgroundColor: best >= 80 ? '#D1FAE5' : best >= 50 ? '#FEF3C7' : '#FEE2E2' }]}>
-                              <Text style={[styles.quizScoreText, { color: best >= 80 ? '#059669' : best >= 50 ? '#d97706' : '#dc2626' }]}>{best}%</Text>
+                              <Text maxFontSizeMultiplier={1.4} style={[styles.quizScoreText, { color: best >= 80 ? '#047857' : best >= 50 ? '#92400E' : '#dc2626' }]}>{best}%</Text>
                             </View>
                           </View>
                           {attempts.map((attempt, ai) => {
@@ -2962,12 +2993,12 @@ export function CourseDetailScreen({
                                 }}>
                                   <View style={{
                                     width: `${attempt.score}%`, height: 6, borderRadius: 3,
-                                    backgroundColor: attempt.score >= 80 ? '#059669' : attempt.score >= 50 ? '#d97706' : '#dc2626',
+                                    backgroundColor: attempt.score >= 80 ? '#047857' : attempt.score >= 50 ? '#92400E' : '#dc2626',
                                   }} />
                                 </View>
                                 <Text style={{
                                   fontFamily: fonts.semiBold, fontSize: 12, width: 36, textAlign: 'right',
-                                  color: attempt.score >= 80 ? '#059669' : attempt.score >= 50 ? '#d97706' : '#dc2626',
+                                  color: attempt.score >= 80 ? '#047857' : attempt.score >= 50 ? '#92400E' : '#dc2626',
                                 }}>{attempt.score}%</Text>
                                 {diff > 0 && <Text style={{ fontFamily: fonts.medium, fontSize: 11, color: '#059669' }}>↑{diff}</Text>}
                                 {diff < 0 && <Text style={{ fontFamily: fonts.medium, fontSize: 11, color: '#dc2626' }}>↓{Math.abs(diff)}</Text>}
@@ -3585,17 +3616,38 @@ export function CourseDetailScreen({
         <View style={[styles.sheet, tutorialGuide && styles.sheetWithTutorial]}>
           <Text style={styles.courseTitle}>{classData.title}</Text>
           <View style={styles.badgeRow}>
-            <TouchableOpacity style={styles.badge} onPress={openBlockEditModal} activeOpacity={0.7}>
-              <Text style={styles.badgeText}>{classData.block}</Text>
+            <TouchableOpacity
+              style={styles.badge}
+              onPress={openBlockEditModal}
+              activeOpacity={0.7}
+              hitSlop={{ top: 6, bottom: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel={`Change block, ${classData.block}`}
+            >
+              <Text maxFontSizeMultiplier={1.4} style={styles.badgeText}>{classData.block}</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.codePill, { backgroundColor: `${classAccent}10` }]} onPress={openCodeEditModal} activeOpacity={0.7}>
-              <Ionicons name="key" size={13} color={classAccent} />
-              <Text style={[styles.codeText, { color: classAccent }]}>{classData.classCode}</Text>
+            <TouchableOpacity
+              style={[styles.codePill, { backgroundColor: '#F3ECE6' }]}
+              onPress={openCodeEditModal}
+              activeOpacity={0.7}
+              hitSlop={{ top: 6, bottom: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel={`Class code ${classData.classCode}, edit`}
+            >
+              <Ionicons name="key" size={13} color={colors.textPrimary} />
+              <Text maxFontSizeMultiplier={1.4} style={[styles.codeText, { color: colors.textPrimary }]}>{classData.classCode}</Text>
             </TouchableOpacity>
             {!isNewClass && (
-              <TouchableOpacity style={[styles.codePill, { backgroundColor: `${classAccent}10`, paddingHorizontal: 10 }]} onPress={() => setShowInviteModal(true)} activeOpacity={0.7}>
-                <Ionicons name="person-add" size={13} color={classAccent} />
-                <Text style={[styles.codeText, { color: classAccent }]}>Invite</Text>
+              <TouchableOpacity
+                style={[styles.codePill, { backgroundColor: '#F3ECE6', paddingHorizontal: 10 }]}
+                onPress={() => setShowInviteModal(true)}
+                activeOpacity={0.7}
+                hitSlop={{ top: 6, bottom: 6 }}
+                accessibilityRole="button"
+                accessibilityLabel="Invite classmates"
+              >
+                <Ionicons name="person-add" size={13} color={colors.textPrimary} />
+                <Text maxFontSizeMultiplier={1.4} style={[styles.codeText, { color: colors.textPrimary }]}>Invite</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -3607,12 +3659,12 @@ export function CourseDetailScreen({
             return (
               <View style={styles.stats}>
                 <TouchableOpacity style={[styles.stat, styles.statPressable]} onPress={() => setShowClassmatesModal(true)} activeOpacity={0.8}>
-                  <Ionicons name="people" size={16} color={classAccent} />
+                  <Ionicons name="people" size={16} color={colors.textSecondary} />
                   <Text style={styles.statText}>{classData.classmates} Classmates</Text>
                   <Ionicons name="chevron-forward" size={14} color={colors.textTertiary} />
                 </TouchableOpacity>
                 <View style={styles.stat}>
-                  <Ionicons name="document-text" size={16} color={classAccent} />
+                  <Ionicons name="document-text" size={16} color={colors.textSecondary} />
                   <Text style={styles.statText}>{docCount} Documents</Text>
                 </View>
               </View>
@@ -3623,7 +3675,7 @@ export function CourseDetailScreen({
           {/* Teacher row */}
           {!isNewClass && (
             <View style={styles.teacherRow}>
-              <Ionicons name="school-outline" size={16} color={classAccent} />
+              <Ionicons name="school-outline" size={16} color={colors.textSecondary} />
               {editingTeacher ? (
                 <View style={styles.teacherEditRow}>
                   <TextInput
@@ -3635,20 +3687,32 @@ export function CourseDetailScreen({
                     autoFocus
                   />
                   <TouchableOpacity
-                    style={[styles.teacherSaveBtn, { backgroundColor: classAccent }]}
+                    style={[styles.teacherSaveBtn, { backgroundColor: colors.maroon }]}
                     onPress={() => {
                       onUpdateClass({ ...classData, teacher: teacherDraft.trim() || undefined });
                       setEditingTeacher(false);
                     }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Save teacher"
                   >
                     <Ionicons name="checkmark" size={14} color="white" />
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={() => { setEditingTeacher(false); setTeacherDraft(classData.teacher || ''); }}>
+                  <TouchableOpacity
+                    onPress={() => { setEditingTeacher(false); setTeacherDraft(classData.teacher || ''); }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Cancel editing teacher"
+                  >
                     <Ionicons name="close" size={18} color={colors.textTertiary} />
                   </TouchableOpacity>
                 </View>
               ) : (
-                <TouchableOpacity style={styles.teacherDisplay} onPress={() => { setTeacherDraft(classData.teacher || ''); setEditingTeacher(true); }}>
+                <TouchableOpacity
+                  style={styles.teacherDisplay}
+                  onPress={() => { setTeacherDraft(classData.teacher || ''); setEditingTeacher(true); }}
+                  hitSlop={{ top: 6, bottom: 6 }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Edit teacher"
+                >
                   <Text style={styles.teacherText}>
                     {classData.teacher ? classData.teacher : 'Add Teacher'}
                   </Text>
@@ -3661,7 +3725,7 @@ export function CourseDetailScreen({
           {isAPClass && (
             <View style={styles.apPracticeSection}>
               <TouchableOpacity
-                style={[styles.apPracticeCard, { borderColor: `${classAccent}33`, backgroundColor: `${classAccent}10` }]}
+                style={[styles.apPracticeCard, { borderColor: '#F0E0D0', backgroundColor: '#FFF5ED' }]}
                 onPress={() => setShowAPPracticeSetup(true)}
                 activeOpacity={0.85}
                 disabled={apPracticeLoading}
@@ -3681,7 +3745,7 @@ export function CourseDetailScreen({
                     Comprehensive AI questions from the course topics, not class notes.
                   </Text>
                 </View>
-                <Ionicons name="chevron-forward" size={18} color={classAccent} />
+                <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
               </TouchableOpacity>
 
               {(classData.apPracticeTests || []).length > 0 && (
@@ -3689,48 +3753,87 @@ export function CourseDetailScreen({
                   {(classData.apPracticeTests || []).map((quiz) => {
                     const latestAttempt = quiz.scoreHistory?.[quiz.scoreHistory.length - 1];
                     const isGraded = quiz.status === 'graded' && latestAttempt;
+                    const apQuizMenuActions = [
+                      ...(isGraded && latestAttempt ? [{ id: 'review', title: 'Review', image: 'doc.text.magnifyingglass' }] : []),
+                      { id: 'retake', title: quiz.scoreHistory?.length ? 'Retake' : 'Take', image: 'arrow.clockwise' },
+                      ...((quiz.scoreHistory?.length || 0) > 1 ? [{ id: 'history', title: 'Score History', image: 'chart.bar' }] : []),
+                      { id: 'delete', title: 'Delete', image: 'trash', attributes: { destructive: true } },
+                    ];
                     return (
-                      <TouchableOpacity
+                      <MenuView
                         key={quiz.id}
-                        style={styles.quizRow}
-                        activeOpacity={isGraded ? 0.72 : 1}
-                        onPress={() => isGraded ? openLatestQuizAttempt(quiz, null) : undefined}
+                        shouldOpenOnLongPress={true}
+                        onOpenMenu={() => select()}
+                        actions={apQuizMenuActions}
+                        onPressAction={({ nativeEvent }) => {
+                          if (nativeEvent.event === 'review' && latestAttempt) {
+                            openQuizAttemptReview(quiz, latestAttempt, null);
+                          } else if (nativeEvent.event === 'retake') {
+                            startQuiz(null, quiz);
+                          } else if (nativeEvent.event === 'history') {
+                            openScoreHistory(quiz, null);
+                          } else if (nativeEvent.event === 'delete') {
+                            deleteAPPractice(quiz.id);
+                          }
+                        }}
                       >
-                        <View style={styles.quizIconSlot}>
-                          <Ionicons name="ribbon" size={14} color={classAccent} />
-                        </View>
-                        <View style={styles.quizBody}>
-                          <View style={styles.quizTextBlock}>
-                            <Text style={styles.quizTitle}>{quiz.title}</Text>
-                            <Text style={styles.quizMeta}>
-                              {quiz.questions} questions • {quiz.date}{latestAttempt ? ` • Last: ${latestAttempt.score}%` : ''}
-                            </Text>
+                        <TouchableOpacity
+                          style={styles.quizRow}
+                          activeOpacity={isGraded ? 0.72 : 1}
+                          onPress={() => isGraded ? openLatestQuizAttempt(quiz, null) : undefined}
+                        >
+                          <View style={styles.quizIconSlot}>
+                            <Ionicons name="ribbon" size={14} color={colors.textSecondary} />
                           </View>
-                          <View style={styles.quizActions}>
-                            {quiz.score !== undefined && (
-                              <View style={[styles.quizScorePill, { backgroundColor: quiz.score >= 80 ? '#D1FAE5' : quiz.score >= 50 ? '#FEF3C7' : '#FEE2E2' }]}>
-                                <Text style={[styles.quizScoreText, { color: quiz.score >= 80 ? '#059669' : quiz.score >= 50 ? '#d97706' : '#dc2626' }]}>{quiz.score}%</Text>
-                              </View>
-                            )}
-                            {(quiz.scoreHistory?.length || 0) > 0 && latestAttempt && (
-                              <TouchableOpacity style={[styles.quizTakeBtn, { backgroundColor: `${classAccent}15` }]} onPress={() => openQuizAttemptReview(quiz, latestAttempt, null)}>
-                                <Text style={[styles.quizTakeBtnText, { color: classAccent }]}>Review</Text>
+                          <View style={styles.quizBody}>
+                            <View style={styles.quizTextBlock}>
+                              <Text style={styles.quizTitle}>{quiz.title}</Text>
+                              <Text style={styles.quizMeta}>
+                                {quiz.questions} questions • {quiz.date}{latestAttempt ? ` • Last: ${latestAttempt.score}%` : ''}
+                              </Text>
+                            </View>
+                            <View style={styles.quizActions}>
+                              {quiz.score !== undefined && (
+                                <View style={[styles.quizScorePill, { backgroundColor: quiz.score >= 80 ? '#D1FAE5' : quiz.score >= 50 ? '#FEF3C7' : '#FEE2E2' }]}>
+                                  <Text maxFontSizeMultiplier={1.4} style={[styles.quizScoreText, { color: quiz.score >= 80 ? '#047857' : quiz.score >= 50 ? '#92400E' : '#dc2626' }]}>{quiz.score}%</Text>
+                                </View>
+                              )}
+                              {(quiz.scoreHistory?.length || 0) > 0 && latestAttempt && (
+                                <TouchableOpacity
+                                  style={[styles.quizTakeBtn, { backgroundColor: '#F3ECE6' }]}
+                                  onPress={() => openQuizAttemptReview(quiz, latestAttempt, null)}
+                                  hitSlop={6}
+                                >
+                                  <Text maxFontSizeMultiplier={1.4} style={[styles.quizTakeBtnText, { color: colors.textPrimary }]}>Review</Text>
+                                </TouchableOpacity>
+                              )}
+                              <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(null, quiz)} hitSlop={6}>
+                                <Text maxFontSizeMultiplier={1.4} style={styles.quizTakeBtnText}>{quiz.scoreHistory?.length ? 'Retake' : 'Take'}</Text>
                               </TouchableOpacity>
-                            )}
-                            <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(null, quiz)}>
-                              <Text style={styles.quizTakeBtnText}>{quiz.scoreHistory?.length ? 'Retake' : 'Take'}</Text>
-                            </TouchableOpacity>
-                            {(quiz.scoreHistory?.length || 0) > 1 && (
-                              <TouchableOpacity onPress={() => openScoreHistory(quiz, null)} hitSlop={8} style={styles.quizIconAction}>
-                                <Ionicons name="stats-chart" size={15} color={classAccent} />
+                              {(quiz.scoreHistory?.length || 0) > 1 && (
+                                <TouchableOpacity
+                                  onPress={() => openScoreHistory(quiz, null)}
+                                  hitSlop={14}
+                                  style={styles.quizIconAction}
+                                  accessibilityRole="button"
+                                  accessibilityLabel="Score history"
+                                >
+                                  <Ionicons name="stats-chart" size={15} color={colors.textSecondary} />
+                                </TouchableOpacity>
+                              )}
+                              <TouchableOpacity
+                                onPress={() => deleteAPPractice(quiz.id)}
+                                hitSlop={14}
+                                style={styles.quizIconAction}
+                                accessibilityRole="button"
+                                accessibilityLabel="Delete quiz"
+                              >
+                                <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
                               </TouchableOpacity>
-                            )}
-                            <TouchableOpacity onPress={() => deleteAPPractice(quiz.id)} hitSlop={8} style={styles.quizIconAction}>
-                              <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
-                            </TouchableOpacity>
+                            </View>
                           </View>
-                        </View>
-                      </TouchableOpacity>
+                        </TouchableOpacity>
+                      </MenuView>
                     );
                   })}
                 </View>
@@ -3766,17 +3869,17 @@ export function CourseDetailScreen({
                   alignSelf: 'flex-start',
                   paddingVertical: 6,
                   paddingHorizontal: 12,
-                  backgroundColor: `${classAccent}14`,
+                  backgroundColor: '#F3ECE6',
                   borderRadius: 10,
                   borderWidth: 1,
-                  borderColor: `${classAccent}30`,
+                  borderColor: '#E5DDD5',
                 }}
                 onPress={handleGenerateClassSummary}
                 accessibilityRole="button"
                 accessibilityLabel="Generate class summary"
               >
-                <Ionicons name="sparkles" size={13} color={classAccent} />
-                <Text style={{ fontSize: 12, fontFamily: fonts.medium, color: classAccent }}>Generate summary</Text>
+                <Ionicons name="sparkles" size={13} color={colors.textSecondary} />
+                <Text style={{ fontSize: 12, fontFamily: fonts.medium, color: colors.textSecondary }}>Generate summary</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -3785,15 +3888,15 @@ export function CourseDetailScreen({
             <Text style={[styles.sectionTitle, { marginBottom: 4 }]}>Path</Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TouchableOpacity
-                style={[styles.addUnitBtn, { backgroundColor: classAccent }]}
+                style={[styles.addUnitBtn, { backgroundColor: '#F3ECE6' }]}
                 onPress={() => { setAutoSortPages([]); setAutoSortResults(null); setShowAutoSortCapture(true); }}
               >
-                <Ionicons name="sparkles" size={14} color="white" />
-                <Text style={[styles.addUnitBtnText, { lineHeight: 16 }]}>Auto-Sort</Text>
+                <Ionicons name="sparkles" size={14} color={colors.textPrimary} />
+                <Text maxFontSizeMultiplier={1.4} style={[styles.addUnitBtnText, { lineHeight: 16, color: colors.textPrimary }]}>Auto-Sort</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[styles.addUnitBtn, { backgroundColor: classAccent }]} onPress={addUnit}>
                 <Ionicons name="add" size={16} color="white" />
-                <Text style={[styles.addUnitBtnText, { lineHeight: 16 }]}>New Unit</Text>
+                <Text maxFontSizeMultiplier={1.4} style={[styles.addUnitBtnText, { lineHeight: 16 }]}>New Unit</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -3843,6 +3946,8 @@ export function CourseDetailScreen({
                       ]}
                       onPress={() => setSelectedUnit(unit)}
                       activeOpacity={0.7}
+                      accessibilityRole="button"
+                      accessibilityLabel={isComplete ? `Unit ${idx + 1} complete` : `Mark unit ${idx + 1} complete`}
                     >
                       {isComplete ? (
                         <Ionicons name="checkmark" size={18} color="white" />
@@ -3852,32 +3957,61 @@ export function CourseDetailScreen({
                     </TouchableOpacity>
 
                     {/* Unit info card */}
-                    <TouchableOpacity style={styles.flightInfo} onPress={() => setSelectedUnit(unit)} activeOpacity={0.7}>
-                      <View style={styles.flightInfoTop}>
-                        <Text style={styles.flightInfoTitle}>{unit.title}</Text>
-                        <View style={styles.flightInfoActions}>
-                          <TouchableOpacity style={styles.flightInfoActionBtn} onPress={() => openUnitEditor(unit)}>
-                            <Ionicons name="pencil" size={12} color={classAccent} />
-                          </TouchableOpacity>
-                          <TouchableOpacity style={styles.flightInfoActionBtn} onPress={() => deleteUnit(unit.id)}>
-                            <Ionicons name="trash" size={12} color="#b91c1c" />
-                          </TouchableOpacity>
+                    <MenuView
+                      style={{ flex: 1 }}
+                      shouldOpenOnLongPress={true}
+                      onOpenMenu={() => select()}
+                      actions={[
+                        { id: 'rename', title: 'Rename', image: 'pencil' },
+                        { id: 'delete', title: 'Delete', image: 'trash', attributes: { destructive: true } },
+                      ]}
+                      onPressAction={({ nativeEvent }) => {
+                        if (nativeEvent.event === 'rename') {
+                          openUnitEditor(unit);
+                        } else if (nativeEvent.event === 'delete') {
+                          deleteUnit(unit.id);
+                        }
+                      }}
+                    >
+                      <TouchableOpacity style={styles.flightInfo} onPress={() => setSelectedUnit(unit)} activeOpacity={0.7}>
+                        <View style={styles.flightInfoTop}>
+                          <Text style={styles.flightInfoTitle}>{unit.title}</Text>
+                          <View style={styles.flightInfoActions}>
+                            <TouchableOpacity
+                              style={styles.flightInfoActionBtn}
+                              onPress={() => openUnitEditor(unit)}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Edit unit ${unit.title}`}
+                            >
+                              <Ionicons name="pencil" size={12} color={colors.textSecondary} />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.flightInfoActionBtn}
+                              onPress={() => deleteUnit(unit.id)}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Delete unit ${unit.title}`}
+                            >
+                              <Ionicons name="trash" size={12} color="#b91c1c" />
+                            </TouchableOpacity>
+                          </View>
                         </View>
-                      </View>
-                      <Text style={styles.flightInfoMeta}>
-                        {sectionCount} sections • {totalNotes} notes
-                      </Text>
-                      {/* Mini progress bar */}
-                      <View style={styles.flightProgress}>
-                        <View style={[styles.flightProgressFill, { width: `${Math.round(unitProg * 100)}%`, backgroundColor: classAccent }]} />
-                      </View>
-                      <View style={styles.flightInfoBottom}>
-                        <Text style={[styles.flightInfoDays, { color: classAccent }]}>
-                          {unit.daysLeft > 0 ? `${unit.daysLeft}d left` : 'TBD'}
+                        <Text style={styles.flightInfoMeta}>
+                          {sectionCount} sections • {totalNotes} notes
                         </Text>
-                        <Text style={styles.flightInfoExam}>{unit.examDate}</Text>
-                      </View>
-                    </TouchableOpacity>
+                        {/* Mini progress bar */}
+                        <View style={styles.flightProgress}>
+                          <View style={[styles.flightProgressFill, { width: `${Math.round(unitProg * 100)}%`, backgroundColor: classAccent }]} />
+                        </View>
+                        <View style={styles.flightInfoBottom}>
+                          <Text maxFontSizeMultiplier={1.4} style={[styles.flightInfoDays, { color: isCurrentUnit ? classAccent : colors.textSecondary }]}>
+                            {unit.daysLeft > 0 ? `${unit.daysLeft}d left` : 'TBD'}
+                          </Text>
+                          <Text style={styles.flightInfoExam}>{unit.examDate}</Text>
+                        </View>
+                      </TouchableOpacity>
+                    </MenuView>
                   </View>
                 );
               })}
@@ -3916,6 +4050,8 @@ export function CourseDetailScreen({
           onPress={onBack}
           style={styles.heroBtn}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
         >
           <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
         </TouchableOpacity>
@@ -3924,6 +4060,8 @@ export function CourseDetailScreen({
             style={styles.heroBtn}
             onPress={openEditModal}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityRole="button"
+            accessibilityLabel="Edit class"
           >
             <Ionicons name="pencil" size={18} color={colors.textPrimary} />
           </TouchableOpacity>
@@ -4813,8 +4951,8 @@ const styles = StyleSheet.create({
     zIndex: 20,
   },
   heroBtn: {
-    width: 42,
-    height: 42,
+    width: 44,
+    height: 44,
     borderRadius: 16,
     backgroundColor: 'rgba(255,255,255,0.92)',
     alignItems: 'center',
@@ -4854,7 +4992,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   codeText: { fontSize: 12, fontFamily: fonts.bold, color: colors.maroon },
-  stats: { flexDirection: 'row', gap: 20, marginTop: 20 },
+  stats: { flexDirection: 'row', gap: 20, marginTop: 20, flexWrap: 'wrap' },
   stat: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   statPressable: { paddingVertical: 2 },
   statText: { fontSize: 12, color: colors.textSecondary, fontFamily: fonts.medium },
@@ -4977,6 +5115,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 10,
     marginTop: 28,
     marginBottom: 14,
   },
@@ -5022,10 +5162,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
   },
-  unitCardDaysText: { fontSize: 11, color: colors.maroon, fontFamily: fonts.bold },
+  unitCardDaysText: { fontSize: 12, color: colors.maroon, fontFamily: fonts.bold },
   unitCardMeta: { fontSize: 12, color: colors.textSecondary, marginTop: 8, fontFamily: fonts.medium },
   unitCardFooter: { marginTop: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  unitCardExam: { fontSize: 11, color: colors.textTertiary, fontFamily: fonts.medium },
+  unitCardExam: { fontSize: 12, color: colors.textTertiary, fontFamily: fonts.medium },
 
   emptyUnits: { alignItems: 'center', paddingVertical: 32, backgroundColor: 'white', borderRadius: 28, borderWidth: 2, borderColor: '#F0E0D0' },
   emptyUnitsText: { fontSize: 14, color: colors.textSecondary, marginTop: 8, fontFamily: fonts.medium },
@@ -5508,9 +5648,9 @@ const styles = StyleSheet.create({
     padding: 14,
     marginBottom: 8,
   },
-  flightInfoTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  flightInfoTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
   flightInfoTitle: { fontSize: 14, fontFamily: fonts.bold, color: colors.textPrimary, flex: 1 },
-  flightInfoActions: { flexDirection: 'row', gap: 6 },
+  flightInfoActions: { flexDirection: 'row', gap: 12 },
   flightInfoActionBtn: {
     width: 28,
     height: 28,
@@ -5530,7 +5670,7 @@ const styles = StyleSheet.create({
   flightProgressFill: { height: 4, borderRadius: 2 },
   flightInfoBottom: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 },
   flightInfoDays: { fontSize: 12, fontFamily: fonts.bold },
-  flightInfoExam: { fontSize: 11, fontFamily: fonts.regular, color: colors.textTertiary },
+  flightInfoExam: { fontSize: 12, fontFamily: fonts.regular, color: colors.textTertiary },
 
   // === Unit Action Bar ===
   unitActionBar: {
@@ -5647,12 +5787,12 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   quizTitle: { fontSize: 13, lineHeight: 18, fontFamily: fonts.bold, color: colors.textPrimary },
-  quizMeta: { fontSize: 11, fontFamily: fonts.regular, color: colors.textTertiary, marginTop: 2 },
+  quizMeta: { fontSize: 12, fontFamily: fonts.regular, color: colors.textTertiary, marginTop: 2 },
   quizScorePill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 },
   quizScoreText: { fontSize: 12, fontFamily: fonts.bold },
   quizTakeBtn: {
     paddingHorizontal: 14,
-    paddingVertical: 6,
+    paddingVertical: 10,
     borderRadius: 10,
     backgroundColor: colors.maroon,
   },

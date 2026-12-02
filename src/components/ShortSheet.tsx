@@ -64,6 +64,15 @@ export function ShortSheet({
     >
       <View style={styles.content}>
         <View style={styles.headerRow}>
+          <TouchableOpacity
+            onPress={onClose}
+            hitSlop={10}
+            style={styles.sideBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel"
+          >
+            <Text style={styles.cancelText}>Cancel</Text>
+          </TouchableOpacity>
           <Text style={styles.title} numberOfLines={1}>
             {title}
           </Text>
@@ -72,6 +81,7 @@ export function ShortSheet({
               onPress={onAction}
               disabled={actionDisabled}
               hitSlop={10}
+              style={[styles.sideBtn, styles.sideBtnRight]}
               accessibilityRole="button"
               accessibilityLabel={actionLabel}
               accessibilityState={{ disabled: actionDisabled }}
@@ -80,7 +90,9 @@ export function ShortSheet({
                 {actionLabel}
               </Text>
             </TouchableOpacity>
-          ) : null}
+          ) : (
+            <View style={[styles.sideBtn, styles.sideBtnRight]} />
+          )}
         </View>
         {children}
       </View>
@@ -99,13 +111,27 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 14,
   },
+  sideBtn: {
+    minWidth: 64,
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+  },
+  sideBtnRight: {
+    alignItems: 'flex-end',
+  },
+  cancelText: {
+    fontSize: 16,
+    fontFamily: fonts.medium,
+    color: colors.textSecondary,
+  },
   title: {
     flex: 1,
-    fontSize: 18,
-    fontFamily: fonts.bold,
+    textAlign: 'center',
+    fontSize: 17,
+    fontFamily: fonts.semiBold,
     color: colors.textPrimary,
     letterSpacing: -0.3,
-    marginRight: 12,
+    marginHorizontal: 8,
   },
   actionText: {
     fontSize: 16,
