@@ -25,6 +25,8 @@ import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { FormattedText } from '../components/FormattedText';
 import AIWorkingSteps, { AIRotatingStepRow } from '../components/AIWorkingSteps';
+import { SheetHeader } from '../components/SheetHeader';
+import { tap, select, success, warning, error } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import { friendsDirectory } from '../data/friends';
 import { getAPCourseFramework } from '../data/apCourseFrameworks';
@@ -287,6 +289,7 @@ export function CourseDetailScreen({
     }
 
     onUpdateClass(updatedClass);
+    success();
     setShowScanUnitPicker(false);
     setScanPickerUnitId(null);
     setScanPickerSubUnitId(null);
@@ -557,6 +560,7 @@ export function CourseDetailScreen({
         })),
       }));
     } else {
+      error();
       Alert.alert(
         'Quiz Generation Failed',
         result.error === 'timeout'
@@ -637,6 +641,7 @@ export function CourseDetailScreen({
     setApPracticeLoading(false);
 
     if (!result.success || result.questions.length === 0) {
+      error();
       Alert.alert(
         'Could Not Build AP Practice',
         result.error === 'timeout'
@@ -683,6 +688,7 @@ export function CourseDetailScreen({
 
     setQuizScore(score);
     setQuizSubmitted(true);
+    success();
 
     // Generate AI study advice only if AI consent is active
     setQuizAdvice(null);
@@ -835,6 +841,7 @@ export function CourseDetailScreen({
   }, []);
 
   const selectQuizAnswer = useCallback((questionIndex: number, optionIndex: number) => {
+    select();
     setQuizAnswers((prev) => {
       const next = [...prev];
       next[questionIndex] = optionIndex;
@@ -902,6 +909,7 @@ export function CourseDetailScreen({
   };
 
   const deleteQuiz = (subUnitId: string, quizId: number) => {
+    warning();
     Alert.alert('Delete Quiz', 'Remove this quiz? This cannot be undone.', [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -922,6 +930,7 @@ export function CourseDetailScreen({
   };
 
   const deleteAPPractice = (quizId: number) => {
+    warning();
     Alert.alert('Delete AP Practice', 'Remove this AP practice test and its scores?', [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -997,6 +1006,7 @@ export function CourseDetailScreen({
       image: resolveClassImage(draftImage, draftTitle.trim() || classData.title),
       color: draftColor || classData.color,
     });
+    success();
     setShowEditModal(false);
   };
 
@@ -1010,6 +1020,7 @@ export function CourseDetailScreen({
       ...classData,
       block: draftBlock.trim() || classData.block,
     });
+    success();
     setShowBlockEditModal(false);
   };
 
@@ -1023,11 +1034,13 @@ export function CourseDetailScreen({
       ...classData,
       classCode: draftCode.trim().toUpperCase() || classData.classCode,
     });
+    success();
     setShowCodeEditModal(false);
   };
 
   const copyClassCode = async () => {
     await Clipboard.setStringAsync(classData.classCode);
+    success();
     setCopyIconDone(true);
     setCopyStatus('Class code copied!');
     // Icon morph: scale down, swap icon, pop back up
@@ -1254,6 +1267,7 @@ export function CourseDetailScreen({
       setAutoSortPages([]);
       succeeded = true;
     } catch (err) {
+      error();
       Alert.alert(
         'Error',
         'An error occurred during auto-sort. Please try again.',
@@ -1306,11 +1320,13 @@ export function CourseDetailScreen({
       );
     }
 
+    success();
     setShowUnitEditModal(false);
     setEditingUnitId(null);
   };
 
   const deleteUnit = (unitId: number) => {
+    warning();
     Alert.alert('Delete Unit', 'This will remove the unit and all notes inside it. Continue?', [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -1883,6 +1899,7 @@ export function CourseDetailScreen({
     // Sync to registry for other class members to see
     syncNotesToRegistry(updatedClass);
 
+    success();
     setShowAddNoteModal(false);
   };
 
@@ -1963,6 +1980,7 @@ export function CourseDetailScreen({
       }),
     }));
 
+    success();
     setShowMergeModal(false);
     setMergedResult({ title: result.title, content: result.content });
     setShowMergedViewer(true);
@@ -2072,6 +2090,7 @@ export function CourseDetailScreen({
 
   const deleteNote = () => {
     if (!activeNote || !selectedUnit) return;
+    warning();
     Alert.alert(
       'Delete Note',
       `Are you sure you want to delete "${activeNote.note.title}"? This cannot be undone.`,
@@ -2462,15 +2481,27 @@ export function CourseDetailScreen({
         </ScrollView>
 
         {/* Add / Edit Quiz Modal */}
-        <Modal visible={showAddQuiz} transparent animationType="fade" onRequestClose={() => { setShowAddQuiz(false); setEditingQuizId(null); setEditingQuizSubUnitId(null); }}>
-          <View style={styles.modalBackdropCentered}>
-            <View style={styles.sosCard}>
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>{editingQuizId ? '✏️ Edit Quiz' : '🧠 Generate Quiz'}</Text>
-                <TouchableOpacity onPress={() => { setShowAddQuiz(false); setEditingQuizId(null); setEditingQuizSubUnitId(null); }}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
+        <Modal
+          visible={showAddQuiz}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => { setShowAddQuiz(false); setEditingQuizId(null); setEditingQuizSubUnitId(null); }}
+        >
+          <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+            <SheetHeader
+              title={editingQuizId ? 'Edit Quiz' : 'Generate Quiz'}
+              onCancel={() => { setShowAddQuiz(false); setEditingQuizId(null); setEditingQuizSubUnitId(null); }}
+              actionLabel={editingQuizId ? 'Save' : 'Generate'}
+              onAction={editingQuizId ? saveQuizEdit : addQuiz}
+              actionColor={classAccent}
+            />
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="interactive"
+              automaticallyAdjustKeyboardInsets
+            >
               <Text style={styles.sosSubtitle}>
                 {editingQuizId
                   ? 'Update the quiz details below.'
@@ -2479,6 +2510,7 @@ export function CourseDetailScreen({
 
               {editingQuizId ? (
                 <>
+                  <Text style={[styles.modalLabel, { marginTop: 14 }]}>Quiz Title</Text>
                   <TextInput
                     style={styles.input}
                     placeholder="Quiz title"
@@ -2486,8 +2518,9 @@ export function CourseDetailScreen({
                     value={quizTitle}
                     onChangeText={setQuizTitle}
                   />
+                  <Text style={[styles.modalLabel, { marginTop: 14 }]}>Number of Questions</Text>
                   <TextInput
-                    style={[styles.input, { marginTop: 10 }]}
+                    style={styles.input}
                     placeholder="Number of questions"
                     placeholderTextColor={colors.textTertiary}
                     value={quizQuestionCount}
@@ -2506,7 +2539,7 @@ export function CourseDetailScreen({
                           styles.quizCountChip,
                           quizQuestionCount === n && { backgroundColor: classAccent, borderColor: classAccent },
                         ]}
-                        onPress={() => setQuizQuestionCount(n)}
+                        onPress={() => { select(); setQuizQuestionCount(n); }}
                       >
                         <Text style={[styles.quizCountChipText, quizQuestionCount === n && { color: 'white' }]}>{n}</Text>
                       </TouchableOpacity>
@@ -2516,13 +2549,13 @@ export function CourseDetailScreen({
               )}
 
               <TouchableOpacity
-                style={[styles.modalSaveBtn, { backgroundColor: classAccent, marginTop: 16 }]}
+                style={[styles.modalSaveBtn, { backgroundColor: classAccent, marginTop: 20 }]}
                 onPress={editingQuizId ? saveQuizEdit : addQuiz}
               >
                 <Ionicons name={editingQuizId ? 'checkmark' : 'sparkles'} size={16} color="white" />
                 <Text style={styles.modalSaveBtnText}>  {editingQuizId ? 'Save Changes' : 'Generate with AI'}</Text>
               </TouchableOpacity>
-            </View>
+            </ScrollView>
           </View>
         </Modal>
 
@@ -2838,132 +2871,155 @@ export function CourseDetailScreen({
         </Modal>
 
         {/* Score History Modal */}
-        <Modal visible={!!scoreHistoryQuiz} transparent animationType="slide" onRequestClose={() => { setScoreHistoryQuiz(null); setScoreHistorySubUnitId(null); }}>
-          <View style={styles.viewerBackdrop}>
-            <View style={styles.viewerCard}>
-              <View style={styles.viewerHeader}>
-                <View style={styles.viewerHeaderLeft}>
-                  <View style={[styles.viewerBadge, { backgroundColor: classAccent }]}>
-                    <Ionicons name="stats-chart" size={14} color="white" />
-                  </View>
-                  <Text style={styles.viewerLabel}>Quiz Scores</Text>
+        <Modal
+          visible={!!scoreHistoryQuiz}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => { setScoreHistoryQuiz(null); setScoreHistorySubUnitId(null); }}
+        >
+          <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+            <SheetHeader
+              title="Quiz Scores"
+              cancelLabel="Done"
+              onCancel={() => { setScoreHistoryQuiz(null); setScoreHistorySubUnitId(null); }}
+              actionColor={classAccent}
+            />
+            {scoreHistoryQuiz && (
+              <ScrollView
+                style={{ flex: 1 }}
+                contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+                showsVerticalScrollIndicator={false}
+              >
+                <Text style={styles.viewerTitle}>{scoreHistoryQuiz.title}</Text>
+                <View style={styles.viewerMetaRow}>
+                  <Ionicons name="school" size={12} color={colors.textTertiary} />
+                  <Text style={styles.viewerMeta}>
+                    {scoreHistoryQuiz.questions} questions • {(scoreHistoryQuiz.scoreHistory || []).length} total attempt{(scoreHistoryQuiz.scoreHistory || []).length !== 1 ? 's' : ''}
+                  </Text>
                 </View>
-                <TouchableOpacity onPress={() => { setScoreHistoryQuiz(null); setScoreHistorySubUnitId(null); }} style={styles.viewerCloseBtn}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
 
-              {scoreHistoryQuiz && (
-                <>
-                  <Text style={styles.viewerTitle}>{scoreHistoryQuiz.title}</Text>
-                  <View style={styles.viewerMetaRow}>
-                    <Ionicons name="school" size={12} color={colors.textTertiary} />
-                    <Text style={styles.viewerMeta}>
-                      {scoreHistoryQuiz.questions} questions • {(scoreHistoryQuiz.scoreHistory || []).length} total attempt{(scoreHistoryQuiz.scoreHistory || []).length !== 1 ? 's' : ''}
-                    </Text>
-                  </View>
+                <View style={{ marginTop: 14 }}>
+                  {(() => {
+                    const history = scoreHistoryQuiz.scoreHistory || [];
+                    const grouped = new Map<string, QuizAttempt[]>();
+                    for (const attempt of history) {
+                      const key = attempt.userId;
+                      if (!grouped.has(key)) grouped.set(key, []);
+                      grouped.get(key)!.push(attempt);
+                    }
+                    const entries = Array.from(grouped.entries()).sort((a, b) => {
+                      const bestA = Math.max(...a[1].map((x) => x.score));
+                      const bestB = Math.max(...b[1].map((x) => x.score));
+                      return bestB - bestA;
+                    });
 
-                  <ScrollView style={styles.viewerScroll} showsVerticalScrollIndicator={false}>
-                    {(() => {
-                      const history = scoreHistoryQuiz.scoreHistory || [];
-                      // Group by userId
-                      const grouped = new Map<string, QuizAttempt[]>();
-                      for (const attempt of history) {
-                        const key = attempt.userId;
-                        if (!grouped.has(key)) grouped.set(key, []);
-                        grouped.get(key)!.push(attempt);
-                      }
-                      // Sort by best score descending
-                      const entries = Array.from(grouped.entries()).sort((a, b) => {
-                        const bestA = Math.max(...a[1].map((x) => x.score));
-                        const bestB = Math.max(...b[1].map((x) => x.score));
-                        return bestB - bestA;
-                      });
+                    if (entries.length === 0) {
+                      return (
+                        <View style={{ alignItems: 'center', paddingVertical: 24 }}>
+                          <Ionicons name="school-outline" size={32} color={colors.textTertiary} />
+                          <Text style={{ fontFamily: fonts.medium, color: colors.textSecondary, marginTop: 8 }}>No attempts yet</Text>
+                        </View>
+                      );
+                    }
 
-                      if (entries.length === 0) {
-                        return (
-                          <View style={{ alignItems: 'center', paddingVertical: 24 }}>
-                            <Ionicons name="school-outline" size={32} color={colors.textTertiary} />
-                            <Text style={{ fontFamily: fonts.medium, color: colors.textSecondary, marginTop: 8 }}>No attempts yet</Text>
-                          </View>
-                        );
-                      }
-
-                      return entries.map(([userId, attempts], groupIdx) => {
-                        const best = Math.max(...attempts.map((a) => a.score));
-                        const personName = attempts[0].userName;
-                        return (
-                          <View key={userId} style={{ marginBottom: groupIdx < entries.length - 1 ? 16 : 0 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                              <View style={{
-                                width: 28, height: 28, borderRadius: 14,
-                                backgroundColor: `${classAccent}20`, alignItems: 'center', justifyContent: 'center',
-                              }}>
-                                <Ionicons name="person" size={14} color={classAccent} />
-                              </View>
-                              <View style={{ flex: 1 }}>
-                                <Text style={{ fontFamily: fonts.semiBold, fontSize: 14, color: colors.textPrimary }}>{personName}</Text>
-                                <Text style={{ fontFamily: fonts.regular, fontSize: 11, color: colors.textTertiary }}>
-                                  {attempts.length} attempt{attempts.length !== 1 ? 's' : ''} • Best: {best}%
-                                </Text>
-                              </View>
-                              <View style={[styles.quizScorePill, { backgroundColor: best >= 80 ? '#D1FAE5' : best >= 50 ? '#FEF3C7' : '#FEE2E2' }]}>
-                                <Text style={[styles.quizScoreText, { color: best >= 80 ? '#059669' : best >= 50 ? '#d97706' : '#dc2626' }]}>{best}%</Text>
-                              </View>
+                    return entries.map(([userId, attempts], groupIdx) => {
+                      const best = Math.max(...attempts.map((a) => a.score));
+                      const personName = attempts[0].userName;
+                      return (
+                        <View key={userId} style={{ marginBottom: groupIdx < entries.length - 1 ? 16 : 0 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                            <View style={{
+                              width: 28, height: 28, borderRadius: 14,
+                              backgroundColor: `${classAccent}20`, alignItems: 'center', justifyContent: 'center',
+                            }}>
+                              <Ionicons name="person" size={14} color={classAccent} />
                             </View>
-                            {attempts.map((attempt, ai) => {
-                              const prev = ai > 0 ? attempts[ai - 1].score : null;
-                              const diff = prev !== null ? attempt.score - prev : 0;
-                              return (
-                                <TouchableOpacity key={ai} style={{
-                                  flexDirection: 'row', alignItems: 'center', gap: 8,
-                                  paddingLeft: 36, paddingVertical: 4,
-                                }} onPress={() => scoreHistoryQuiz && openQuizAttemptReview(scoreHistoryQuiz, attempt, scoreHistorySubUnitId)}>
-                                  <Text style={{ fontFamily: fonts.regular, fontSize: 12, color: colors.textTertiary, width: 60 }}>
-                                    #{ai + 1} • {attempt.date}
-                                  </Text>
-                                  <View style={{
-                                    flex: 1, height: 6, borderRadius: 3,
-                                    backgroundColor: '#F0E0D0',
-                                  }}>
-                                    <View style={{
-                                      width: `${attempt.score}%`, height: 6, borderRadius: 3,
-                                      backgroundColor: attempt.score >= 80 ? '#059669' : attempt.score >= 50 ? '#d97706' : '#dc2626',
-                                    }} />
-                                  </View>
-                                  <Text style={{
-                                    fontFamily: fonts.semiBold, fontSize: 12, width: 36, textAlign: 'right',
-                                    color: attempt.score >= 80 ? '#059669' : attempt.score >= 50 ? '#d97706' : '#dc2626',
-                                  }}>{attempt.score}%</Text>
-                                  {diff > 0 && <Text style={{ fontFamily: fonts.medium, fontSize: 11, color: '#059669' }}>↑{diff}</Text>}
-                                  {diff < 0 && <Text style={{ fontFamily: fonts.medium, fontSize: 11, color: '#dc2626' }}>↓{Math.abs(diff)}</Text>}
-                                  {diff === 0 && ai > 0 && <Text style={{ fontFamily: fonts.medium, fontSize: 11, color: colors.textTertiary }}>—</Text>}
-                                </TouchableOpacity>
-                              );
-                            })}
-                            {groupIdx < entries.length - 1 && (
-                              <View style={{ height: 1, backgroundColor: '#F0E0D0', marginTop: 12 }} />
-                            )}
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ fontFamily: fonts.semiBold, fontSize: 14, color: colors.textPrimary }}>{personName}</Text>
+                              <Text style={{ fontFamily: fonts.regular, fontSize: 11, color: colors.textTertiary }}>
+                                {attempts.length} attempt{attempts.length !== 1 ? 's' : ''} • Best: {best}%
+                              </Text>
+                            </View>
+                            <View style={[styles.quizScorePill, { backgroundColor: best >= 80 ? '#D1FAE5' : best >= 50 ? '#FEF3C7' : '#FEE2E2' }]}>
+                              <Text style={[styles.quizScoreText, { color: best >= 80 ? '#059669' : best >= 50 ? '#d97706' : '#dc2626' }]}>{best}%</Text>
+                            </View>
                           </View>
-                        );
-                      });
-                    })()}
-                  </ScrollView>
-                </>
-              )}
-            </View>
+                          {attempts.map((attempt, ai) => {
+                            const prev = ai > 0 ? attempts[ai - 1].score : null;
+                            const diff = prev !== null ? attempt.score - prev : 0;
+                            return (
+                              <TouchableOpacity key={ai} style={{
+                                flexDirection: 'row', alignItems: 'center', gap: 8,
+                                paddingLeft: 36, paddingVertical: 4,
+                              }} onPress={() => scoreHistoryQuiz && openQuizAttemptReview(scoreHistoryQuiz, attempt, scoreHistorySubUnitId)}>
+                                <Text style={{ fontFamily: fonts.regular, fontSize: 12, color: colors.textTertiary, width: 60 }}>
+                                  #{ai + 1} • {attempt.date}
+                                </Text>
+                                <View style={{
+                                  flex: 1, height: 6, borderRadius: 3,
+                                  backgroundColor: '#F0E0D0',
+                                }}>
+                                  <View style={{
+                                    width: `${attempt.score}%`, height: 6, borderRadius: 3,
+                                    backgroundColor: attempt.score >= 80 ? '#059669' : attempt.score >= 50 ? '#d97706' : '#dc2626',
+                                  }} />
+                                </View>
+                                <Text style={{
+                                  fontFamily: fonts.semiBold, fontSize: 12, width: 36, textAlign: 'right',
+                                  color: attempt.score >= 80 ? '#059669' : attempt.score >= 50 ? '#d97706' : '#dc2626',
+                                }}>{attempt.score}%</Text>
+                                {diff > 0 && <Text style={{ fontFamily: fonts.medium, fontSize: 11, color: '#059669' }}>↑{diff}</Text>}
+                                {diff < 0 && <Text style={{ fontFamily: fonts.medium, fontSize: 11, color: '#dc2626' }}>↓{Math.abs(diff)}</Text>}
+                                {diff === 0 && ai > 0 && <Text style={{ fontFamily: fonts.medium, fontSize: 11, color: colors.textTertiary }}>—</Text>}
+                              </TouchableOpacity>
+                            );
+                          })}
+                          {groupIdx < entries.length - 1 && (
+                            <View style={{ height: 1, backgroundColor: '#F0E0D0', marginTop: 12 }} />
+                          )}
+                        </View>
+                      );
+                    });
+                  })()}
+                </View>
+              </ScrollView>
+            )}
           </View>
         </Modal>
 
-        <Modal visible={showAddNoteModal} transparent animationType="fade" onRequestClose={() => setShowAddNoteModal(false)}>
-          <View style={styles.modalBackdropCentered}>
-            <View style={styles.noteModalCard}>
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>Add Note</Text>
-                <TouchableOpacity onPress={() => { setShowAddNoteModal(false); setScannedNotePages([]); }}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
+        <Modal
+          visible={showAddNoteModal}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={() => { setShowAddNoteModal(false); setScannedNotePages([]); }}
+        >
+          <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+            <SheetHeader
+              title="Add Note"
+              onCancel={() => { setShowAddNoteModal(false); setScannedNotePages([]); }}
+              actionLabel={
+                noteStep === 2 && scannedNotePages.length > 0
+                  ? 'Analyze'
+                  : noteStep === 3
+                    ? 'Add'
+                    : undefined
+              }
+              onAction={
+                noteStep === 2 && scannedNotePages.length > 0
+                  ? finalizeNotePages
+                  : noteStep === 3
+                    ? saveSectionNote
+                    : undefined
+              }
+              actionColor={classAccent}
+            />
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="interactive"
+              automaticallyAdjustKeyboardInsets
+            >
 
               {/* Step indicators */}
               <View style={styles.wizardSteps}>
@@ -3200,7 +3256,7 @@ export function CourseDetailScreen({
                   </View>
                 </View>
               )}
-            </View>
+            </ScrollView>
           </View>
         </Modal>
 
@@ -3865,16 +3921,26 @@ export function CourseDetailScreen({
         </View>
       </ScrollView>
 
-      <Modal visible={showAPPracticeSetup} transparent animationType="fade" onRequestClose={() => setShowAPPracticeSetup(false)}>
-        <View style={styles.modalBackdropCentered}>
-          <View style={styles.noteModalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>AP Practice Setup</Text>
-              <TouchableOpacity onPress={() => setShowAPPracticeSetup(false)}>
-                <Ionicons name="close" size={22} color={colors.textPrimary} />
-              </TouchableOpacity>
-            </View>
-
+      <Modal
+        visible={showAPPracticeSetup}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowAPPracticeSetup(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="AP Practice Setup"
+            onCancel={() => setShowAPPracticeSetup(false)}
+            actionLabel={apPracticeLoading ? 'Generating' : 'Generate'}
+            onAction={startAPPractice}
+            actionDisabled={apPracticeLoading}
+            actionColor={classAccent}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            showsVerticalScrollIndicator={false}
+          >
             <Text style={styles.apSetupSub}>
               Build a comprehensive AP-style set from {apCourseFramework?.course || classData.title} units, separate from your class organization.
             </Text>
@@ -3885,7 +3951,7 @@ export function CourseDetailScreen({
                 <TouchableOpacity
                   key={count}
                   style={[styles.filePickChip, apPracticeQuestionCount === count && styles.filePickChipActive]}
-                  onPress={() => setAPPracticeQuestionCount(count)}
+                  onPress={() => { select(); setAPPracticeQuestionCount(count); }}
                 >
                   <Text style={[styles.filePickChipText, apPracticeQuestionCount === count && styles.filePickChipTextActive]}>
                     {count}
@@ -3900,7 +3966,7 @@ export function CourseDetailScreen({
                 <TouchableOpacity
                   key={difficulty.value}
                   style={[styles.filePickChip, apPracticeDifficulty === difficulty.value && styles.filePickChipActive]}
-                  onPress={() => setAPPracticeDifficulty(difficulty.value)}
+                  onPress={() => { select(); setAPPracticeDifficulty(difficulty.value); }}
                 >
                   <Text style={[styles.filePickChipText, apPracticeDifficulty === difficulty.value && styles.filePickChipTextActive]}>
                     {difficulty.label}
@@ -3910,7 +3976,7 @@ export function CourseDetailScreen({
             </View>
 
             <Text style={styles.modalLabel}>Units to Include</Text>
-            <ScrollView style={styles.apSetupUnits} showsVerticalScrollIndicator={false}>
+            <View style={{ gap: 8, marginTop: 4, marginBottom: 18 }}>
               {apPracticeUnits.length > 0 ? apPracticeUnits.map((unit) => {
                 const selected = apPracticeUnitIds.includes(unit.id);
                 return (
@@ -3918,6 +3984,7 @@ export function CourseDetailScreen({
                     key={unit.id}
                     style={[styles.apUnitRow, selected && { borderColor: classAccent, backgroundColor: `${classAccent}10` }]}
                     onPress={() => {
+                      select();
                       setAPPracticeUnitIds((prev) => {
                         if (prev.includes(unit.id)) {
                           return prev.length > 1 ? prev.filter((id) => id !== unit.id) : prev;
@@ -3941,7 +4008,7 @@ export function CourseDetailScreen({
               }) : (
                 <Text style={styles.apSetupEmpty}>Citadel could not match this class to a known AP subject, so it will use the standard AP framework for the class title.</Text>
               )}
-            </ScrollView>
+            </View>
 
             <TouchableOpacity
               style={[styles.modalSaveBtn, { backgroundColor: classAccent }, apPracticeLoading && { opacity: 0.7 }]}
@@ -3957,7 +4024,7 @@ export function CourseDetailScreen({
                 {apPracticeLoading ? 'Generating...' : 'Generate Practice'}
               </Text>
             </TouchableOpacity>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
 
@@ -4265,16 +4332,27 @@ export function CourseDetailScreen({
         </View>
       </Modal>
 
-      <Modal visible={showEditModal} transparent animationType="slide" onRequestClose={() => setShowEditModal(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Edit Class</Text>
-              <TouchableOpacity onPress={() => setShowEditModal(false)}>
-                <Ionicons name="close" size={22} color={colors.textPrimary} />
-              </TouchableOpacity>
-            </View>
-
+      <Modal
+        visible={showEditModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowEditModal(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="Edit Class"
+            onCancel={() => setShowEditModal(false)}
+            actionLabel="Save"
+            onAction={saveClassEdits}
+            actionColor={draftColor || classAccent}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            automaticallyAdjustKeyboardInsets
+          >
             <Text style={styles.modalLabel}>Class Name</Text>
             <TextInput style={styles.modalInput} value={draftTitle} onChangeText={setDraftTitle} />
             <Text style={styles.modalLabel}>Block</Text>
@@ -4304,7 +4382,7 @@ export function CourseDetailScreen({
                 <TouchableOpacity
                   key={hex}
                   style={[styles.colorSwatch, { backgroundColor: hex }, draftColor === hex && styles.colorSwatchActive]}
-                  onPress={() => setDraftColor(hex)}
+                  onPress={() => { select(); setDraftColor(hex); }}
                 >
                   {draftColor === hex && (
                     <Ionicons name="checkmark" size={16} color="white" />
@@ -4316,20 +4394,31 @@ export function CourseDetailScreen({
             <TouchableOpacity style={[styles.modalSaveBtn, { backgroundColor: draftColor || classAccent }]} onPress={saveClassEdits}>
               <Text style={styles.modalSaveBtnText}>Save Changes</Text>
             </TouchableOpacity>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
 
-      <Modal visible={showUnitEditModal} transparent animationType="fade" onRequestClose={() => setShowUnitEditModal(false)}>
-        <View style={styles.modalBackdropCentered}>
-          <View style={styles.noteModalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Edit Unit</Text>
-              <TouchableOpacity onPress={() => setShowUnitEditModal(false)}>
-                <Ionicons name="close" size={22} color={colors.textPrimary} />
-              </TouchableOpacity>
-            </View>
-
+      <Modal
+        visible={showUnitEditModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowUnitEditModal(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="Edit Unit"
+            onCancel={() => setShowUnitEditModal(false)}
+            actionLabel="Save"
+            onAction={saveUnitEdits}
+            actionColor={classAccent}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            automaticallyAdjustKeyboardInsets
+          >
             <Text style={styles.modalLabel}>Unit Title</Text>
             <TextInput style={styles.modalInput} value={unitDraftTitle} onChangeText={setUnitDraftTitle} />
             <Text style={styles.modalLabel}>Exam Date</Text>
@@ -4346,26 +4435,36 @@ export function CourseDetailScreen({
             <TouchableOpacity style={[styles.modalSaveBtn, { backgroundColor: classAccent }]} onPress={saveUnitEdits}>
               <Text style={styles.modalSaveBtnText}>Save Unit</Text>
             </TouchableOpacity>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
 
-      <Modal visible={showBlockEditModal} transparent animationType="fade" onRequestClose={() => setShowBlockEditModal(false)}>
-        <View style={styles.modalBackdropCentered}>
-          <View style={styles.noteModalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Change Block</Text>
-              <TouchableOpacity onPress={() => setShowBlockEditModal(false)}>
-                <Ionicons name="close" size={22} color={colors.textPrimary} />
-              </TouchableOpacity>
-            </View>
+      <Modal
+        visible={showBlockEditModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowBlockEditModal(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="Change Block"
+            onCancel={() => setShowBlockEditModal(false)}
+            actionLabel="Save"
+            onAction={saveBlockEdit}
+            actionColor={classAccent}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            keyboardShouldPersistTaps="handled"
+          >
             <Text style={styles.modalLabel}>Select Block</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filePickRow}>
               {['Block 1', 'Block 2', 'Block 3', 'Block 4', 'Block 5', 'Block 6', 'Block 7', 'Block 8'].map((block) => (
                 <TouchableOpacity
                   key={block}
                   style={[styles.filePickChip, draftBlock === block && styles.filePickChipActive]}
-                  onPress={() => setDraftBlock(block)}
+                  onPress={() => { select(); setDraftBlock(block); }}
                 >
                   <Text style={[styles.filePickChipText, draftBlock === block && styles.filePickChipTextActive]}>{block}</Text>
                 </TouchableOpacity>
@@ -4374,19 +4473,31 @@ export function CourseDetailScreen({
             <TouchableOpacity style={[styles.modalSaveBtn, { backgroundColor: classAccent }]} onPress={saveBlockEdit}>
               <Text style={styles.modalSaveBtnText}>Save Block</Text>
             </TouchableOpacity>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
 
-      <Modal visible={showCodeEditModal} transparent animationType="fade" onRequestClose={() => setShowCodeEditModal(false)}>
-        <View style={styles.modalBackdropCentered}>
-          <View style={styles.noteModalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Change Class Code</Text>
-              <TouchableOpacity onPress={() => setShowCodeEditModal(false)}>
-                <Ionicons name="close" size={22} color={colors.textPrimary} />
-              </TouchableOpacity>
-            </View>
+      <Modal
+        visible={showCodeEditModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowCodeEditModal(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="Change Class Code"
+            onCancel={() => setShowCodeEditModal(false)}
+            actionLabel="Save"
+            onAction={saveCodeEdit}
+            actionColor={classAccent}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            automaticallyAdjustKeyboardInsets
+          >
             <Text style={styles.modalLabel}>New Code</Text>
             <TextInput
               style={styles.modalInput}
@@ -4397,20 +4508,28 @@ export function CourseDetailScreen({
             <TouchableOpacity style={[styles.modalSaveBtn, { backgroundColor: classAccent }]} onPress={saveCodeEdit}>
               <Text style={styles.modalSaveBtnText}>Save Code</Text>
             </TouchableOpacity>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
 
-      <Modal visible={showInviteModal} transparent animationType="fade" onRequestClose={() => setShowInviteModal(false)}>
-        <View style={styles.modalBackdropCentered}>
-          <View style={styles.inviteCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Invite Classmates</Text>
-              <TouchableOpacity onPress={() => setShowInviteModal(false)}>
-                <Ionicons name="close" size={22} color={colors.textPrimary} />
-              </TouchableOpacity>
-            </View>
-
+      <Modal
+        visible={showInviteModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowInviteModal(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="Invite Classmates"
+            cancelLabel="Done"
+            onCancel={() => setShowInviteModal(false)}
+            actionColor={classAccent}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            showsVerticalScrollIndicator={false}
+          >
             <Text style={styles.inviteLabel}>Share this custom class code:</Text>
             <View style={styles.codeCard}>
               <Ionicons name="key" size={18} color={classAccent} />
@@ -4441,7 +4560,7 @@ export function CourseDetailScreen({
             {friendsDirectory.length > 0 && (
               <View style={styles.friendsSection}>
                 <Text style={styles.sosSectionLabel}>Or invite a friend:</Text>
-                <ScrollView style={styles.friendsScroll} showsVerticalScrollIndicator={false}>
+                <View style={{ marginTop: 8 }}>
                   {friendsDirectory.map((friend) => {
                     const isSent = invitedFriends.includes(friend.id);
                     return (
@@ -4454,6 +4573,7 @@ export function CourseDetailScreen({
                           style={[styles.friendInviteBtn, isSent && styles.friendInviteBtnSent]}
                           onPress={() => {
                             if (!isSent) {
+                              success();
                               setInvitedFriends((prev) => [...prev, friend.id]);
                               if (onSendClassInvite) {
                                 onSendClassInvite(friend.id, [classData]);
@@ -4469,25 +4589,34 @@ export function CourseDetailScreen({
                       </View>
                     );
                   })}
-                </ScrollView>
+                </View>
               </View>
             )}
-          </View>
+          </ScrollView>
         </View>
       </Modal>
 
-      <Modal visible={showClassmatesModal} transparent animationType="fade" onRequestClose={() => setShowClassmatesModal(false)}>
-        <View style={styles.modalBackdropCentered}>
-          <View style={styles.classmatesCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Classmates ({classmatesList.length})</Text>
-              <TouchableOpacity onPress={() => setShowClassmatesModal(false)}>
-                <Ionicons name="close" size={22} color={colors.textPrimary} />
-              </TouchableOpacity>
-            </View>
+      <Modal
+        visible={showClassmatesModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowClassmatesModal(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title={`Classmates (${classmatesList.length})`}
+            cancelLabel="Done"
+            onCancel={() => setShowClassmatesModal(false)}
+            actionColor={classAccent}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            showsVerticalScrollIndicator={false}
+          >
             <Text style={styles.classmatesSub}>Everyone currently in this class.</Text>
 
-            <ScrollView style={styles.classmatesList} showsVerticalScrollIndicator={false}>
+            <View style={{ marginTop: 4 }}>
               {classmatesList.map((name, index) => (
                 <TouchableOpacity
                   key={`${name}-${index}`}
@@ -4502,21 +4631,35 @@ export function CourseDetailScreen({
                   <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
                 </TouchableOpacity>
               ))}
-            </ScrollView>
-
-            <TouchableOpacity style={[styles.modalSaveBtn, { backgroundColor: classAccent }]} onPress={() => setShowClassmatesModal(false)}>
-              <Text style={styles.modalSaveBtnText}>Done</Text>
-            </TouchableOpacity>
-          </View>
+            </View>
+          </ScrollView>
         </View>
       </Modal>
 
       {/* Scan-to-Unit Picker Modal */}
-      <Modal visible={showScanUnitPicker && !!pendingScanNote} transparent animationType="slide" onRequestClose={() => { setShowScanUnitPicker(false); onClearPendingScanNote?.(); }}>
-        <KeyboardAvoidingView style={scanToUnitStyles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-          <View style={scanToUnitStyles.sheet}>
-            <View style={scanToUnitStyles.handle} />
-            <Text style={scanToUnitStyles.title}>Add Note to Unit</Text>
+      <Modal
+        visible={showScanUnitPicker && !!pendingScanNote}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => { setShowScanUnitPicker(false); onClearPendingScanNote?.(); }}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="Add Note to Unit"
+            cancelLabel="Skip"
+            onCancel={() => { setShowScanUnitPicker(false); onClearPendingScanNote?.(); }}
+            actionLabel="Add"
+            onAction={confirmScanToUnit}
+            actionDisabled={!scanPickerSubUnitId && !scanNewUnitTitle.trim()}
+            actionColor={classAccent}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            automaticallyAdjustKeyboardInsets
+          >
             <Text style={scanToUnitStyles.sub}>"{pendingScanNote?.title}" — choose where to save it</Text>
 
             {classData.units.length > 0 ? (
@@ -4528,6 +4671,7 @@ export function CourseDetailScreen({
                       key={unit.id}
                       style={[scanToUnitStyles.chip, scanPickerUnitId === unit.id && scanToUnitStyles.chipActive]}
                       onPress={() => {
+                        select();
                         setScanPickerUnitId(unit.id);
                         setScanPickerSubUnitId(unit.subUnits[0]?.id || null);
                       }}
@@ -4548,7 +4692,7 @@ export function CourseDetailScreen({
                           <TouchableOpacity
                             key={sub.id}
                             style={[scanToUnitStyles.chip, scanPickerSubUnitId === sub.id && scanToUnitStyles.chipActive]}
-                            onPress={() => setScanPickerSubUnitId(sub.id)}
+                            onPress={() => { select(); setScanPickerSubUnitId(sub.id); }}
                           >
                             <Text style={[scanToUnitStyles.chipText, scanPickerSubUnitId === sub.id && scanToUnitStyles.chipTextActive]}>{sub.title}</Text>
                           </TouchableOpacity>
@@ -4573,9 +4717,6 @@ export function CourseDetailScreen({
             )}
 
             <View style={scanToUnitStyles.actions}>
-              <TouchableOpacity style={scanToUnitStyles.cancelBtn} onPress={() => { setShowScanUnitPicker(false); onClearPendingScanNote?.(); }}>
-                <Text style={scanToUnitStyles.cancelBtnText}>Skip</Text>
-              </TouchableOpacity>
               <TouchableOpacity
                 style={[scanToUnitStyles.confirmBtn, (!scanPickerSubUnitId && !scanNewUnitTitle.trim()) && { opacity: 0.4 }]}
                 disabled={!scanPickerSubUnitId && !scanNewUnitTitle.trim()}
@@ -4585,8 +4726,8 @@ export function CourseDetailScreen({
                 <Text style={scanToUnitStyles.confirmBtnText}>Add to Unit</Text>
               </TouchableOpacity>
             </View>
-          </View>
-        </KeyboardAvoidingView>
+          </ScrollView>
+        </View>
       </Modal>
 
       {/* Auto-Sort Capture Modal */}

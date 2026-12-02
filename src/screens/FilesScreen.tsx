@@ -19,6 +19,8 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { FormattedText } from '../components/FormattedText';
+import { SheetHeader } from '../components/SheetHeader';
+import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import { mergeNotesWithAI, generateNoteSummary } from '../lib/gemini';
 import { getNoteSignedUrls, deleteNoteFiles } from '../lib/storage';
@@ -258,6 +260,7 @@ export function FilesScreen({
   const batchDeleteFiles = () => {
     if (selectedFileIds.length === 0) return;
     const count = selectedFileIds.length;
+    warning();
     Alert.alert(
       'Delete Files',
       `Delete ${count} selected file${count > 1 ? 's' : ''}? This will also remove any linked notes from your units.`,
@@ -432,6 +435,7 @@ export function FilesScreen({
       ),
     }));
 
+    success();
     setShowMoveModal(false);
     setStatus('Moved into selected unit section.');
   };
@@ -474,6 +478,7 @@ export function FilesScreen({
     setIsMerging(false);
 
     if (!result.success) {
+      hapticError();
       setShowMergeModal(false);
       setStatus(result.content);
       return;
@@ -504,6 +509,7 @@ export function FilesScreen({
       ),
     }));
 
+    success();
     setShowMergeModal(false);
     setMergedResult({ title: result.title, content: result.content });
     setShowMergedViewer(true);
@@ -588,6 +594,7 @@ export function FilesScreen({
     }));
 
     setSelectedFile({ ...selectedFile, name: newName });
+    success();
     setStatus('File renamed.');
     setShowMenuModal(false);
   };
@@ -608,6 +615,7 @@ export function FilesScreen({
       documents: cls.documents + 1,
     }));
 
+    success();
     setStatus('Duplicate created.');
     setShowMenuModal(false);
   };
@@ -615,6 +623,7 @@ export function FilesScreen({
   const deleteSelectedFile = () => {
     if (!selectedFile || !currentClass) return;
 
+    warning();
     Alert.alert(
       'Delete File',
       'This will also remove any linked notes from your units. Continue?',
@@ -893,16 +902,26 @@ export function FilesScreen({
             </View>
           )}
 
-          <Modal visible={showMoveModal} transparent animationType="fade" onRequestClose={() => setShowMoveModal(false)}>
-            <View style={styles.modalBackdrop}>
-              <View style={styles.modalCard}>
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>Move to Unit</Text>
-                  <TouchableOpacity onPress={() => setShowMoveModal(false)}>
-                    <Ionicons name="close" size={22} color={colors.textPrimary} />
-                  </TouchableOpacity>
-                </View>
-
+          <Modal
+            visible={showMoveModal}
+            animationType="slide"
+            presentationStyle="pageSheet"
+            onRequestClose={() => setShowMoveModal(false)}
+          >
+            <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+              <SheetHeader
+                title="Move to Unit"
+                onCancel={() => setShowMoveModal(false)}
+                actionLabel="Move"
+                onAction={executeMoveToUnit}
+                actionDisabled={!moveUnitId || !moveSubUnitId}
+                actionColor={classAccent}
+              />
+              <ScrollView
+                style={{ flex: 1 }}
+                contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+                keyboardShouldPersistTaps="handled"
+              >
                 <Text style={styles.modalLabel}>Select Unit</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.modalRow}>
                   {(currentClass?.units || []).map((unit) => (
@@ -910,6 +929,7 @@ export function FilesScreen({
                       key={unit.id}
                       style={[styles.modalChip, moveUnitId === unit.id && [styles.modalChipActive, { backgroundColor: classAccent }]]}
                       onPress={() => {
+                        select();
                         setMoveUnitId(unit.id);
                         setMoveSubUnitId(unit.subUnits[0]?.id || null);
                       }}
@@ -925,7 +945,7 @@ export function FilesScreen({
                     <TouchableOpacity
                       key={sub.id}
                       style={[styles.modalChip, moveSubUnitId === sub.id && [styles.modalChipActive, { backgroundColor: classAccent }]]}
-                      onPress={() => setMoveSubUnitId(sub.id)}
+                      onPress={() => { select(); setMoveSubUnitId(sub.id); }}
                     >
                       <Text style={[styles.modalChipText, moveSubUnitId === sub.id && styles.modalChipTextActive]}>{sub.title}</Text>
                     </TouchableOpacity>
@@ -935,7 +955,7 @@ export function FilesScreen({
                 <TouchableOpacity style={[styles.modalSaveBtn, { backgroundColor: classAccent }]} onPress={executeMoveToUnit}>
                   <Text style={styles.modalSaveBtnText}>Move File Context</Text>
                 </TouchableOpacity>
-              </View>
+              </ScrollView>
             </View>
           </Modal>
 
@@ -1126,16 +1146,28 @@ export function FilesScreen({
             </View>
           </Modal>
 
-          <Modal visible={showMenuModal} transparent animationType="fade" onRequestClose={() => setShowMenuModal(false)}>
-            <View style={styles.modalBackdrop}>
-              <View style={styles.modalCard}>
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>File Actions</Text>
-                  <TouchableOpacity onPress={() => setShowMenuModal(false)}>
-                    <Ionicons name="close" size={22} color={colors.textPrimary} />
-                  </TouchableOpacity>
-                </View>
-
+          <Modal
+            visible={showMenuModal}
+            animationType="slide"
+            presentationStyle="pageSheet"
+            onRequestClose={() => setShowMenuModal(false)}
+          >
+            <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+              <SheetHeader
+                title="File Actions"
+                onCancel={() => setShowMenuModal(false)}
+                actionLabel="Save"
+                onAction={renameSelectedFile}
+                actionDisabled={!renameDraft.trim()}
+                actionColor={classAccent}
+              />
+              <ScrollView
+                style={{ flex: 1 }}
+                contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="interactive"
+                automaticallyAdjustKeyboardInsets
+              >
                 <Text style={styles.modalLabel}>Rename</Text>
                 <TextInput style={styles.modalInput} value={renameDraft} onChangeText={setRenameDraft} />
 
@@ -1179,7 +1211,7 @@ export function FilesScreen({
                 >
                   <Text style={[styles.menuActionText, { color: colors.maroon }]}>Report File</Text>
                 </TouchableOpacity>
-              </View>
+              </ScrollView>
             </View>
           </Modal>
         </ScrollView>
@@ -1427,6 +1459,7 @@ export function FilesScreen({
                       }}
                       onLongPress={() => {
                         if (!batchMode) {
+                          tap('medium');
                           setBatchMode(true);
                           setSelectedFileIds([file.id]);
                         }
@@ -1501,6 +1534,7 @@ export function FilesScreen({
                   }}
                   onLongPress={() => {
                     if (!batchMode) {
+                      tap('medium');
                       setBatchMode(true);
                       setSelectedFileIds([file.id]);
                     }

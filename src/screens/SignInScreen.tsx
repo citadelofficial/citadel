@@ -23,6 +23,8 @@ import { supabase } from '../lib/supabase';
 import { containsObjectionableContent } from '../lib/contentFilter';
 import { AppleSignInButton } from '../components/AppleSignInButton';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
+import { SheetHeader } from '../components/SheetHeader';
+import { select, error as hapticError } from '../utils/haptics';
 import { getPrivacyPolicy, getTermsOfService, DEFAULT_SUPPORT_EMAIL } from '../content/legal';
 
 const CURRENT_YEAR = new Date().getFullYear();
@@ -229,6 +231,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   const handleSelectBirthYear = (year: number) => {
     setShowBirthYearModal(false);
     if (year > MAX_ALLOWED_BIRTH_YEAR) {
+      hapticError();
       Alert.alert(
         'Age Policy',
         'Citadel is designed for students 13 and older. We hope to welcome you in the future!'
@@ -236,6 +239,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
       setBirthYear(null);
       return;
     }
+    select();
     setBirthYear(year);
   };
 
@@ -1212,20 +1216,21 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           )}
 
           {/* Neutral Birth Year Picker Modal */}
-          <Modal visible={showBirthYearModal} animationType="slide" presentationStyle="pageSheet">
-            <View style={styles.privacyModalContainer}>
-              <View style={styles.privacyModalHeader}>
-                <View>
-                  <Text style={styles.privacyModalTitle}>Select Birth Year</Text>
-                  <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, marginTop: 2 }}>
-                    Citadel is designed for students 13 and older
-                  </Text>
-                </View>
-                <TouchableOpacity onPress={() => setShowBirthYearModal(false)} style={styles.privacyModalClose}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
-              <ScrollView style={{ flex: 1 }}>
+          <Modal
+            visible={showBirthYearModal}
+            animationType="slide"
+            presentationStyle="pageSheet"
+            onRequestClose={() => setShowBirthYearModal(false)}
+          >
+            <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+              <SheetHeader
+                title="Select Birth Year"
+                onCancel={() => setShowBirthYearModal(false)}
+              />
+              <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 6 }}>
+                Citadel is designed for students 13 and older
+              </Text>
+              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 40 }}>
                 {BIRTH_YEAR_OPTIONS.map((year) => {
                   const isSelected = birthYear === year;
                   return (
@@ -1248,15 +1253,21 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           </Modal>
 
           {/* Privacy Policy Modal */}
-          <Modal visible={showPrivacyModal} animationType="slide" presentationStyle="pageSheet">
-            <View style={styles.privacyModalContainer}>
-              <View style={styles.privacyModalHeader}>
-                <Text style={styles.privacyModalTitle}>{privacyDoc.title}</Text>
-                <TouchableOpacity onPress={() => setShowPrivacyModal(false)} style={styles.privacyModalClose}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
-              <ScrollView style={styles.privacyModalScroll} contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40 }}>
+          <Modal
+            visible={showPrivacyModal}
+            animationType="slide"
+            presentationStyle="pageSheet"
+            onRequestClose={() => setShowPrivacyModal(false)}
+          >
+            <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+              <SheetHeader
+                title={privacyDoc.title}
+                cancelLabel="Close"
+                onCancel={() => setShowPrivacyModal(false)}
+                actionLabel="Agree"
+                onAction={() => { setAgreedToPrivacy(true); setShowPrivacyModal(false); }}
+              />
+              <ScrollView style={styles.privacyModalScroll} contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 40 }}>
                 <Text style={styles.privacyModalDate}>{privacyDoc.lastUpdated}</Text>
                 <Text style={styles.privacyModalBody}>{privacyDoc.intro}</Text>
                 {privacyDoc.sections.map((section, idx) => (
@@ -1270,7 +1281,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                   </View>
                 ))}
               </ScrollView>
-              <View style={{ paddingHorizontal: 20, paddingBottom: 34, paddingTop: 12, backgroundColor: '#FFF8F2' }}>
+              <View style={{ paddingHorizontal: 20, paddingBottom: 34, paddingTop: 12, backgroundColor: colors.bgSecondary }}>
                 <TouchableOpacity
                   style={[styles.submitBtn, { marginTop: 0 }]}
                   onPress={() => { setAgreedToPrivacy(true); setShowPrivacyModal(false); }}
@@ -1284,15 +1295,21 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           </Modal>
 
           {/* Terms & Conditions Modal */}
-          <Modal visible={showTermsModal} animationType="slide" presentationStyle="pageSheet">
-            <View style={styles.privacyModalContainer}>
-              <View style={styles.privacyModalHeader}>
-                <Text style={styles.privacyModalTitle}>{termsDoc.title}</Text>
-                <TouchableOpacity onPress={() => setShowTermsModal(false)} style={styles.privacyModalClose}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
-              <ScrollView style={styles.privacyModalScroll} contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40 }}>
+          <Modal
+            visible={showTermsModal}
+            animationType="slide"
+            presentationStyle="pageSheet"
+            onRequestClose={() => setShowTermsModal(false)}
+          >
+            <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+              <SheetHeader
+                title={termsDoc.title}
+                cancelLabel="Close"
+                onCancel={() => setShowTermsModal(false)}
+                actionLabel="Agree"
+                onAction={() => { setAgreedToTerms(true); setShowTermsModal(false); }}
+              />
+              <ScrollView style={styles.privacyModalScroll} contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 40 }}>
                 <Text style={styles.privacyModalDate}>{termsDoc.lastUpdated}</Text>
                 <Text style={styles.privacyModalBody}>{termsDoc.intro}</Text>
                 {termsDoc.sections.map((section, idx) => (
@@ -1306,7 +1323,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                   </View>
                 ))}
               </ScrollView>
-              <View style={{ paddingHorizontal: 20, paddingBottom: 34, paddingTop: 12, backgroundColor: '#FFF8F2' }}>
+              <View style={{ paddingHorizontal: 20, paddingBottom: 34, paddingTop: 12, backgroundColor: colors.bgSecondary }}>
                 <TouchableOpacity
                   style={[styles.submitBtn, { marginTop: 0 }]}
                   onPress={() => { setAgreedToTerms(true); setShowTermsModal(false); }}

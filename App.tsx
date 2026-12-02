@@ -28,6 +28,7 @@ import { uploadAvatar } from './src/lib/storage';
 import { signOutFromGoogle } from './src/lib/googleAuth';
 import { Session } from '@supabase/supabase-js';
 import { sortClassesByBlock, resolveClassImage } from './src/data/classImages';
+import { success, warning, error as hapticError } from './src/utils/haptics';
 
 const SUPPORT_EMAIL = 'my.citadel.official@gmail.com';
 
@@ -546,10 +547,12 @@ export default function App() {
   const handleFinishSocialAgeGate = async () => {
     if (!pendingSocialUser) return;
     if (!socialBirthYear || socialBirthYear > MAX_ALLOWED_BIRTH_YEAR) {
+      hapticError();
       Alert.alert('Birth Year Required', 'Please select a valid birth year (13+).');
       return;
     }
     if (!socialAgreedTerms) {
+      hapticError();
       Alert.alert('Agreement Required', 'Please accept the Terms of Service and Privacy Policy to continue.');
       return;
     }
@@ -562,6 +565,7 @@ export default function App() {
       setSocialBirthYear(null);
       setSocialAgreedTerms(false);
     } catch (e) {
+      hapticError();
       Alert.alert('Setup Error', 'Failed to complete profile setup. Please try again.');
     } finally {
       setSocialSubmitting(false);
@@ -1769,6 +1773,7 @@ export default function App() {
                 .single();
               if (targetProfile?.username) {
                 const result = await handleSendRequest(targetProfile.username);
+                if (result.success) success(); else hapticError();
                 Alert.alert(
                   result.success ? 'Request Sent!' : 'Could Not Send',
                   result.message
@@ -1780,14 +1785,17 @@ export default function App() {
                   to_user_id: personId,
                 });
                 if (error) {
+                  hapticError();
                   Alert.alert('Error', error.code === '23505' ? 'Friend request already sent.' : 'Could not send request. Please try again.');
                 } else {
+                  success();
                   Alert.alert('Request Sent!', 'Your friend request has been sent.');
                 }
               }
             }}
             onRemoveFriend={async (personId) => {
               if (!session?.user?.id) return;
+              warning();
               await supabase.from('friends').delete().eq('user_id', session.user.id).eq('friend_id', personId);
               await supabase.from('friends').delete().eq('user_id', personId).eq('friend_id', session.user.id);
               await loadFriends(session.user.id);

@@ -14,6 +14,8 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts } from '../theme';
 import { AnimatedPressable } from '../components/AnimatedPressable';
+import { SheetHeader } from '../components/SheetHeader';
+import { select, success, warning, error as hapticError } from '../utils/haptics';
 import type { FriendData, ClassData } from '../types';
 import { supabase } from '../lib/supabase';
 import { Session } from '@supabase/supabase-js';
@@ -72,6 +74,7 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
     const firstName = livePerson.name.split(' ')[0];
 
     const toggleClass = (id: string) => {
+        select();
         setSelectedClassIds(prev => {
             const next = new Set(prev);
             if (next.has(id)) next.delete(id);
@@ -89,6 +92,7 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
         setShowInviteModal(false);
         if (onSendClassInvite) {
             onSendClassInvite(person.id, selected);
+            success();
             Alert.alert('Invite Sent!', `${firstName} will see your class invite${selected.length > 1 ? 's' : ''} in their notifications.`);
         } else {
             // Fallback to Share sheet if handler not provided
@@ -131,6 +135,7 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
     }, [classes, person]);
 
     const handleBlock = () => {
+        warning();
         Alert.alert(
             `Block ${firstName}?`,
             `${firstName} won't be able to message you or see your profile. They won't be notified.`,
@@ -432,68 +437,66 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
             </ScrollView>
 
             {/* Invite to Classes Modal */}
-            <Modal visible={showInviteModal} transparent animationType="slide">
-                <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
-                    <View style={{
-                        backgroundColor: '#FFF8F2',
-                        borderTopLeftRadius: 28,
-                        borderTopRightRadius: 28,
-                        paddingTop: 20,
-                        paddingBottom: 40,
-                        paddingHorizontal: 24,
-                        maxHeight: '70%',
-                    }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                            <Text style={{ fontSize: 20, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.5 }}>
-                                Invite {firstName}
-                            </Text>
-                            <TouchableOpacity onPress={() => setShowInviteModal(false)}>
-                                <Ionicons name="close-circle" size={28} color={colors.textTertiary} />
-                            </TouchableOpacity>
-                        </View>
+            <Modal
+                visible={showInviteModal}
+                animationType="slide"
+                presentationStyle="pageSheet"
+                onRequestClose={() => setShowInviteModal(false)}
+            >
+                <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+                    <SheetHeader
+                        title={`Invite ${firstName}`}
+                        onCancel={() => setShowInviteModal(false)}
+                        actionLabel="Send"
+                        onAction={handleSendInvite}
+                        actionDisabled={selectedClassIds.size === 0}
+                    />
+                    <ScrollView
+                        style={{ flex: 1 }}
+                        contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+                        showsVerticalScrollIndicator={false}
+                    >
                         <Text style={{ fontSize: 14, fontFamily: fonts.regular, color: colors.textSecondary, marginBottom: 16 }}>
                             Which classes do you want to invite {firstName} to?
                         </Text>
-                        <ScrollView style={{ maxHeight: 300 }} showsVerticalScrollIndicator={false}>
-                            {classes.map((cls) => {
-                                const isSelected = selectedClassIds.has(cls.id);
-                                return (
-                                    <TouchableOpacity
-                                        key={cls.id}
-                                        style={{
-                                            flexDirection: 'row',
-                                            alignItems: 'center',
-                                            backgroundColor: isSelected ? `${colors.maroon}12` : 'white',
-                                            borderRadius: 18,
-                                            padding: 14,
-                                            marginBottom: 8,
-                                            borderWidth: 2,
-                                            borderColor: isSelected ? colors.maroon : '#F0E0D0',
-                                        }}
-                                        onPress={() => toggleClass(cls.id)}
-                                        activeOpacity={0.7}
-                                    >
-                                        <View style={[styles.classColorDot, { backgroundColor: cls.color, marginRight: 12 }]} />
-                                        <View style={{ flex: 1 }}>
-                                            <Text style={{ fontSize: 15, fontFamily: fonts.semiBold, color: colors.textPrimary }}>{cls.title}</Text>
-                                            <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, marginTop: 2 }}>{cls.block}</Text>
-                                        </View>
-                                        <View style={{
-                                            width: 26,
-                                            height: 26,
-                                            borderRadius: 13,
-                                            borderWidth: 2,
-                                            borderColor: isSelected ? colors.maroon : '#D0C0B0',
-                                            backgroundColor: isSelected ? colors.maroon : 'transparent',
-                                            alignItems: 'center',
-                                            justifyContent: 'center',
-                                        }}>
-                                            {isSelected && <Ionicons name="checkmark" size={16} color="white" />}
-                                        </View>
-                                    </TouchableOpacity>
-                                );
-                            })}
-                        </ScrollView>
+                        {classes.map((cls) => {
+                            const isSelected = selectedClassIds.has(cls.id);
+                            return (
+                                <TouchableOpacity
+                                    key={cls.id}
+                                    style={{
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        backgroundColor: isSelected ? `${colors.maroon}12` : 'white',
+                                        borderRadius: 18,
+                                        padding: 14,
+                                        marginBottom: 8,
+                                        borderWidth: 2,
+                                        borderColor: isSelected ? colors.maroon : '#F0E0D0',
+                                    }}
+                                    onPress={() => toggleClass(cls.id)}
+                                    activeOpacity={0.7}
+                                >
+                                    <View style={[styles.classColorDot, { backgroundColor: cls.color, marginRight: 12 }]} />
+                                    <View style={{ flex: 1 }}>
+                                        <Text style={{ fontSize: 15, fontFamily: fonts.semiBold, color: colors.textPrimary }}>{cls.title}</Text>
+                                        <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, marginTop: 2 }}>{cls.block}</Text>
+                                    </View>
+                                    <View style={{
+                                        width: 26,
+                                        height: 26,
+                                        borderRadius: 13,
+                                        borderWidth: 2,
+                                        borderColor: isSelected ? colors.maroon : '#D0C0B0',
+                                        backgroundColor: isSelected ? colors.maroon : 'transparent',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                    }}>
+                                        {isSelected && <Ionicons name="checkmark" size={16} color="white" />}
+                                    </View>
+                                </TouchableOpacity>
+                            );
+                        })}
                         <TouchableOpacity
                             style={{
                                 flexDirection: 'row',
@@ -513,7 +516,7 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
                                 Send Invite{selectedClassIds.size > 0 ? ` (${selectedClassIds.size} ${selectedClassIds.size === 1 ? 'class' : 'classes'})` : ''}
                             </Text>
                         </TouchableOpacity>
-                    </View>
+                    </ScrollView>
                 </View>
             </Modal>
         </View>

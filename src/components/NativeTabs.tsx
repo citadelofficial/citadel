@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import TabView from 'react-native-bottom-tabs';
 import { colors, fonts } from '../theme';
+import { select } from '../utils/haptics';
 
 export type TabScreen = 'home' | 'course-detail' | 'scan' | 'friends' | 'files';
 export type TabKey = 'home' | 'scan' | 'people' | 'files';
@@ -75,6 +76,7 @@ export function NativeTabs({
     <TabView
       navigationState={{ index: indexFor(currentScreen), routes }}
       onIndexChange={(i) => {
+        select();
         if (i === 0) onHome();
         else if (i === 1) onScan();
         else if (i === 2) onPeople();

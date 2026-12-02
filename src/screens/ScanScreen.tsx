@@ -24,6 +24,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import AIWorkingSteps from '../components/AIWorkingSteps';
+import { success, error as hapticError } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import type { ClassData, FileData, UnitData } from '../types';
 import { extractTextFromImage, extractTextFromMultipleImages, classifyNotesIntoUnits } from '../lib/gemini';
@@ -177,11 +178,14 @@ export function ScanScreen({
           await new Promise((r) => setTimeout(r, 350));
         }
         setPending(prev => prev ? { ...prev, ocrTitle: result.title, ocrText: result.text } : null);
+        success();
       } else {
+        hapticError();
         Alert.alert('OCR Notice', result.text || 'Could not extract text from this image.');
       }
     } catch (e) {
       console.log('OCR error:', e);
+      hapticError();
       Alert.alert('OCR Error', 'Failed to analyze the image. Please try again or use a clearer photo.');
     } finally {
       setOcrProcessing(false);
@@ -207,11 +211,14 @@ export function ScanScreen({
           await new Promise((r) => setTimeout(r, 350));
         }
         setPending(prev => prev ? { ...prev, ocrTitle: result.title, ocrText: result.text } : null);
+        success();
       } else {
+        hapticError();
         Alert.alert('OCR Notice', result.text || 'Could not extract text from these images.');
       }
     } catch (e) {
       console.log('Multi-page OCR error:', e);
+      hapticError();
       Alert.alert('OCR Error', 'Failed to analyze the pages. Please try again.');
     } finally {
       setOcrProcessing(false);
@@ -523,6 +530,7 @@ export function ScanScreen({
     };
 
     onSaveScan(destinationClassId, file);
+    success();
     setSaving(false);
     setPending(null);
     setScannedPages([]);
@@ -578,6 +586,7 @@ export function ScanScreen({
       const classification = await classifyNotesIntoUnits(ocrResults, existingUnits);
       
       if (!classification.success) {
+        hapticError();
         Alert.alert('Sort Failed', classification.error || 'Could not classify notes. Try again.');
         return;
       }
@@ -683,8 +692,10 @@ export function ScanScreen({
       // Save and show results
       setAutoSortResults(results);
       onAutoSort(destinationClassId, updatedUnits, newFiles);
+      success();
       setScannedPages([]);
     } catch (err) {
+      hapticError();
       Alert.alert('Error', 'An error occurred during auto-sort. Please try again.');
     } finally {
       setAutoSortProcessing(false);

@@ -24,6 +24,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BottomTabBarHeightContext } from 'react-native-bottom-tabs';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
+import { SheetHeader } from '../components/SheetHeader';
+import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import type { FriendData, ClassData, ClassInvite } from '../types';
 import DateTimePickerModal from "react-native-modal-datetime-picker";
@@ -639,6 +641,7 @@ export function FriendsScreen({
     if (!text || !activeChatId) return;
 
     if (containsObjectionableContent(text)) {
+      hapticError();
       Alert.alert(
         'Prohibited Content',
         'Your message contains prohibited or offensive language. Citadel maintains zero tolerance for objectionable content.'
@@ -679,6 +682,7 @@ export function FriendsScreen({
         }).select('id').single();
 
         if (msgError) {
+          hapticError();
           Alert.alert(
             'Message Error',
             msgError.message.includes('prohibited')
@@ -805,6 +809,7 @@ export function FriendsScreen({
   }, [activeChatId]);
 
   const unsendMessage = (friendId: string, message: Message) => {
+    warning();
     Alert.alert(
       'Unsend Message',
       'This message will be removed for both of you.',
@@ -953,6 +958,7 @@ export function FriendsScreen({
   };
 
   const handleMessageLongPress = (friendId: string, message: Message) => {
+    tap('medium');
     if (message.from === 'me') {
       unsendMessage(friendId, message);
     } else {
@@ -969,13 +975,62 @@ export function FriendsScreen({
     setSendResult(result);
     setSendingRequest(false);
     if (result.success) {
+      success();
       showFeedback(`Request sent to @${un}!`, '#166534');
       setTimeout(() => {
         setShowAddFriendModal(false);
         setFriendSearchUsername('');
         setSendResult(null);
       }, 1200);
+    } else {
+      hapticError();
     }
+  };
+
+  const saveSessionEditor = async () => {
+    const title = sessionDraftTitle.trim() || 'Study Session';
+    const course = sessionDraftCourse.trim() || 'Custom Session';
+    const time = sessionDraftTime.trim() || 'TBD';
+    const location = sessionDraftLocation.trim() || '';
+
+    try {
+      const { data: userData } = await supabase.auth.getUser();
+      const userId = userData?.user?.id;
+      const myName = userName || 'You';
+
+      if (sessionEditor?.mode === 'create') {
+        const { data: inserted, error } = await supabase.from('study_sessions').insert({
+          title,
+          course,
+          time,
+          location,
+          user_id: userId,
+          participants: [myName],
+          attendees: [userId],
+          attendee_names: [myName],
+        }).select().maybeSingle();
+        if (error) console.log('Error saving session:', error);
+        const sessionId = inserted?.id?.toString() || `session-${Date.now()}`;
+        setUpcomingSessions((prev) => [{ id: sessionId, title, course, time, location, participants: [myName], attendees: [userId || ''], attendee_names: [myName], rsvped: true, createdByMe: true }, ...prev]);
+      } else {
+        const { error } = await supabase.from('study_sessions').update({
+          title,
+          course,
+          time,
+          location,
+        }).eq('id', sessionEditor?.id);
+        if (error) console.log('Error updating session:', error);
+
+        setUpcomingSessions((prev) => prev.map((s) => s.id === sessionEditor?.id ? { ...s, title, course, time, location } : s));
+      }
+    } catch (e) {
+      console.log(e);
+    }
+
+    success();
+    const isEdit = sessionEditor?.mode === 'edit';
+    setSessionEditor(null);
+    showFeedback(isEdit ? 'Session updated!' : 'Session created!', '#166534');
   };
 
   const handleAccept = (reqId: string, name: string) => {
@@ -1111,6 +1166,7 @@ export function FriendsScreen({
                       text: `Block ${friendFirstName}`,
                       style: 'destructive',
                       onPress: () => {
+                        warning();
                         Alert.alert(
                           `Block ${friendFirstName}?`,
                           `${friendFirstName} won't be able to message you or see your profile. They won't be notified.`,
@@ -1760,75 +1816,94 @@ export function FriendsScreen({
       </ScrollView>
 
       {/* Add Friend Modal */}
-      <Modal visible={showAddFriendModal} transparent animationType="fade" onRequestClose={() => setShowAddFriendModal(false)}>
-        <KeyboardAvoidingView style={styles.modalKeyboard} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <View style={styles.modalBackdrop}>
-            <View style={styles.modalCard}>
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>Add Friend</Text>
-                <TouchableOpacity onPress={() => setShowAddFriendModal(false)}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
+      <Modal
+        visible={showAddFriendModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowAddFriendModal(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="Add Friend"
+            onCancel={() => setShowAddFriendModal(false)}
+            actionLabel="Send"
+            onAction={handleSendFriendRequest}
+            actionDisabled={!friendSearchUsername.trim() || sendingRequest}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            automaticallyAdjustKeyboardInsets
+          >
+            <Text style={styles.modalSub}>Enter a username to send a friend request.</Text>
 
-              <Text style={styles.modalSub}>Enter a username to send a friend request.</Text>
-
-              <View style={styles.modalInputRow}>
-                <Text style={styles.modalAtSign}>@</Text>
-                <TextInput
-                  style={styles.modalInput}
-                  value={friendSearchUsername}
-                  onChangeText={(text) => { setFriendSearchUsername(text); setSendResult(null); }}
-                  placeholder="username"
-                  placeholderTextColor={colors.textTertiary}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-              </View>
-
-              {sendResult && (
-                <View style={[styles.resultBanner, { backgroundColor: sendResult.success ? '#D1FAE5' : '#fef2f2' }]}>
-                  <Ionicons name={sendResult.success ? 'checkmark-circle' : 'alert-circle'} size={16} color={sendResult.success ? '#059669' : '#dc2626'} />
-                  <Text style={[styles.resultText, { color: sendResult.success ? '#059669' : '#dc2626' }]}>{sendResult.message}</Text>
-                </View>
-              )}
-
-              <TouchableOpacity
-                style={[styles.modalSendBtn, (!friendSearchUsername.trim() || sendingRequest) && styles.modalSendBtnDisabled]}
-                onPress={handleSendFriendRequest}
-                disabled={!friendSearchUsername.trim() || sendingRequest}
-              >
-                {sendingRequest ? (
-                  <ActivityIndicator size="small" color="white" />
-                ) : (
-                  <>
-                    <Ionicons name="paper-plane" size={16} color="white" />
-                    <Text style={styles.modalSendText}>Send Request</Text>
-                  </>
-                )}
-              </TouchableOpacity>
-
-              <View style={styles.usernameShareSmall}>
-                <Text style={styles.usernameShareSmallLabel}>Your Username:</Text>
-                <Text style={styles.usernameShareSmallValue}>@{userUsername || 'not set'}</Text>
-              </View>
+            <View style={styles.modalInputRow}>
+              <Text style={styles.modalAtSign}>@</Text>
+              <TextInput
+                style={styles.modalInput}
+                value={friendSearchUsername}
+                onChangeText={(text) => { setFriendSearchUsername(text); setSendResult(null); }}
+                placeholder="username"
+                placeholderTextColor={colors.textTertiary}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
             </View>
-          </View>
-        </KeyboardAvoidingView>
+
+            {sendResult && (
+              <View style={[styles.resultBanner, { backgroundColor: sendResult.success ? '#D1FAE5' : '#fef2f2' }]}>
+                <Ionicons name={sendResult.success ? 'checkmark-circle' : 'alert-circle'} size={16} color={sendResult.success ? '#059669' : '#dc2626'} />
+                <Text style={[styles.resultText, { color: sendResult.success ? '#059669' : '#dc2626' }]}>{sendResult.message}</Text>
+              </View>
+            )}
+
+            <TouchableOpacity
+              style={[styles.modalSendBtn, (!friendSearchUsername.trim() || sendingRequest) && styles.modalSendBtnDisabled]}
+              onPress={handleSendFriendRequest}
+              disabled={!friendSearchUsername.trim() || sendingRequest}
+            >
+              {sendingRequest ? (
+                <ActivityIndicator size="small" color="white" />
+              ) : (
+                <>
+                  <Ionicons name="paper-plane" size={16} color="white" />
+                  <Text style={styles.modalSendText}>Send Request</Text>
+                </>
+              )}
+            </TouchableOpacity>
+
+            <View style={styles.usernameShareSmall}>
+              <Text style={styles.usernameShareSmallLabel}>Your Username:</Text>
+              <Text style={styles.usernameShareSmallValue}>@{userUsername || 'not set'}</Text>
+            </View>
+          </ScrollView>
+        </View>
       </Modal>
 
       {/* Session Editor Modal */}
-      <Modal visible={!!sessionEditor} transparent animationType="slide" onRequestClose={() => setSessionEditor(null)}>
-        <KeyboardAvoidingView style={styles.modalKeyboard} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <View style={styles.modalBackdrop}>
-            <View style={styles.modalCard}>
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>{sessionEditor?.mode === 'edit' ? 'Edit Session' : 'Create Session'}</Text>
-                <TouchableOpacity onPress={() => setSessionEditor(null)}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
-              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      <Modal
+        visible={!!sessionEditor}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setSessionEditor(null)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title={sessionEditor?.mode === 'edit' ? 'Edit Session' : 'Create Session'}
+            onCancel={() => setSessionEditor(null)}
+            actionLabel={sessionEditor?.mode === 'edit' ? 'Save' : 'Create'}
+            onAction={saveSessionEditor}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            automaticallyAdjustKeyboardInsets
+          >
               <Text style={styles.modalSub}>Plan an in-person study session with your classmates.</Text>
               <Text style={styles.editorLabel}>Session Title</Text>
               <TextInput style={styles.editorInput} value={sessionDraftTitle} onChangeText={setSessionDraftTitle} placeholder="Ex: Unit 7 Review Blitz" placeholderTextColor={colors.textTertiary} />
@@ -1902,56 +1977,12 @@ export function FriendsScreen({
                   </View>
                 </View>
               )}
-              <TouchableOpacity style={styles.modalSendBtn} onPress={async () => {
-                const title = sessionDraftTitle.trim() || 'Study Session';
-                const course = sessionDraftCourse.trim() || 'Custom Session';
-                const time = sessionDraftTime.trim() || 'TBD';
-                const location = sessionDraftLocation.trim() || '';
-
-                try {
-                  const { data: userData } = await supabase.auth.getUser();
-                  const userId = userData?.user?.id;
-                  const myName = userName || 'You';
-
-                  if (sessionEditor?.mode === 'create') {
-                    const { data: inserted, error } = await supabase.from('study_sessions').insert({
-                      title,
-                      course,
-                      time,
-                      location,
-                      user_id: userId,
-                      participants: [myName],
-                      attendees: [userId],
-                      attendee_names: [myName],
-                    }).select().maybeSingle();
-                    if (error) console.log('Error saving session:', error);
-                    const sessionId = inserted?.id?.toString() || `session-${Date.now()}`;
-                    setUpcomingSessions((prev) => [{ id: sessionId, title, course, time, location, participants: [myName], attendees: [userId || ''], attendee_names: [myName], rsvped: true, createdByMe: true }, ...prev]);
-                  } else {
-                    const { error } = await supabase.from('study_sessions').update({
-                      title,
-                      course,
-                      time,
-                      location,
-                    }).eq('id', sessionEditor?.id);
-                    if (error) console.log('Error updating session:', error);
-
-                    setUpcomingSessions((prev) => prev.map((s) => s.id === sessionEditor?.id ? { ...s, title, course, time, location } : s));
-                  }
-                } catch (e) {
-                  console.log(e);
-                }
-
-                setSessionEditor(null);
-                showFeedback(sessionEditor?.mode === 'edit' ? 'Session updated!' : 'Session created!', '#166534');
-              }}>
+              <TouchableOpacity style={styles.modalSendBtn} onPress={saveSessionEditor}>
                 <Ionicons name="checkmark" size={16} color="white" />
                 <Text style={styles.modalSendText}>{sessionEditor?.mode === 'edit' ? 'Save Changes' : 'Create Session'}</Text>
               </TouchableOpacity>
-              </ScrollView>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
+          </ScrollView>
+        </View>
       </Modal>
 
       {/* DateTimePickerModal for Android only (native Android dialogs work fine from within a RN Modal) */}

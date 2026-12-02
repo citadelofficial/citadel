@@ -27,6 +27,8 @@ import { BottomTabBarHeightContext } from 'react-native-bottom-tabs';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { SATDailyPractice } from '../components/SATDailyPractice';
+import { SheetHeader } from '../components/SheetHeader';
+import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import type { ClassData, FriendData, UserData, UnitData, ClassInvite } from '../types';
 import { friendsDirectory } from '../data/friends';
@@ -515,6 +517,7 @@ export function HomeScreen({
 
   const saveTask = async () => {
     if (!newTaskTitle.trim()) return;
+    success();
     const dateLabel = formatToday();
     const localId = Date.now();
     const newItem: TaskItem = { id: localId, title: newTaskTitle.trim(), classId: newTaskClassId, done: false, date: dateLabel, dueDate: newTaskDueDate };
@@ -550,6 +553,7 @@ export function HomeScreen({
 
   const saveEditTask = async () => {
     if (!editingTask || !editTaskTitle.trim()) return;
+    success();
     const id = editingTask.id;
     animateListMove();
     setTasks((prev) => prev.map((t) => t.id === id ? { ...t, title: editTaskTitle.trim(), classId: editTaskClassId, dueDate: editTaskDueDate } : t));
@@ -568,6 +572,7 @@ export function HomeScreen({
   const toggleTask = async (id: number) => {
     const task = tasks.find((t) => t.id === id);
     if (!task) return;
+    select();
     const newDone = !task.done;
     if (reduceMotionRef.current) {
       setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, done: newDone } : t)));
@@ -590,6 +595,7 @@ export function HomeScreen({
     const index = sortedTasks.findIndex((t) => t.id === id);
     const task = index >= 0 ? sortedTasks[index] : tasks.find((t) => t.id === id);
     if (!task) return;
+    warning();
     if (pendingDelete.current) {
       clearTimeout(pendingDelete.current.timer);
       commitDelete(pendingDelete.current.task);
@@ -916,6 +922,8 @@ export function HomeScreen({
   };
 
   const longPressShortcut = (item: ShortcutItem) => {
+    tap('medium');
+    warning();
     Alert.alert(
       item.label,
       'Remove this shortcut?',
@@ -943,6 +951,7 @@ export function HomeScreen({
       refId,
     };
     setShortcuts([...shortcuts, item]);
+    success();
     setShowShortcutModal(false);
   };
 
@@ -1046,6 +1055,7 @@ export function HomeScreen({
       if (replaceId) onRemoveClass(replaceId);
       setTutorialFocusClassId(newClass.id);
       onAddClass(newClass);
+      success();
       setShowClassModal(false);
       const nextIndex = replaceId ? Math.max(classes.length - 1, 0) : classes.length;
       setCurrentCardIndex(nextIndex);
@@ -1104,6 +1114,7 @@ export function HomeScreen({
     const userSchools = schools || (school ? [school] : []);
 
     if (classSchool && !userSchools.some(s => s.toLowerCase() === classSchool.toLowerCase())) {
+      hapticError();
       Alert.alert(
         'School Required',
         `This class belongs to "${classSchool}". You must be a member of this school to join.`,
@@ -1111,6 +1122,7 @@ export function HomeScreen({
       );
     } else {
       onAddClass(classData);
+      success();
       onSuccess();
     }
   };
@@ -1202,8 +1214,10 @@ export function HomeScreen({
       }
 
       setJoinClassStatus('Class code not found. Double-check the code and try again.');
+      hapticError();
     } catch (e) {
       setJoinClassStatus('Something went wrong. Try again.');
+      hapticError();
     }
   };
 
@@ -1598,11 +1612,23 @@ export function HomeScreen({
           </ScrollView>
 
           {/* Block Manager Modal */}
-          <Modal visible={!!activeBlock} transparent animationType="slide" onRequestClose={() => { setActiveBlock(null); setEditingBlockClassId(null); }}>
-            <TouchableOpacity style={styles.blockModalOverlay} activeOpacity={1} onPress={() => { setActiveBlock(null); setEditingBlockClassId(null); }}>
-              <TouchableOpacity activeOpacity={1} onPress={() => {}} style={styles.blockModalContent}>
-                <View style={styles.blockModalHandle} />
-                <Text style={styles.blockModalTitle}>{activeBlock}</Text>
+          <Modal
+            visible={!!activeBlock}
+            animationType="slide"
+            presentationStyle="pageSheet"
+            onRequestClose={() => { setActiveBlock(null); setEditingBlockClassId(null); }}
+          >
+            <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+              <SheetHeader
+                title={activeBlock || 'Block'}
+                cancelLabel="Done"
+                onCancel={() => { setActiveBlock(null); setEditingBlockClassId(null); }}
+              />
+              <ScrollView
+                style={{ flex: 1 }}
+                contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+                keyboardShouldPersistTaps="handled"
+              >
                 <Text style={styles.blockModalSub}>{(() => {
                   const bc = classes.filter(c => c.block === activeBlock);
                   return bc.length === 0 ? 'No classes in this block' : `${bc.length} class${bc.length > 1 ? 'es' : ''}`;
@@ -1656,6 +1682,7 @@ export function HomeScreen({
                           <Ionicons name="swap-horizontal-outline" size={18} color={colors.textSecondary} />
                         </TouchableOpacity>
                         <TouchableOpacity onPress={() => {
+                          warning();
                           Alert.alert('Remove Class', `Remove "${cls.title}" from ${activeBlock}?`, [
                             { text: 'Cancel', style: 'cancel' },
                             { text: 'Remove', style: 'destructive', onPress: () => onRemoveClass(cls.id) },
@@ -1681,8 +1708,8 @@ export function HomeScreen({
                   <Ionicons name="add-circle-outline" size={18} color={colors.maroon} />
                   <Text style={styles.blockModalAddBtnText}>Add Class to {activeBlock}</Text>
                 </TouchableOpacity>
-              </TouchableOpacity>
-            </TouchableOpacity>
+              </ScrollView>
+            </View>
           </Modal>
 
           {/* Tasks */}
@@ -1958,34 +1985,19 @@ export function HomeScreen({
       )}
 
       {/* Notification Tray Modal */}
-      <Modal visible={showNotificationTray} transparent animationType="fade" onRequestClose={() => setShowNotificationTray(false)}>
-        <TouchableOpacity
-          style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' }}
-          activeOpacity={1}
-          onPress={() => setShowNotificationTray(false)}
-        >
-          <View style={{
-            position: 'absolute', top: 100, right: 20, left: 20,
-            backgroundColor: '#FFF8F2', borderRadius: 24,
-            padding: 20, maxHeight: 420,
-            shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 20, shadowOffset: { width: 0, height: 8 },
-            elevation: 8,
-          }}>
-            <TouchableOpacity activeOpacity={1}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <View style={{
-                    width: 36, height: 36, borderRadius: 12,
-                    backgroundColor: `${colors.maroon}12`, alignItems: 'center', justifyContent: 'center',
-                  }}>
-                    <Ionicons name="notifications" size={18} color={colors.maroon} />
-                  </View>
-                  <Text style={{ fontSize: 18, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.3 }}>Notifications</Text>
-                </View>
-                <TouchableOpacity onPress={() => setShowNotificationTray(false)}>
-                  <Ionicons name="close-circle" size={26} color={colors.textTertiary} />
-                </TouchableOpacity>
-              </View>
+      <Modal
+        visible={showNotificationTray}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowNotificationTray(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="Notifications"
+            cancelLabel="Done"
+            onCancel={() => setShowNotificationTray(false)}
+          />
+          <View style={{ flex: 1, paddingHorizontal: 20, paddingTop: 16 }}>
 
               {classInvites.length === 0 ? (
                 <View style={{ alignItems: 'center', paddingVertical: 30 }}>
@@ -2051,26 +2063,31 @@ export function HomeScreen({
                   ))}
                 </ScrollView>
               )}
-            </TouchableOpacity>
           </View>
-        </TouchableOpacity>
+        </View>
       </Modal>
 
 
-      <Modal visible={showShortcutModal} transparent animationType="fade" onRequestClose={() => setShowShortcutModal(false)}>
-        <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setShowShortcutModal(false)}>
-          <TouchableOpacity activeOpacity={1} style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Add Shortcut</Text>
-              <TouchableOpacity onPress={() => setShowShortcutModal(false)}>
-                <Ionicons name="close" size={22} color={colors.textPrimary} />
-              </TouchableOpacity>
-            </View>
+      <Modal
+        visible={showShortcutModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowShortcutModal(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="Add Shortcut"
+            cancelLabel="Done"
+            onCancel={() => setShowShortcutModal(false)}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            showsVerticalScrollIndicator={false}
+          >
             <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, marginBottom: 14 }}>
               Quick-access to your classes and schools from the home screen.
             </Text>
-
-            <ScrollView style={{ maxHeight: 360 }} showsVerticalScrollIndicator={false}>
               {/* Classes section */}
               {sortedClasses.length > 0 && (
                 <Text style={{ fontSize: 11, fontFamily: fonts.bold, color: colors.textTertiary, marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.5 }}>Classes</Text>
@@ -2134,55 +2151,65 @@ export function HomeScreen({
                 </>
               )}
             </ScrollView>
-          </TouchableOpacity>
-        </TouchableOpacity>
+        </View>
       </Modal>
 
-      <Modal visible={showJoinClassModal} transparent animationType="fade" onRequestClose={() => setShowJoinClassModal(false)}>
-        <KeyboardAvoidingView style={styles.modalKeyboard} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <View style={styles.modalBackdrop}>
-            <View style={styles.modalCard}>
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>Join Existing Class</Text>
-                <TouchableOpacity onPress={() => setShowJoinClassModal(false)}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
-              <Text style={styles.modalLabel}>Class Code</Text>
-              <TextInput
-                style={styles.modalInput}
-                value={joinClassCode}
-                onChangeText={(text) => {
-                  setJoinClassCode(text);
-                  if (joinClassStatus) setJoinClassStatus('');
-                }}
-                autoCapitalize="characters"
-                autoCorrect={false}
-                placeholder="Ex: HUG-4B9P"
-                placeholderTextColor={colors.textTertiary}
+      <Modal
+        visible={showJoinClassModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setShowJoinClassModal(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="Join Existing Class"
+            onCancel={() => setShowJoinClassModal(false)}
+            actionLabel="Join"
+            onAction={joinExistingClass}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            automaticallyAdjustKeyboardInsets
+          >
+            <Text style={styles.modalLabel}>Class Code</Text>
+            <TextInput
+              style={styles.modalInput}
+              value={joinClassCode}
+              onChangeText={(text) => {
+                setJoinClassCode(text);
+                if (joinClassStatus) setJoinClassStatus('');
+              }}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              placeholder="Ex: HUG-4B9P"
+              placeholderTextColor={colors.textTertiary}
+            />
+            <Text style={styles.joinHint}>Use the exact class code shared by your teacher/classmate.</Text>
+            {joinClassStatus.length > 0 && <Text style={styles.joinStatus}>{joinClassStatus}</Text>}
+            <TouchableOpacity style={styles.modalSaveBtn} onPress={joinExistingClass}>
+              <Text style={styles.modalSaveBtnText}>Join Class</Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={showClassModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={closeClassModal}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          {showAPPicker ? (
+            <>
+              <SheetHeader
+                title="Choose AP Course"
+                onCancel={() => setShowAPPicker(false)}
               />
-              <Text style={styles.joinHint}>Use the exact class code shared by your teacher/classmate.</Text>
-              {joinClassStatus.length > 0 && <Text style={styles.joinStatus}>{joinClassStatus}</Text>}
-              <TouchableOpacity style={styles.modalSaveBtn} onPress={joinExistingClass}>
-                <Text style={styles.modalSaveBtnText}>Join Class</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      <Modal visible={showClassModal} transparent animationType="slide" onRequestClose={closeClassModal}>
-        <KeyboardAvoidingView style={styles.modalKeyboard} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <View style={styles.modalBackdrop}>
-            {/* AP Picker sub-modal */}
-            {showAPPicker ? (
-              <View style={styles.modalCardLarge}>
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>Choose AP Course</Text>
-                  <TouchableOpacity onPress={() => setShowAPPicker(false)}>
-                    <Ionicons name="close" size={22} color={colors.textPrimary} />
-                  </TouchableOpacity>
-                </View>
+              <View style={{ paddingHorizontal: 20, paddingTop: 14, flex: 1 }}>
                 <Text style={{ fontSize: 13, color: colors.textSecondary, fontFamily: fonts.regular, marginBottom: 12 }}>Pick your AP course to personalize units.</Text>
                 <TextInput
                   style={styles.modalInput}
@@ -2192,7 +2219,7 @@ export function HomeScreen({
                   onChangeText={setApSearchQuery}
                   autoFocus
                 />
-                <ScrollView style={{ marginTop: 12 }} showsVerticalScrollIndicator={false}>
+                <ScrollView style={{ marginTop: 12 }} contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false} keyboardDismissMode="interactive" automaticallyAdjustKeyboardInsets>
                   <View style={styles.optionRow}>
                     {AP_COURSES
                       .filter((c) => c.toLowerCase().includes(apSearchQuery.toLowerCase()))
@@ -2201,6 +2228,7 @@ export function HomeScreen({
                           key={course}
                           style={[styles.pickChip, selectedAPCourse === course && styles.pickChipActive]}
                           onPress={() => {
+                            select();
                             setSelectedAPCourse(course);
                             setNewClassName(course);
                             setShowAPPicker(false);
@@ -2212,14 +2240,16 @@ export function HomeScreen({
                   </View>
                 </ScrollView>
               </View>
-            ) : (
-              <View style={styles.modalCardLarge}>
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>Create New Class</Text>
-                  <TouchableOpacity onPress={closeClassModal}>
-                    <Ionicons name="close" size={22} color={colors.textPrimary} />
-                  </TouchableOpacity>
-                </View>
+            </>
+          ) : (
+            <>
+              <SheetHeader
+                title="Create New Class"
+                onCancel={closeClassModal}
+                actionLabel={classStep === 4 ? 'Create' : undefined}
+                onAction={classStep === 4 ? saveNewClass : undefined}
+              />
+              <View style={{ flex: 1, paddingHorizontal: 20, paddingTop: 14 }}>
 
                 {/* Step Indicators */}
                 <View style={styles.wizardSteps}>
@@ -2255,7 +2285,14 @@ export function HomeScreen({
                   />
                 )}
 
-                <ScrollView style={styles.modalScroll} showsVerticalScrollIndicator={false}>
+                <ScrollView
+                  style={[styles.modalScroll, { flex: 1 }]}
+                  contentContainerStyle={{ paddingBottom: 40 }}
+                  showsVerticalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode="interactive"
+                  automaticallyAdjustKeyboardInsets
+                >
 
                   {/* Step 1: Template & Name */}
                   {classStep === 1 && (
@@ -2585,23 +2622,34 @@ export function HomeScreen({
 
                 </ScrollView>
               </View>
-            )}
-          </View>
-        </KeyboardAvoidingView>
+            </>
+          )}
+        </View>
       </Modal>
 
       {/* Edit Task Modal */}
-      <Modal visible={!!editingTask} transparent animationType="fade" onRequestClose={() => setEditingTask(null)}>
-        <KeyboardAvoidingView style={styles.modalKeyboard} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <View style={styles.modalBackdrop}>
-            <View style={styles.modalCard}>
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>Edit Task</Text>
-                <TouchableOpacity onPress={() => setEditingTask(null)}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
-              <TextInput
+      <Modal
+        visible={!!editingTask}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setEditingTask(null)}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          <SheetHeader
+            title="Edit Task"
+            onCancel={() => setEditingTask(null)}
+            actionLabel="Save"
+            onAction={saveEditTask}
+            actionDisabled={!editTaskTitle.trim()}
+          />
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            automaticallyAdjustKeyboardInsets
+          >
+            <TextInput
                 style={styles.modalInput}
                 value={editTaskTitle}
                 onChangeText={setEditTaskTitle}
@@ -2692,9 +2740,8 @@ export function HomeScreen({
               >
                 <Text style={styles.modalSaveBtnText}>Save Changes</Text>
               </TouchableOpacity>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
+          </ScrollView>
+        </View>
       </Modal>
 
       {pickingImage && (

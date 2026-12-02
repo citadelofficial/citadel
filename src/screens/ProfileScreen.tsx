@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { colors, fonts } from '../theme';
 import { AnimatedPressable } from '../components/AnimatedPressable';
+import { tap, warning, error as hapticError } from '../utils/haptics';
 
 import { supabase } from '../lib/supabase';
 import { uploadAvatar, deleteUserNotes } from '../lib/storage';
@@ -389,6 +390,7 @@ export function ProfileScreen({
     });
 
     const handleLogout = () => {
+        warning();
         Alert.alert('Log Out', 'Are you sure you want to log out?', [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Log Out', style: 'destructive', onPress: onLogout },
@@ -396,6 +398,7 @@ export function ProfileScreen({
     };
 
     const handleDeleteAccount = () => {
+        warning();
         Alert.alert(
             'Delete Account',
             'This will permanently delete your account and all your data. This action cannot be undone.',
@@ -423,6 +426,7 @@ export function ProfileScreen({
                                             onLogout();
                                         } catch (e) {
                                             console.log('Account deletion error:', e);
+                                            hapticError();
                                             Alert.alert(
                                                 'Deletion Error',
                                                 "We couldn't delete your account. Email my.citadel.official@gmail.com and we'll do it within 48 hours."
@@ -682,6 +686,8 @@ export function ProfileScreen({
                                             <TouchableOpacity
                                                 key={s}
                                                 onLongPress={() => {
+                                                    tap('medium');
+                                                    warning();
                                                     Alert.alert(s, 'What would you like to do?', [
                                                         { text: 'Set as Primary', onPress: () => onUpdateProfile({ primarySchool: s, schools: [s, ...userData.schools.filter(x => x !== s)] }) },
                                                         { text: 'Remove', style: 'destructive', onPress: () => {

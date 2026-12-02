@@ -1,5 +1,6 @@
 import React, { useRef, useCallback } from 'react';
 import { Animated, Pressable, ViewStyle, StyleProp, StyleSheet } from 'react-native';
+import { tap } from '../utils/haptics';
 
 interface AnimatedPressableProps {
     onPress?: () => void;
@@ -8,6 +9,8 @@ interface AnimatedPressableProps {
     children: React.ReactNode;
     /** Scale to shrink to on press (default 0.95) */
     scaleDown?: number;
+    /** Whether to trigger light haptic tap on press-in (default true) */
+    haptic?: boolean;
     /** Whether the component is disabled */
     disabled?: boolean;
     /** Accessibility props */
@@ -23,6 +26,7 @@ export function AnimatedPressable({
     style,
     children,
     scaleDown = 0.95,
+    haptic = true,
     disabled = false,
     accessibilityLabel,
     accessibilityRole,
@@ -32,13 +36,14 @@ export function AnimatedPressable({
     const scale = useRef(new Animated.Value(1)).current;
 
     const handlePressIn = useCallback(() => {
+        if (haptic) tap('light');
         Animated.spring(scale, {
             toValue: scaleDown,
             useNativeDriver: true,
             speed: 50,
             bounciness: 4,
         }).start();
-    }, [scale, scaleDown]);
+    }, [haptic, scale, scaleDown]);
 
     const handlePressOut = useCallback(() => {
         Animated.spring(scale, {
