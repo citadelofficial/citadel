@@ -12,8 +12,10 @@ import {
     Modal,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '../theme';
 import { AnimatedPressable } from '../components/AnimatedPressable';
+import { GlassIconButton } from '../components/GlassIconButton';
 import { SheetHeader } from '../components/SheetHeader';
 import { select, success, warning, error as hapticError } from '../utils/haptics';
 import type { FriendData, ClassData } from '../types';
@@ -36,6 +38,7 @@ interface Props {
 }
 
 export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend, onAddFriend, onRemoveFriend, onSchoolOpen, onSendClassInvite, session, onBlockUser, onModalChange }: Props) {
+    const insets = useSafeAreaInsets();
     const headerFade = useRef(new Animated.Value(0)).current;
     const headerSlide = useRef(new Animated.Value(-30)).current;
     const contentFade = useRef(new Animated.Value(0)).current;
@@ -245,14 +248,12 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
 
     return (
         <View style={styles.container}>
-            <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+            <ScrollView style={styles.scroll} contentContainerStyle={[styles.scrollContent, { paddingTop: insets.top + 8 }]} showsVerticalScrollIndicator={false}>
 
                 {/* Header */}
                 <Animated.View style={{ opacity: headerFade, transform: [{ translateY: headerSlide }] }}>
                     <View style={styles.topRow}>
-                        <AnimatedPressable onPress={onBack} style={styles.backBtn} scaleDown={0.88} accessibilityRole="button" accessibilityLabel="Go back">
-                            <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
-                        </AnimatedPressable>
+                        <View style={{ width: 44 }} />
                         <Text style={styles.pageTitle}>Profile</Text>
                         <TouchableOpacity
                             onPress={() => {
@@ -525,6 +526,14 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
                     </ScrollView>
                 </View>
             </Modal>
+
+            <View style={{ position: 'absolute', top: insets.top + 8, left: 20, zIndex: 20 }} pointerEvents="box-none">
+                <GlassIconButton
+                    icon="chevron-back"
+                    onPress={onBack}
+                    accessibilityLabel="Go back"
+                />
+            </View>
         </View>
     );
 }
@@ -536,7 +545,7 @@ const styles = StyleSheet.create({
 
     topRow: {
         flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-        paddingHorizontal: 20, marginBottom: 24,
+        paddingHorizontal: 20, minHeight: 44, marginBottom: 24,
     },
     backBtn: {
         width: 42, height: 42, borderRadius: 16, backgroundColor: 'white',

@@ -14,8 +14,9 @@ import {
   Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '../theme';
-import { AnimatedPressable } from '../components/AnimatedPressable';
+import { GlassIconButton } from '../components/GlassIconButton';
 import { supabase } from '../lib/supabase';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -41,6 +42,7 @@ interface Props {
 }
 
 export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, currentUserId, onAddClass, onCourseOpen }: Props) {
+  const insets = useSafeAreaInsets();
   const [members, setMembers] = useState<SchoolMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -374,16 +376,14 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
 
   return (
     <View style={styles.container}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <ScrollView style={styles.scroll} contentContainerStyle={[styles.scrollContent, { paddingTop: insets.top + 8 }]} showsVerticalScrollIndicator={false}>
 
         {/* Header */}
         <Animated.View style={{ opacity: headerFade, transform: [{ translateY: headerSlide }] }}>
           <View style={styles.topRow}>
-            <AnimatedPressable onPress={onBack} style={styles.backBtn} scaleDown={0.88} accessibilityRole="button" accessibilityLabel="Go back">
-              <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
-            </AnimatedPressable>
+            <View style={{ width: 44 }} />
             <Text style={styles.pageTitle}>School</Text>
-            <View style={{ width: 42 }} />
+            <View style={{ width: 44 }} />
           </View>
 
           {/* School Hero */}
@@ -738,6 +738,14 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
           <View style={{ height: 40 }} />
         </Animated.View>
       </ScrollView>
+
+      <View style={{ position: 'absolute', top: insets.top + 8, left: 20, zIndex: 20 }} pointerEvents="box-none">
+        <GlassIconButton
+          icon="chevron-back"
+          onPress={onBack}
+          accessibilityLabel="Go back"
+        />
+      </View>
     </View>
   );
 }
@@ -749,11 +757,7 @@ const styles = StyleSheet.create({
 
   topRow: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingHorizontal: 20, marginBottom: 20,
-  },
-  backBtn: {
-    width: 42, height: 42, borderRadius: 16, backgroundColor: 'white',
-    alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#F0E0D0',
+    paddingHorizontal: 20, minHeight: 44, marginBottom: 20,
   },
   pageTitle: { fontSize: 20, fontFamily: fonts.bold, color: colors.textPrimary },
 

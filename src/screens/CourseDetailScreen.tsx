@@ -22,7 +22,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { BlurView } from 'expo-blur';
+import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
@@ -36,6 +36,7 @@ import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
 import { EdgeSwipeBack } from '../components/EdgeSwipeBack';
 import { SwipeBackUnderlay } from '../components/SwipeBackUnderlay';
+import { GlassIconButton, GlassGroup } from '../components/GlassIconButton';
 import { tap, select, success, warning, error } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import { friendsDirectory } from '../data/friends';
@@ -137,6 +138,7 @@ export function CourseDetailScreen({
   const { width: windowWidth } = useWindowDimensions();
   const screenWidth = windowWidth > 0 ? windowWidth : Dimensions.get('window').width;
   const scrollY = useRef(new Animated.Value(0)).current;
+  const unitScrollY = useRef(new Animated.Value(0)).current;
   const unitBackX = useRef(new Animated.Value(Dimensions.get('window').width)).current;
   const [reduceTransparency, setReduceTransparency] = useState(false);
   const reduceMotionRef = useRef(false);
@@ -2264,6 +2266,7 @@ export function CourseDetailScreen({
   useLayoutEffect(() => {
     const hasUnit = !!selectedUnit;
     if (hasUnit && !prevHasUnitRef.current) {
+      unitScrollY.setValue(0);
       if (reduceMotionRef.current) {
         unitBackX.setValue(0);
       } else {
@@ -2293,11 +2296,16 @@ export function CourseDetailScreen({
       >
         <View style={styles.container}>
         <StatusBar style="dark" />
-        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic">
-          <View style={styles.unitHeader}>
-            <TouchableOpacity onPress={() => setSelectedUnit(null)} style={styles.backBtn}>
-              <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
-            </TouchableOpacity>
+        <Animated.ScrollView
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
+          onScroll={Animated.event(
+            [{ nativeEvent: { contentOffset: { y: unitScrollY } } }],
+            { useNativeDriver: true }
+          )}
+          scrollEventThrottle={16}
+        >
+          <View style={[styles.unitHeader, { paddingTop: insets.top + 8 }]}>
             <View style={styles.unitHeaderText}>
               <Text style={styles.unitTitle}>{selectedUnit.title}</Text>
               <Text style={styles.unitMeta}>{classData.title}</Text>
@@ -2619,7 +2627,7 @@ export function CourseDetailScreen({
           </View>
 
 
-        </ScrollView>
+        </Animated.ScrollView>
 
         {/* Add / Edit Quiz Modal */}
         <Modal
@@ -3674,6 +3682,58 @@ export function CourseDetailScreen({
             </View>
           </View>
         </Modal>
+
+        <View style={[styles.heroBarWrap, { height: insets.top + 56 }]} pointerEvents="box-none">
+          <Animated.View
+            style={[
+              styles.heroBarBg,
+              {
+                height: insets.top + 56,
+                opacity: unitScrollY.interpolate({
+                  inputRange: [24, 72],
+                  outputRange: [0, 1],
+                  extrapolate: 'clamp',
+                }),
+              },
+            ]}
+            pointerEvents="none"
+          >
+            <LinearGradient
+              colors={
+                reduceTransparency
+                  ? [colors.bgPrimary, colors.bgPrimary]
+                  : ['rgba(255,255,255,0.85)', 'rgba(255,255,255,0)']
+              }
+              style={StyleSheet.absoluteFill}
+              pointerEvents="none"
+            />
+          </Animated.View>
+          <View style={[styles.heroBar, { top: insets.top + 8 }]} pointerEvents="box-none">
+            <GlassIconButton
+              icon="chevron-back"
+              onPress={() => setSelectedUnit(null)}
+              accessibilityLabel="Back"
+            />
+            <Animated.Text
+              style={[
+                styles.heroBarTitle,
+                {
+                  opacity: unitScrollY.interpolate({
+                    inputRange: [36, 76],
+                    outputRange: [0, 1],
+                    extrapolate: 'clamp',
+                  }),
+                },
+              ]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.4}
+              pointerEvents="none"
+            >
+              {selectedUnit.title}
+            </Animated.Text>
+            <View style={styles.heroRightSpacer} pointerEvents="none" />
+          </View>
+        </View>
 
         {/* Scanning OCR overlay */}
         {isScanningNote && (
@@ -5031,12 +5091,12 @@ export function CourseDetailScreen({
         </View>
       )}
 
-      <View style={[styles.heroBarWrap, { height: insets.top + 60 }]} pointerEvents="box-none">
+      <View style={[styles.heroBarWrap, { height: insets.top + 56 }]} pointerEvents="box-none">
         <Animated.View
           style={[
             styles.heroBarBg,
             {
-              height: insets.top + 60,
+              height: insets.top + 56,
               opacity: scrollY.interpolate({
                 inputRange: [170, 220],
                 outputRange: [0, 1],
@@ -5046,37 +5106,23 @@ export function CourseDetailScreen({
           ]}
           pointerEvents="none"
         >
-          {reduceTransparency ? (
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.bgPrimary }]} />
-          ) : (
-            <BlurView tint="systemChromeMaterialLight" intensity={80} style={StyleSheet.absoluteFill} />
-          )}
-          <View style={styles.heroBarHairline} />
+          <LinearGradient
+            colors={
+              reduceTransparency
+                ? [colors.bgPrimary, colors.bgPrimary]
+                : ['rgba(255,255,255,0.85)', 'rgba(255,255,255,0)']
+            }
+            style={StyleSheet.absoluteFill}
+            pointerEvents="none"
+          />
         </Animated.View>
 
         <View style={[styles.heroBar, { top: insets.top + 8 }]} pointerEvents="box-none">
-          <TouchableOpacity
+          <GlassIconButton
+            icon="chevron-back"
             onPress={onBack}
-            style={styles.heroBtn}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            accessibilityRole="button"
             accessibilityLabel="Back"
-          >
-            <Animated.View
-              style={[
-                styles.heroBtnBg,
-                {
-                  opacity: scrollY.interpolate({
-                    inputRange: [170, 220],
-                    outputRange: [1, 0],
-                    extrapolate: 'clamp',
-                  }),
-                },
-              ]}
-              pointerEvents="none"
-            />
-            <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
-          </TouchableOpacity>
+          />
 
           <Animated.Text
             style={[
@@ -5096,30 +5142,13 @@ export function CourseDetailScreen({
             {classData.title}
           </Animated.Text>
 
-          <View style={styles.heroBtns} pointerEvents="box-none">
-            <TouchableOpacity
-              style={styles.heroBtn}
+          <GlassGroup style={styles.heroBtns}>
+            <GlassIconButton
+              icon="pencil"
               onPress={openEditModal}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              accessibilityRole="button"
-              accessibilityLabel="Edit class"
-            >
-              <Animated.View
-                style={[
-                  styles.heroBtnBg,
-                  {
-                    opacity: scrollY.interpolate({
-                      inputRange: [170, 220],
-                      outputRange: [1, 0],
-                      extrapolate: 'clamp',
-                    }),
-                  },
-                ]}
-                pointerEvents="none"
-              />
-              <Ionicons name="pencil" size={18} color={colors.textPrimary} />
-            </TouchableOpacity>
-          </View>
+              accessibilityLabel="Edit Class"
+            />
+          </GlassGroup>
         </View>
       </View>
           </View>
@@ -5155,14 +5184,6 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
   },
-  heroBarHairline: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: 'rgba(0,0,0,0.12)',
-  },
   heroBar: {
     position: 'absolute',
     top: 48,
@@ -5182,19 +5203,8 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     marginHorizontal: 12,
   },
-  heroBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  heroBtnBg: {
-    ...StyleSheet.absoluteFill,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255,255,255,0.92)',
-  },
   heroBtns: { flexDirection: 'row', gap: 8 },
+  heroRightSpacer: { width: 44 },
   heroTutorialWrap: {
     marginTop: -78,
     paddingHorizontal: 24,
@@ -5419,20 +5429,10 @@ const styles = StyleSheet.create({
   unitHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 24,
+    paddingLeft: 76,
+    paddingRight: 24,
     paddingTop: 56,
     paddingBottom: 16,
-  },
-  backBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 16,
-    backgroundColor: 'white',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-    borderWidth: 2,
-    borderColor: '#F0E0D0',
   },
   unitHeaderText: { flex: 1 },
   unitTitle: { fontSize: 24, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.5 },
