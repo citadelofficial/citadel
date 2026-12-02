@@ -12,12 +12,14 @@ import {
   Alert,
   Share,
   Animated,
+  Dimensions,
   Easing,
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ActionSheetIOS,
   AccessibilityInfo,
+  useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
@@ -132,9 +134,12 @@ export function CourseDetailScreen({
   onTutorialSkip = () => { },
 }: Props) {
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const screenWidth = windowWidth > 0 ? windowWidth : Dimensions.get('window').width;
   const scrollY = useRef(new Animated.Value(0)).current;
-  const unitBackX = useRef(new Animated.Value(0)).current;
+  const unitBackX = useRef(new Animated.Value(Dimensions.get('window').width)).current;
   const [reduceTransparency, setReduceTransparency] = useState(false);
+  const reduceMotionRef = useRef(false);
   const [darkStatusBar, setDarkStatusBar] = useState(false);
   const darkStatusBarRef = useRef(false);
 
@@ -145,12 +150,21 @@ export function CourseDetailScreen({
         if (mounted) setReduceTransparency(enabled);
       })
       .catch(() => {});
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((enabled) => {
+        if (mounted) reduceMotionRef.current = enabled;
+      })
+      .catch(() => {});
     const sub = AccessibilityInfo.addEventListener('reduceTransparencyChanged', (enabled) => {
       setReduceTransparency(enabled);
+    });
+    const motionSub = AccessibilityInfo.addEventListener('reduceMotionChanged', (enabled) => {
+      reduceMotionRef.current = enabled;
     });
     return () => {
       mounted = false;
       sub.remove();
+      motionSub.remove();
     };
   }, []);
 
@@ -2246,9 +2260,26 @@ export function CourseDetailScreen({
     !autoSortResults &&
     !pickingImage;
 
+  const prevHasUnitRef = useRef(false);
   useLayoutEffect(() => {
-    unitBackX.setValue(0);
-  }, [selectedUnit, unitBackX]);
+    const hasUnit = !!selectedUnit;
+    if (hasUnit && !prevHasUnitRef.current) {
+      if (reduceMotionRef.current) {
+        unitBackX.setValue(0);
+      } else {
+        unitBackX.setValue(screenWidth);
+        Animated.timing(unitBackX, {
+          toValue: 0,
+          duration: 350,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }).start();
+      }
+    } else if (!hasUnit) {
+      unitBackX.setValue(screenWidth);
+    }
+    prevHasUnitRef.current = hasUnit;
+  }, [selectedUnit, unitBackX, screenWidth]);
 
   const renderUnitView = () => {
     if (!selectedUnit) return null;

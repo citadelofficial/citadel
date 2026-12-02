@@ -1,7 +1,23 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
-import { Animated, View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Share, AppState, Modal, ScrollView } from 'react-native';
+import {
+  AccessibilityInfo,
+  ActivityIndicator,
+  Alert,
+  Animated,
+  AppState,
+  Dimensions,
+  Easing,
+  Modal,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useFonts, SpaceGrotesk_400Regular, SpaceGrotesk_500Medium, SpaceGrotesk_600SemiBold, SpaceGrotesk_700Bold } from '@expo-google-fonts/space-grotesk';
 import { InstrumentSerif_400Regular } from '@expo-google-fonts/instrument-serif';
@@ -88,13 +104,27 @@ export default function App() {
   const [authInitialized, setAuthInitialized] = useState(false);
   const [tutorialStep, setTutorialStep] = useState(0);
   const pendingTutorialRef = useRef(false);
-  const classBackX = useRef(new Animated.Value(0)).current;
-  const pageBackX = useRef(new Animated.Value(0)).current;
+  const { width: windowWidth } = useWindowDimensions();
+  const screenWidth = windowWidth > 0 ? windowWidth : Dimensions.get('window').width;
+  const classBackX = useRef(new Animated.Value(Dimensions.get('window').width)).current;
+  const pageBackX = useRef(new Animated.Value(Dimensions.get('window').width)).current;
+  const reduceMotionRef = useRef(false);
 
-  useLayoutEffect(() => {
-    classBackX.setValue(0);
-    pageBackX.setValue(0);
-  }, [currentScreen, classBackX, pageBackX]);
+  useEffect(() => {
+    let mounted = true;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((enabledSetting) => {
+        if (mounted) reduceMotionRef.current = enabledSetting;
+      })
+      .catch(() => {});
+    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', (enabledSetting) => {
+      reduceMotionRef.current = enabledSetting;
+    });
+    return () => {
+      mounted = false;
+      sub.remove();
+    };
+  }, []);
 
   // Apple 1.2 & 5.1.1(v) Blocked users
   const [blockedUserIds, setBlockedUserIds] = useState<Set<string>>(new Set());
@@ -1572,6 +1602,55 @@ export default function App() {
     currentScreen === 'onboarding' ||
     currentScreen === 'signin';
   const isPushed = !isAuthOrSplash && !isTabScreen(currentScreen);
+  const courseOpen = currentScreen === 'course-detail' && !!selectedClass;
+
+  const prevCourseOpenRef = useRef(false);
+  useLayoutEffect(() => {
+    if (courseOpen && !prevCourseOpenRef.current) {
+      if (reduceMotionRef.current) {
+        classBackX.setValue(0);
+      } else {
+        classBackX.setValue(screenWidth);
+        Animated.timing(classBackX, {
+          toValue: 0,
+          duration: 350,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }).start();
+      }
+    } else if (!courseOpen) {
+      classBackX.setValue(screenWidth);
+    }
+    prevCourseOpenRef.current = courseOpen;
+  }, [courseOpen, classBackX, screenWidth]);
+
+  const prevPushedStateRef = useRef({
+    isPushed: false,
+    screen: currentScreen,
+    historyLen: navigationHistory.length,
+  });
+  useLayoutEffect(() => {
+    const prev = prevPushedStateRef.current;
+    const historyLen = navigationHistory.length;
+    if (!isPushed) {
+      pageBackX.setValue(screenWidth);
+    } else if (!prev.isPushed || (currentScreen !== prev.screen && historyLen >= prev.historyLen)) {
+      if (reduceMotionRef.current) {
+        pageBackX.setValue(0);
+      } else {
+        pageBackX.setValue(screenWidth);
+        Animated.timing(pageBackX, {
+          toValue: 0,
+          duration: 350,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }).start();
+      }
+    } else if (currentScreen !== prev.screen && historyLen < prev.historyLen) {
+      pageBackX.setValue(0);
+    }
+    prevPushedStateRef.current = { isPushed, screen: currentScreen, historyLen };
+  }, [isPushed, currentScreen, navigationHistory.length, pageBackX, screenWidth]);
 
   const baseTab: TabScreen = useMemo(() => {
     if (isTabScreen(currentScreen)) return currentScreen;
