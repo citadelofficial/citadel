@@ -18,6 +18,7 @@ import { PersonProfileScreen } from './src/screens/PersonProfileScreen';
 import { InfoPageScreen } from './src/screens/InfoPageScreen';
 import { SchoolScreen } from './src/screens/SchoolScreen';
 import { NativeTabs, isTabScreen } from './src/components/NativeTabs';
+import { ShortSheet } from './src/components/ShortSheet';
 import type { Screen, FriendData, ClassInvite } from './src/types';
 import type { UserData, ClassData, FileData, UnitData } from './src/types';
 import { defaultClasses } from './src/data/defaultClasses';
@@ -100,6 +101,7 @@ export default function App() {
   } | null>(null);
   const [socialBirthYear, setSocialBirthYear] = useState<number | null>(null);
   const [showSocialBirthYearPicker, setShowSocialBirthYearPicker] = useState(false);
+  const socialBirthYearScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [socialAgreedTerms, setSocialAgreedTerms] = useState(false);
   const [socialSubmitting, setSocialSubmitting] = useState(false);
 
@@ -1954,32 +1956,28 @@ export default function App() {
           </View>
         </Modal>
 
-        {/* Birth Year Picker Modal */}
-        <Modal visible={showSocialBirthYearPicker} transparent animationType="fade">
-          <View style={styles.modalBackdrop}>
-            <View style={styles.pickerCard}>
-              <View style={styles.pickerHeader}>
-                <Text style={styles.pickerTitle}>Select Birth Year</Text>
-                <TouchableOpacity onPress={() => setShowSocialBirthYearPicker(false)}>
-                  <Ionicons name="close" size={22} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
-              <ScrollView style={{ maxHeight: 300 }}>
-                {Array.from({ length: CURRENT_YEAR - 1939 }, (_, i) => CURRENT_YEAR - i).map((year) => (
-                  <TouchableOpacity
-                    key={year}
-                    style={styles.pickerRow}
-                    onPress={() => handleSelectSocialBirthYear(year)}
-                  >
-                    <Text style={[styles.pickerRowText, socialBirthYear === year && styles.pickerRowTextActive]}>
-                      {year}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            </View>
-          </View>
-        </Modal>
+        {/* Birth Year Picker Sheet */}
+        <ShortSheet
+          visible={showSocialBirthYearPicker}
+          onClose={() => setShowSocialBirthYearPicker(false)}
+          title="Select Birth Year"
+          scrollableRef={socialBirthYearScrollRef}
+          maxContentHeight={420}
+        >
+          <ScrollView ref={socialBirthYearScrollRef} style={{ maxHeight: 320 }}>
+            {Array.from({ length: CURRENT_YEAR - 1939 }, (_, i) => CURRENT_YEAR - i).map((year) => (
+              <TouchableOpacity
+                key={year}
+                style={styles.pickerRow}
+                onPress={() => handleSelectSocialBirthYear(year)}
+              >
+                <Text style={[styles.pickerRowText, socialBirthYear === year && styles.pickerRowTextActive]}>
+                  {year}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        </ShortSheet>
       </View>
     </SafeAreaProvider>
   );

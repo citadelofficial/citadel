@@ -24,6 +24,7 @@ import { containsObjectionableContent } from '../lib/contentFilter';
 import { AppleSignInButton } from '../components/AppleSignInButton';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { SheetHeader } from '../components/SheetHeader';
+import { ShortSheet } from '../components/ShortSheet';
 import { select, error as hapticError } from '../utils/haptics';
 import { getPrivacyPolicy, getTermsOfService, DEFAULT_SUPPORT_EMAIL } from '../content/legal';
 
@@ -62,6 +63,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   const [agreedToPrivacy, setAgreedToPrivacy] = useState(false);
   const [birthYear, setBirthYear] = useState<number | null>(null);
   const [showBirthYearModal, setShowBirthYearModal] = useState(false);
+  const birthYearScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
@@ -1215,42 +1217,37 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
             </TouchableOpacity>
           )}
 
-          {/* Neutral Birth Year Picker Modal */}
-          <Modal
+          {/* Neutral Birth Year Picker Sheet */}
+          <ShortSheet
             visible={showBirthYearModal}
-            animationType="slide"
-            presentationStyle="pageSheet"
-            onRequestClose={() => setShowBirthYearModal(false)}
+            onClose={() => setShowBirthYearModal(false)}
+            title="Select Birth Year"
+            scrollableRef={birthYearScrollRef}
+            maxContentHeight={420}
           >
-            <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
-              <SheetHeader
-                title="Select Birth Year"
-                onCancel={() => setShowBirthYearModal(false)}
-              />
-              <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 6 }}>
-                Citadel is designed for students 13 and older
-              </Text>
-              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 40 }}>
-                {BIRTH_YEAR_OPTIONS.map((year) => {
-                  const isSelected = birthYear === year;
-                  return (
-                    <TouchableOpacity
-                      key={year}
-                      style={[styles.birthYearItem, isSelected && { backgroundColor: '#FAF2EC' }]}
-                      onPress={() => handleSelectBirthYear(year)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Birth year ${year}`}
-                    >
-                      <Text style={[styles.birthYearItemText, isSelected && styles.birthYearItemTextSelected]}>
-                        {year}
-                      </Text>
-                      {isSelected && <Ionicons name="checkmark" size={18} color={colors.maroon} />}
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            </View>
-          </Modal>
+            <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, marginBottom: 10 }}>
+              Citadel is designed for students 13 and older
+            </Text>
+            <ScrollView ref={birthYearScrollRef} style={{ maxHeight: 300 }}>
+              {BIRTH_YEAR_OPTIONS.map((year) => {
+                const isSelected = birthYear === year;
+                return (
+                  <TouchableOpacity
+                    key={year}
+                    style={[styles.birthYearItem, isSelected && { backgroundColor: '#FAF2EC' }]}
+                    onPress={() => handleSelectBirthYear(year)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Birth year ${year}`}
+                  >
+                    <Text style={[styles.birthYearItemText, isSelected && styles.birthYearItemTextSelected]}>
+                      {year}
+                    </Text>
+                    {isSelected && <Ionicons name="checkmark" size={18} color={colors.maroon} />}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </ShortSheet>
 
           {/* Privacy Policy Modal */}
           <Modal

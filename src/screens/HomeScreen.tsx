@@ -28,6 +28,7 @@ import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { SATDailyPractice } from '../components/SATDailyPractice';
 import { SheetHeader } from '../components/SheetHeader';
+import { ShortSheet } from '../components/ShortSheet';
 import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import type { ClassData, FriendData, UserData, UnitData, ClassInvite } from '../types';
@@ -2154,47 +2155,29 @@ export function HomeScreen({
         </View>
       </Modal>
 
-      <Modal
+      <ShortSheet
         visible={showJoinClassModal}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setShowJoinClassModal(false)}
+        onClose={() => setShowJoinClassModal(false)}
+        title="Join Existing Class"
+        actionLabel="Join"
+        onAction={joinExistingClass}
       >
-        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
-          <SheetHeader
-            title="Join Existing Class"
-            onCancel={() => setShowJoinClassModal(false)}
-            actionLabel="Join"
-            onAction={joinExistingClass}
-          />
-          <ScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="interactive"
-            automaticallyAdjustKeyboardInsets
-          >
-            <Text style={styles.modalLabel}>Class Code</Text>
-            <TextInput
-              style={styles.modalInput}
-              value={joinClassCode}
-              onChangeText={(text) => {
-                setJoinClassCode(text);
-                if (joinClassStatus) setJoinClassStatus('');
-              }}
-              autoCapitalize="characters"
-              autoCorrect={false}
-              placeholder="Ex: HUG-4B9P"
-              placeholderTextColor={colors.textTertiary}
-            />
-            <Text style={styles.joinHint}>Use the exact class code shared by your teacher/classmate.</Text>
-            {joinClassStatus.length > 0 && <Text style={styles.joinStatus}>{joinClassStatus}</Text>}
-            <TouchableOpacity style={styles.modalSaveBtn} onPress={joinExistingClass}>
-              <Text style={styles.modalSaveBtnText}>Join Class</Text>
-            </TouchableOpacity>
-          </ScrollView>
-        </View>
-      </Modal>
+        <Text style={styles.modalLabel}>Class Code</Text>
+        <TextInput
+          style={styles.modalInput}
+          value={joinClassCode}
+          onChangeText={(text) => {
+            setJoinClassCode(text);
+            if (joinClassStatus) setJoinClassStatus('');
+          }}
+          autoCapitalize="characters"
+          autoCorrect={false}
+          placeholder="Ex: HUG-4B9P"
+          placeholderTextColor={colors.textTertiary}
+        />
+        <Text style={styles.joinHint}>Use the exact class code shared by your teacher/classmate.</Text>
+        {joinClassStatus.length > 0 && <Text style={styles.joinStatus}>{joinClassStatus}</Text>}
+      </ShortSheet>
 
       <Modal
         visible={showClassModal}

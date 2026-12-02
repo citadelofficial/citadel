@@ -20,6 +20,7 @@ import * as Sharing from 'expo-sharing';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { FormattedText } from '../components/FormattedText';
 import { SheetHeader } from '../components/SheetHeader';
+import { ShortSheet } from '../components/ShortSheet';
 import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import { mergeNotesWithAI, generateNoteSummary } from '../lib/gemini';
@@ -902,62 +903,44 @@ export function FilesScreen({
             </View>
           )}
 
-          <Modal
+          <ShortSheet
             visible={showMoveModal}
-            animationType="slide"
-            presentationStyle="pageSheet"
-            onRequestClose={() => setShowMoveModal(false)}
+            onClose={() => setShowMoveModal(false)}
+            title="Move to Unit"
+            actionLabel="Move"
+            onAction={executeMoveToUnit}
+            actionDisabled={!moveUnitId || !moveSubUnitId}
           >
-            <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
-              <SheetHeader
-                title="Move to Unit"
-                onCancel={() => setShowMoveModal(false)}
-                actionLabel="Move"
-                onAction={executeMoveToUnit}
-                actionDisabled={!moveUnitId || !moveSubUnitId}
-                actionColor={classAccent}
-              />
-              <ScrollView
-                style={{ flex: 1 }}
-                contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
-                keyboardShouldPersistTaps="handled"
-              >
-                <Text style={styles.modalLabel}>Select Unit</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.modalRow}>
-                  {(currentClass?.units || []).map((unit) => (
-                    <TouchableOpacity
-                      key={unit.id}
-                      style={[styles.modalChip, moveUnitId === unit.id && [styles.modalChipActive, { backgroundColor: classAccent }]]}
-                      onPress={() => {
-                        select();
-                        setMoveUnitId(unit.id);
-                        setMoveSubUnitId(unit.subUnits[0]?.id || null);
-                      }}
-                    >
-                      <Text style={[styles.modalChipText, moveUnitId === unit.id && styles.modalChipTextActive]}>{unit.title}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-
-                <Text style={styles.modalLabel}>Select Section</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.modalRow}>
-                  {(currentClass?.units.find((unit) => unit.id === moveUnitId)?.subUnits || []).map((sub) => (
-                    <TouchableOpacity
-                      key={sub.id}
-                      style={[styles.modalChip, moveSubUnitId === sub.id && [styles.modalChipActive, { backgroundColor: classAccent }]]}
-                      onPress={() => { select(); setMoveSubUnitId(sub.id); }}
-                    >
-                      <Text style={[styles.modalChipText, moveSubUnitId === sub.id && styles.modalChipTextActive]}>{sub.title}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-
-                <TouchableOpacity style={[styles.modalSaveBtn, { backgroundColor: classAccent }]} onPress={executeMoveToUnit}>
-                  <Text style={styles.modalSaveBtnText}>Move File Context</Text>
+            <Text style={[styles.modalLabel, { marginTop: 0 }]}>Select Unit</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+              {(currentClass?.units || []).map((unit) => (
+                <TouchableOpacity
+                  key={unit.id}
+                  style={[styles.modalChip, moveUnitId === unit.id && styles.modalChipActive]}
+                  onPress={() => {
+                    select();
+                    setMoveUnitId(unit.id);
+                    setMoveSubUnitId(unit.subUnits[0]?.id || null);
+                  }}
+                >
+                  <Text style={[styles.modalChipText, moveUnitId === unit.id && styles.modalChipTextActive]}>{unit.title}</Text>
                 </TouchableOpacity>
-              </ScrollView>
+              ))}
             </View>
-          </Modal>
+
+            <Text style={styles.modalLabel}>Select Section</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {(currentClass?.units.find((unit) => unit.id === moveUnitId)?.subUnits || []).map((sub) => (
+                <TouchableOpacity
+                  key={sub.id}
+                  style={[styles.modalChip, moveSubUnitId === sub.id && styles.modalChipActive]}
+                  onPress={() => { select(); setMoveSubUnitId(sub.id); }}
+                >
+                  <Text style={[styles.modalChipText, moveSubUnitId === sub.id && styles.modalChipTextActive]}>{sub.title}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </ShortSheet>
 
           <Modal visible={showMergeModal} transparent animationType="fade" onRequestClose={() => setShowMergeModal(false)}>
             <View style={styles.modalBackdrop}>
@@ -1159,7 +1142,6 @@ export function FilesScreen({
                 actionLabel="Save"
                 onAction={renameSelectedFile}
                 actionDisabled={!renameDraft.trim()}
-                actionColor={classAccent}
               />
               <ScrollView
                 style={{ flex: 1 }}

@@ -25,6 +25,7 @@ import { BottomTabBarHeightContext } from 'react-native-bottom-tabs';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { SheetHeader } from '../components/SheetHeader';
+import { ShortSheet } from '../components/ShortSheet';
 import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import type { FriendData, ClassData, ClassInvite } from '../types';
@@ -1815,72 +1816,42 @@ export function FriendsScreen({
         )}
       </ScrollView>
 
-      {/* Add Friend Modal */}
-      <Modal
+      {/* Add Friend Sheet */}
+      <ShortSheet
         visible={showAddFriendModal}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setShowAddFriendModal(false)}
+        onClose={() => setShowAddFriendModal(false)}
+        title="Add Friend"
+        actionLabel={sendingRequest ? 'Sending...' : 'Send'}
+        onAction={handleSendFriendRequest}
+        actionDisabled={!friendSearchUsername.trim() || sendingRequest}
       >
-        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
-          <SheetHeader
-            title="Add Friend"
-            onCancel={() => setShowAddFriendModal(false)}
-            actionLabel="Send"
-            onAction={handleSendFriendRequest}
-            actionDisabled={!friendSearchUsername.trim() || sendingRequest}
+        <Text style={styles.modalSub}>Enter a username to send a friend request.</Text>
+
+        <View style={styles.modalInputRow}>
+          <Text style={styles.modalAtSign}>@</Text>
+          <TextInput
+            style={styles.modalInput}
+            value={friendSearchUsername}
+            onChangeText={(text) => { setFriendSearchUsername(text); setSendResult(null); }}
+            placeholder="username"
+            placeholderTextColor={colors.textTertiary}
+            autoCapitalize="none"
+            autoCorrect={false}
           />
-          <ScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="interactive"
-            automaticallyAdjustKeyboardInsets
-          >
-            <Text style={styles.modalSub}>Enter a username to send a friend request.</Text>
-
-            <View style={styles.modalInputRow}>
-              <Text style={styles.modalAtSign}>@</Text>
-              <TextInput
-                style={styles.modalInput}
-                value={friendSearchUsername}
-                onChangeText={(text) => { setFriendSearchUsername(text); setSendResult(null); }}
-                placeholder="username"
-                placeholderTextColor={colors.textTertiary}
-                autoCapitalize="none"
-                autoCorrect={false}
-              />
-            </View>
-
-            {sendResult && (
-              <View style={[styles.resultBanner, { backgroundColor: sendResult.success ? '#D1FAE5' : '#fef2f2' }]}>
-                <Ionicons name={sendResult.success ? 'checkmark-circle' : 'alert-circle'} size={16} color={sendResult.success ? '#059669' : '#dc2626'} />
-                <Text style={[styles.resultText, { color: sendResult.success ? '#059669' : '#dc2626' }]}>{sendResult.message}</Text>
-              </View>
-            )}
-
-            <TouchableOpacity
-              style={[styles.modalSendBtn, (!friendSearchUsername.trim() || sendingRequest) && styles.modalSendBtnDisabled]}
-              onPress={handleSendFriendRequest}
-              disabled={!friendSearchUsername.trim() || sendingRequest}
-            >
-              {sendingRequest ? (
-                <ActivityIndicator size="small" color="white" />
-              ) : (
-                <>
-                  <Ionicons name="paper-plane" size={16} color="white" />
-                  <Text style={styles.modalSendText}>Send Request</Text>
-                </>
-              )}
-            </TouchableOpacity>
-
-            <View style={styles.usernameShareSmall}>
-              <Text style={styles.usernameShareSmallLabel}>Your Username:</Text>
-              <Text style={styles.usernameShareSmallValue}>@{userUsername || 'not set'}</Text>
-            </View>
-          </ScrollView>
         </View>
-      </Modal>
+
+        {sendResult && (
+          <View style={[styles.resultBanner, { backgroundColor: sendResult.success ? '#D1FAE5' : '#fef2f2' }]}>
+            <Ionicons name={sendResult.success ? 'checkmark-circle' : 'alert-circle'} size={16} color={sendResult.success ? '#059669' : '#dc2626'} />
+            <Text style={[styles.resultText, { color: sendResult.success ? '#059669' : '#dc2626' }]}>{sendResult.message}</Text>
+          </View>
+        )}
+
+        <View style={styles.usernameShareSmall}>
+          <Text style={styles.usernameShareSmallLabel}>Your Username:</Text>
+          <Text style={styles.usernameShareSmallValue}>@{userUsername || 'not set'}</Text>
+        </View>
+      </ShortSheet>
 
       {/* Session Editor Modal */}
       <Modal
