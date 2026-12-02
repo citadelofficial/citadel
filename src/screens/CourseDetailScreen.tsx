@@ -32,6 +32,8 @@ import { FormattedText } from '../components/FormattedText';
 import AIWorkingSteps, { AIRotatingStepRow } from '../components/AIWorkingSteps';
 import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
+import { SwipeableRow } from '../components/SwipeableRow';
+import { EdgeSwipeBack } from '../components/EdgeSwipeBack';
 import { tap, select, success, warning, error } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import { friendsDirectory } from '../data/friends';
@@ -129,6 +131,7 @@ export function CourseDetailScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const scrollY = useRef(new Animated.Value(0)).current;
+  const openSwipeCloseRef = useRef<(() => void) | null>(null);
   const [reduceTransparency, setReduceTransparency] = useState(false);
   const [darkStatusBar, setDarkStatusBar] = useState(false);
   const darkStatusBarRef = useRef(false);
@@ -2218,11 +2221,35 @@ export function CourseDetailScreen({
     }
   };
 
+  const edgeSwipeEnabled =
+    tutorialStep === 0 &&
+    !showAddQuiz &&
+    !activeQuiz &&
+    !scoreHistoryQuiz &&
+    !showAddNoteModal &&
+    !showMergeModal &&
+    !showMergedViewer &&
+    !activeNote &&
+    !isScanningNote &&
+    !showAPPracticeSetup &&
+    !showEditModal &&
+    !showUnitEditModal &&
+    !showBlockEditModal &&
+    !showCodeEditModal &&
+    !showInviteModal &&
+    !showClassmatesModal &&
+    !(showScanUnitPicker && !!pendingScanNote) &&
+    !showAutoSortCapture &&
+    !autoSortProcessing &&
+    !autoSortResults &&
+    !pickingImage;
+
   if (selectedUnit) {
     const mergeCandidates = selectedUnit.subUnits.find((sub) => sub.id === activeSubUnitId)?.notes || [];
 
     return (
-      <View style={styles.container}>
+      <EdgeSwipeBack onBack={() => setSelectedUnit(null)} enabled={edgeSwipeEnabled}>
+        <View style={styles.container}>
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic">
           <View style={styles.unitHeader}>
             <TouchableOpacity onPress={() => setSelectedUnit(null)} style={styles.backBtn}>
@@ -3624,16 +3651,22 @@ export function CourseDetailScreen({
           </View>
         )}
       </View >
+      </EdgeSwipeBack>
     );
   }
 
   return (
+    <EdgeSwipeBack onBack={onBack} enabled={edgeSwipeEnabled}>
     <View style={styles.container}>
       <StatusBar style={darkStatusBar ? 'dark' : 'light'} />
       <Animated.ScrollView
         style={styles.scroll}
         contentContainerStyle={[styles.scrollContent, { paddingBottom: 100 }]}
         showsVerticalScrollIndicator={false}
+        onScrollBeginDrag={() => {
+          openSwipeCloseRef.current?.();
+          openSwipeCloseRef.current = null;
+        }}
         onScroll={Animated.event(
           [{ nativeEvent: { contentOffset: { y: scrollY } } }],
           { useNativeDriver: true }
@@ -4015,71 +4048,66 @@ export function CourseDetailScreen({
                     </TouchableOpacity>
 
                     {/* Unit info card */}
-                    <TouchableOpacity
-                      style={styles.flightInfo}
-                      onPress={() => setSelectedUnit(unit)}
-                      activeOpacity={0.7}
-                      delayLongPress={350}
-                      onLongPress={
-                        Platform.OS === 'ios'
-                          ? () => {
-                              select();
-                              ActionSheetIOS.showActionSheetWithOptions(
-                                {
-                                  title: unit.title,
-                                  options: ['Rename', 'Delete', 'Cancel'],
-                                  destructiveButtonIndex: 1,
-                                  cancelButtonIndex: 2,
-                                },
-                                (buttonIndex) => {
-                                  if (buttonIndex === 0) {
-                                    openUnitEditor(unit);
-                                  } else if (buttonIndex === 1) {
-                                    deleteUnit(unit.id);
-                                  }
-                                }
-                              );
-                            }
-                          : undefined
-                      }
+                    <SwipeableRow
+                      style={{ flex: 1, marginBottom: 8 }}
+                      borderRadius={18}
+                      onDelete={() => deleteUnit(unit.id)}
+                      onOpen={(closeFn) => {
+                        if (openSwipeCloseRef.current && openSwipeCloseRef.current !== closeFn) {
+                          openSwipeCloseRef.current();
+                        }
+                        openSwipeCloseRef.current = closeFn;
+                      }}
+                      onClose={() => {
+                        // Cleared lazily if replaced or scrolled
+                      }}
                     >
-                      <View style={styles.flightInfoTop}>
+                      <TouchableOpacity
+                        style={[styles.flightInfo, { marginBottom: 0 }]}
+                        onPress={() => setSelectedUnit(unit)}
+                        activeOpacity={0.7}
+                        delayLongPress={350}
+                        onLongPress={
+                          Platform.OS === 'ios'
+                            ? () => {
+                                openSwipeCloseRef.current?.();
+                                openSwipeCloseRef.current = null;
+                                select();
+                                ActionSheetIOS.showActionSheetWithOptions(
+                                  {
+                                    title: unit.title,
+                                    options: ['Rename', 'Delete', 'Cancel'],
+                                    destructiveButtonIndex: 1,
+                                    cancelButtonIndex: 2,
+                                  },
+                                  (buttonIndex) => {
+                                    if (buttonIndex === 0) {
+                                      openUnitEditor(unit);
+                                    } else if (buttonIndex === 1) {
+                                      deleteUnit(unit.id);
+                                    }
+                                  }
+                                );
+                              }
+                            : undefined
+                        }
+                      >
                         <Text style={styles.flightInfoTitle}>{unit.title}</Text>
-                        <View style={styles.flightInfoActions}>
-                          <TouchableOpacity
-                            style={styles.flightInfoActionBtn}
-                            onPress={() => openUnitEditor(unit)}
-                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                            accessibilityRole="button"
-                            accessibilityLabel={`Edit unit ${unit.title}`}
-                          >
-                            <Ionicons name="pencil" size={12} color={colors.textSecondary} />
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            style={styles.flightInfoActionBtn}
-                            onPress={() => deleteUnit(unit.id)}
-                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                            accessibilityRole="button"
-                            accessibilityLabel={`Delete unit ${unit.title}`}
-                          >
-                            <Ionicons name="trash" size={12} color="#b91c1c" />
-                          </TouchableOpacity>
-                        </View>
-                      </View>
-                      <Text style={styles.flightInfoMeta}>
-                        {sectionCount} sections • {totalNotes} notes
-                      </Text>
-                      {/* Mini progress bar */}
-                      <View style={styles.flightProgress}>
-                        <View style={[styles.flightProgressFill, { width: `${Math.round(unitProg * 100)}%`, backgroundColor: classAccent }]} />
-                      </View>
-                      <View style={styles.flightInfoBottom}>
-                        <Text maxFontSizeMultiplier={1.4} style={[styles.flightInfoDays, { color: isCurrentUnit ? classAccent : colors.textSecondary }]}>
-                          {unit.daysLeft > 0 ? `${unit.daysLeft}d left` : 'TBD'}
+                        <Text style={styles.flightInfoMeta}>
+                          {sectionCount} sections • {totalNotes} notes
                         </Text>
-                        <Text style={styles.flightInfoExam}>{unit.examDate}</Text>
-                      </View>
-                    </TouchableOpacity>
+                        {/* Mini progress bar */}
+                        <View style={styles.flightProgress}>
+                          <View style={[styles.flightProgressFill, { width: `${Math.round(unitProg * 100)}%`, backgroundColor: classAccent }]} />
+                        </View>
+                        <View style={styles.flightInfoBottom}>
+                          <Text maxFontSizeMultiplier={1.4} style={[styles.flightInfoDays, { color: isCurrentUnit ? classAccent : colors.textSecondary }]}>
+                            {unit.daysLeft > 0 ? `${unit.daysLeft}d left` : 'TBD'}
+                          </Text>
+                          <Text style={styles.flightInfoExam}>{unit.examDate}</Text>
+                        </View>
+                      </TouchableOpacity>
+                    </SwipeableRow>
                   </View>
                 );
               })}
@@ -5067,6 +5095,7 @@ export function CourseDetailScreen({
         </View>
       </View>
     </View>
+    </EdgeSwipeBack>
   );
 }
 
@@ -5822,15 +5851,6 @@ const styles = StyleSheet.create({
   },
   flightInfoTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
   flightInfoTitle: { fontSize: 14, fontFamily: fonts.bold, color: colors.textPrimary, flex: 1 },
-  flightInfoActions: { flexDirection: 'row', gap: 12 },
-  flightInfoActionBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 10,
-    backgroundColor: '#FFF5ED',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   flightInfoMeta: { fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, marginTop: 4 },
   flightProgress: {
     height: 4,

@@ -19,6 +19,7 @@ import { InfoPageScreen } from './src/screens/InfoPageScreen';
 import { SchoolScreen } from './src/screens/SchoolScreen';
 import { NativeTabs, isTabScreen } from './src/components/NativeTabs';
 import { ShortSheet } from './src/components/ShortSheet';
+import { EdgeSwipeBack } from './src/components/EdgeSwipeBack';
 import type { Screen, FriendData, ClassInvite } from './src/types';
 import type { UserData, ClassData, FileData, UnitData } from './src/types';
 import { defaultClasses } from './src/data/defaultClasses';
@@ -104,6 +105,7 @@ export default function App() {
   const socialBirthYearScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [socialAgreedTerms, setSocialAgreedTerms] = useState(false);
   const [socialSubmitting, setSocialSubmitting] = useState(false);
+  const [personModalOpen, setPersonModalOpen] = useState(false);
 
   // Prevent saving to Supabase until initial data is loaded
   const dataLoadedRef = useRef(false);
@@ -1738,93 +1740,119 @@ export default function App() {
           />
         )}
         {currentScreen === 'profile' && (
-          <ProfileScreen
-            userData={userData}
-            onUpdateProfile={handleUpdateProfile}
+          <EdgeSwipeBack
             onBack={goBack}
-            onLogout={handleLogout}
-            classes={classes}
-            friends={activeFriends}
-            onPersonOpen={(person) => openPersonProfile(person)}
-            onInfoPage={openInfoPage}
+            enabled={tutorialStep === 0 && pendingSocialUser === null && !showSocialBirthYearPicker}
+          >
+            <ProfileScreen
+              userData={userData}
+              onUpdateProfile={handleUpdateProfile}
+              onBack={goBack}
+              onLogout={handleLogout}
+              classes={classes}
+              friends={activeFriends}
+              onPersonOpen={(person) => openPersonProfile(person)}
+              onInfoPage={openInfoPage}
 
-            onShareApp={handleShareApp}
-            onReplayTutorial={replayTutorial}
-            session={session}
-            onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
-          />
+              onShareApp={handleShareApp}
+              onReplayTutorial={replayTutorial}
+              session={session}
+              onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
+            />
+          </EdgeSwipeBack>
         )}
         {currentScreen === 'person-profile' && selectedPerson && (
-          <PersonProfileScreen
-            person={selectedPerson}
+          <EdgeSwipeBack
             onBack={goBack}
-            onChat={() => {
-              setPendingChatFriendId(selectedPerson.id);
-              navigateTo('friends');
-            }}
-            classes={classes}
-            isFriend={activeFriends.some(f => f.id === selectedPerson.id)}
-            onBlockUser={handleBlockUser}
-            onAddFriend={async (personId) => {
-              if (!session?.user?.id) return;
-              // Look up the person's username to use the proper send request flow
-              const { data: targetProfile } = await supabase
-                .from('profiles')
-                .select('username, display_name')
-                .eq('id', personId)
-                .single();
-              if (targetProfile?.username) {
-                const result = await handleSendRequest(targetProfile.username);
-                if (result.success) success(); else hapticError();
-                Alert.alert(
-                  result.success ? 'Request Sent!' : 'Could Not Send',
-                  result.message
-                );
-              } else {
-                // Fallback: direct insert
-                const { error } = await supabase.from('friend_requests').insert({
-                  from_user_id: session.user.id,
-                  to_user_id: personId,
-                });
-                if (error) {
-                  hapticError();
-                  Alert.alert('Error', error.code === '23505' ? 'Friend request already sent.' : 'Could not send request. Please try again.');
+            enabled={
+              tutorialStep === 0 &&
+              pendingSocialUser === null &&
+              !showSocialBirthYearPicker &&
+              !personModalOpen
+            }
+          >
+            <PersonProfileScreen
+              person={selectedPerson}
+              onBack={goBack}
+              onChat={() => {
+                setPendingChatFriendId(selectedPerson.id);
+                navigateTo('friends');
+              }}
+              classes={classes}
+              isFriend={activeFriends.some(f => f.id === selectedPerson.id)}
+              onBlockUser={handleBlockUser}
+              onModalChange={setPersonModalOpen}
+              onAddFriend={async (personId) => {
+                if (!session?.user?.id) return;
+                // Look up the person's username to use the proper send request flow
+                const { data: targetProfile } = await supabase
+                  .from('profiles')
+                  .select('username, display_name')
+                  .eq('id', personId)
+                  .single();
+                if (targetProfile?.username) {
+                  const result = await handleSendRequest(targetProfile.username);
+                  if (result.success) success(); else hapticError();
+                  Alert.alert(
+                    result.success ? 'Request Sent!' : 'Could Not Send',
+                    result.message
+                  );
                 } else {
-                  success();
-                  Alert.alert('Request Sent!', 'Your friend request has been sent.');
+                  // Fallback: direct insert
+                  const { error } = await supabase.from('friend_requests').insert({
+                    from_user_id: session.user.id,
+                    to_user_id: personId,
+                  });
+                  if (error) {
+                    hapticError();
+                    Alert.alert('Error', error.code === '23505' ? 'Friend request already sent.' : 'Could not send request. Please try again.');
+                  } else {
+                    success();
+                    Alert.alert('Request Sent!', 'Your friend request has been sent.');
+                  }
                 }
-              }
-            }}
-            onRemoveFriend={async (personId) => {
-              if (!session?.user?.id) return;
-              warning();
-              await supabase.from('friends').delete().eq('user_id', session.user.id).eq('friend_id', personId);
-              await supabase.from('friends').delete().eq('user_id', personId).eq('friend_id', session.user.id);
-              await loadFriends(session.user.id);
-              Alert.alert('Removed', 'Friend has been removed.');
-            }}
-            onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
-            onSendClassInvite={(toUserId: string, cls: ClassData[]) => handleSendClassInvite(toUserId, cls)}
-            session={session}
-          />
+              }}
+              onRemoveFriend={async (personId) => {
+                if (!session?.user?.id) return;
+                warning();
+                await supabase.from('friends').delete().eq('user_id', session.user.id).eq('friend_id', personId);
+                await supabase.from('friends').delete().eq('user_id', personId).eq('friend_id', session.user.id);
+                await loadFriends(session.user.id);
+                Alert.alert('Removed', 'Friend has been removed.');
+              }}
+              onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
+              onSendClassInvite={(toUserId: string, cls: ClassData[]) => handleSendClassInvite(toUserId, cls)}
+              session={session}
+            />
+          </EdgeSwipeBack>
         )}
         {currentScreen === 'info-page' && (
-          <InfoPageScreen
-            page={activeInfoPage}
+          <EdgeSwipeBack
             onBack={goBack}
-            supportEmail={SUPPORT_EMAIL}
-          />
+            enabled={tutorialStep === 0 && pendingSocialUser === null && !showSocialBirthYearPicker}
+          >
+            <InfoPageScreen
+              page={activeInfoPage}
+              onBack={goBack}
+              supportEmail={SUPPORT_EMAIL}
+            />
+          </EdgeSwipeBack>
         )}
         {currentScreen === 'school' && (
-          <SchoolScreen
-            schoolName={selectedSchool}
+          <EdgeSwipeBack
             onBack={goBack}
-            onPersonOpen={(person) => openPersonProfile(person)}
-            classes={classes}
-            currentUserId={session?.user?.id || null}
-            onAddClass={handleAddClass}
-            onCourseOpen={handleOpenCourse}
-          />
+            enabled={tutorialStep === 0 && pendingSocialUser === null && !showSocialBirthYearPicker}
+          >
+            <SchoolScreen
+              schoolName={selectedSchool}
+              onBack={goBack}
+              onPersonOpen={(person) => openPersonProfile(person)}
+              classes={classes}
+              currentUserId={session?.user?.id || null}
+              onAddClass={handleAddClass}
+              onCourseOpen={handleOpenCourse}
+            />
+          </EdgeSwipeBack>
         )}
 
         {/* Message Notification Banner */}

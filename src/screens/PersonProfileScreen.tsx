@@ -32,15 +32,21 @@ interface Props {
     onSendClassInvite?: (toUserId: string, classes: ClassData[]) => void;
     session?: Session | null;
     onBlockUser?: (userId: string) => void;
+    onModalChange?: (open: boolean) => void;
 }
 
-export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend, onAddFriend, onRemoveFriend, onSchoolOpen, onSendClassInvite, session, onBlockUser }: Props) {
+export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend, onAddFriend, onRemoveFriend, onSchoolOpen, onSendClassInvite, session, onBlockUser, onModalChange }: Props) {
     const headerFade = useRef(new Animated.Value(0)).current;
     const headerSlide = useRef(new Animated.Value(-30)).current;
     const contentFade = useRef(new Animated.Value(0)).current;
     const contentSlide = useRef(new Animated.Value(20)).current;
     const [friendActionLoading, setFriendActionLoading] = useState(false);
     const [showInviteModal, setShowInviteModal] = useState(false);
+
+    useEffect(() => {
+        onModalChange?.(showInviteModal);
+        return () => onModalChange?.(false);
+    }, [showInviteModal, onModalChange]);
     const [selectedClassIds, setSelectedClassIds] = useState<Set<string>>(new Set());
 
     // Live profile data — fetched from Supabase on mount to ensure freshness
