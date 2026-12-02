@@ -17,8 +17,11 @@ import {
   KeyboardAvoidingView,
   Platform,
   ActionSheetIOS,
+  AccessibilityInfo,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { BlurView } from 'expo-blur';
+import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
@@ -125,6 +128,40 @@ export function CourseDetailScreen({
   onTutorialSkip = () => { },
 }: Props) {
   const insets = useSafeAreaInsets();
+  const scrollY = useRef(new Animated.Value(0)).current;
+  const [reduceTransparency, setReduceTransparency] = useState(false);
+  const [darkStatusBar, setDarkStatusBar] = useState(false);
+  const darkStatusBarRef = useRef(false);
+
+  useEffect(() => {
+    let mounted = true;
+    AccessibilityInfo.isReduceTransparencyEnabled()
+      .then((enabled) => {
+        if (mounted) setReduceTransparency(enabled);
+      })
+      .catch(() => {});
+    const sub = AccessibilityInfo.addEventListener('reduceTransparencyChanged', (enabled) => {
+      setReduceTransparency(enabled);
+    });
+    return () => {
+      mounted = false;
+      sub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    const id = scrollY.addListener(({ value }) => {
+      const shouldBeDark = value > 200;
+      if (shouldBeDark !== darkStatusBarRef.current) {
+        darkStatusBarRef.current = shouldBeDark;
+        setDarkStatusBar(shouldBeDark);
+      }
+    });
+    return () => {
+      scrollY.removeListener(id);
+    };
+  }, [scrollY]);
+
   const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
   const classAccent = classData.color || colors.maroon;
   const apCourseFramework = useMemo(() => getAPCourseFramework(classData.title), [classData.title]);
@@ -3592,7 +3629,17 @@ export function CourseDetailScreen({
 
   return (
     <View style={styles.container}>
-      <ScrollView style={styles.scroll} contentContainerStyle={[styles.scrollContent, { paddingBottom: 100 }]} showsVerticalScrollIndicator={false}>
+      <StatusBar style={darkStatusBar ? 'dark' : 'light'} />
+      <Animated.ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: 100 }]}
+        showsVerticalScrollIndicator={false}
+        onScroll={Animated.event(
+          [{ nativeEvent: { contentOffset: { y: scrollY } } }],
+          { useNativeDriver: true }
+        )}
+        scrollEventThrottle={16}
+      >
         <View style={styles.hero}>
           <Image source={{ uri: resolveClassImage(classData.image, classData.title) }} style={styles.heroImage} />
           <View style={styles.heroOverlay} />
@@ -4064,7 +4111,7 @@ export function CourseDetailScreen({
             </View>
           )}
         </View>
-      </ScrollView>
+      </Animated.ScrollView>
 
       <Modal
         visible={showAPPracticeSetup}
@@ -4928,26 +4975,95 @@ export function CourseDetailScreen({
         </View>
       )}
 
-      <View style={[styles.heroBar, { top: insets.top + 8 }]} pointerEvents="box-none">
-        <TouchableOpacity
-          onPress={onBack}
-          style={styles.heroBtn}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          accessibilityRole="button"
-          accessibilityLabel="Back"
+      <View style={[styles.heroBarWrap, { height: insets.top + 60 }]} pointerEvents="box-none">
+        <Animated.View
+          style={[
+            styles.heroBarBg,
+            {
+              height: insets.top + 60,
+              opacity: scrollY.interpolate({
+                inputRange: [170, 220],
+                outputRange: [0, 1],
+                extrapolate: 'clamp',
+              }),
+            },
+          ]}
+          pointerEvents="none"
         >
-          <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
-        </TouchableOpacity>
-        <View style={styles.heroBtns} pointerEvents="box-none">
+          {reduceTransparency ? (
+            <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.bgPrimary }]} />
+          ) : (
+            <BlurView tint="systemChromeMaterialLight" intensity={80} style={StyleSheet.absoluteFill} />
+          )}
+          <View style={styles.heroBarHairline} />
+        </Animated.View>
+
+        <View style={[styles.heroBar, { top: insets.top + 8 }]} pointerEvents="box-none">
           <TouchableOpacity
+            onPress={onBack}
             style={styles.heroBtn}
-            onPress={openEditModal}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             accessibilityRole="button"
-            accessibilityLabel="Edit class"
+            accessibilityLabel="Back"
           >
-            <Ionicons name="pencil" size={18} color={colors.textPrimary} />
+            <Animated.View
+              style={[
+                styles.heroBtnBg,
+                {
+                  opacity: scrollY.interpolate({
+                    inputRange: [170, 220],
+                    outputRange: [1, 0],
+                    extrapolate: 'clamp',
+                  }),
+                },
+              ]}
+              pointerEvents="none"
+            />
+            <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
           </TouchableOpacity>
+
+          <Animated.Text
+            style={[
+              styles.heroBarTitle,
+              {
+                opacity: scrollY.interpolate({
+                  inputRange: [200, 240],
+                  outputRange: [0, 1],
+                  extrapolate: 'clamp',
+                }),
+              },
+            ]}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.4}
+            pointerEvents="none"
+          >
+            {classData.title}
+          </Animated.Text>
+
+          <View style={styles.heroBtns} pointerEvents="box-none">
+            <TouchableOpacity
+              style={styles.heroBtn}
+              onPress={openEditModal}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityRole="button"
+              accessibilityLabel="Edit class"
+            >
+              <Animated.View
+                style={[
+                  styles.heroBtnBg,
+                  {
+                    opacity: scrollY.interpolate({
+                      inputRange: [170, 220],
+                      outputRange: [1, 0],
+                      extrapolate: 'clamp',
+                    }),
+                  },
+                ]}
+                pointerEvents="none"
+              />
+              <Ionicons name="pencil" size={18} color={colors.textPrimary} />
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
     </View>
@@ -4962,22 +5078,57 @@ const styles = StyleSheet.create({
   hero: { height: 260, width: '100%' },
   heroImage: { ...StyleSheet.absoluteFill },
   heroOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.28)' },
+  heroBarWrap: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 20,
+  },
+  heroBarBg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  heroBarHairline: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: 'rgba(0,0,0,0.12)',
+  },
   heroBar: {
     position: 'absolute',
     top: 48,
-    left: 20,
-    right: 20,
+    left: 0,
+    right: 0,
+    paddingHorizontal: 20,
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
     zIndex: 20,
+  },
+  heroBarTitle: {
+    flex: 1,
+    textAlign: 'center',
+    fontFamily: fonts.semiBold,
+    fontSize: 17,
+    color: colors.textPrimary,
+    marginHorizontal: 12,
   },
   heroBtn: {
     width: 44,
     height: 44,
     borderRadius: 16,
-    backgroundColor: 'rgba(255,255,255,0.92)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  heroBtnBg: {
+    ...StyleSheet.absoluteFill,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.92)',
   },
   heroBtns: { flexDirection: 'row', gap: 8 },
   heroTutorialWrap: {
