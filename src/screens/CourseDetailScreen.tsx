@@ -4045,29 +4045,6 @@ export function CourseDetailScreen({
         </View>
       </ScrollView>
 
-      <View style={[styles.heroBar, { top: insets.top + 8 }]}>
-        <TouchableOpacity
-          onPress={onBack}
-          style={styles.heroBtn}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-        >
-          <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
-        </TouchableOpacity>
-        <View style={styles.heroBtns}>
-          <TouchableOpacity
-            style={styles.heroBtn}
-            onPress={openEditModal}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            accessibilityRole="button"
-            accessibilityLabel="Edit class"
-          >
-            <Ionicons name="pencil" size={18} color={colors.textPrimary} />
-          </TouchableOpacity>
-        </View>
-      </View>
-
       <Modal
         visible={showAPPracticeSetup}
         animationType="slide"
@@ -4929,6 +4906,29 @@ export function CourseDetailScreen({
           </View>
         </View>
       )}
+
+      <View style={[styles.heroBar, { top: insets.top + 8 }]} pointerEvents="box-none">
+        <TouchableOpacity
+          onPress={onBack}
+          style={styles.heroBtn}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+        >
+          <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
+        </TouchableOpacity>
+        <View style={styles.heroBtns} pointerEvents="box-none">
+          <TouchableOpacity
+            style={styles.heroBtn}
+            onPress={openEditModal}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityRole="button"
+            accessibilityLabel="Edit class"
+          >
+            <Ionicons name="pencil" size={18} color={colors.textPrimary} />
+          </TouchableOpacity>
+        </View>
+      </View>
     </View>
   );
 }
