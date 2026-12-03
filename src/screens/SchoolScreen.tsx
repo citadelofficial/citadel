@@ -170,7 +170,7 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
     );
   }, [members, searchQuery]);
 
-  // School classes (discovered from all members' class_codes)
+  // School classes (from user's own local classes that belong to this school)
   const [schoolClasses, setSchoolClasses] = useState<{title: string; block: string; code: string; memberCount: number; teacher?: string; classData?: ClassData}[]>([]);
   const [classSearchQuery, setClassSearchQuery] = useState('');
   const [expandedClassTitle, setExpandedClassTitle] = useState<string | null>(null);
@@ -193,72 +193,20 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
     })();
   }, [schoolName]);
 
-  // Fetch school-wide classes from multiple sources
+  // Populate school classes from user's local classes matching this school
   useEffect(() => {
-    (async () => {
-      try {
-        const classMap: Record<string, { title: string; block: string; code: string; color: string; count: number; teacher?: string; fullClassData?: ClassData }> = {};
-
-        // Source 1: profiles.class_codes for members at this school
-        // Query using both schools array and school string
-        try {
-          const profilesWithCodes: any[] = [];
-
-          try {
-            const { data: arrayData } = await supabase
-              .from('profiles')
-              .select('class_codes')
-              .contains('schools', [schoolName])
-              .not('class_codes', 'is', null);
-            if (arrayData) profilesWithCodes.push(...arrayData);
-          } catch {}
-
-          try {
-            const { data: singleData } = await supabase
-              .from('profiles')
-              .select('class_codes')
-              .eq('school', schoolName)
-              .not('class_codes', 'is', null);
-            if (singleData) profilesWithCodes.push(...singleData);
-          } catch {}
-
-          for (const profile of profilesWithCodes) {
-            const codes = profile.class_codes;
-            if (codes && typeof codes === 'object') {
-              for (const [code, info] of Object.entries(codes as Record<string, any>)) {
-                // Include if class has no school field OR if class school matches this school
-                const classSchool = info.school || '';
-                if (classSchool && classSchool.toLowerCase() !== schoolName.toLowerCase()) continue;
-                if (!classMap[code]) {
-                  classMap[code] = { title: info.title || 'Untitled', block: info.block || '', code, color: info.color || '', count: 0, teacher: info.teacher || '' };
-                }
-                classMap[code].count++;
-              }
-            }
-          }
-        } catch {
-          // class_codes column may not exist
+    const classMap: Record<string, { title: string; block: string; code: string; color: string; count: number; teacher?: string; fullClassData?: ClassData }> = {};
+    for (const cls of classes) {
+      if (cls.school && cls.school.toLowerCase() === schoolName.toLowerCase()) {
+        const code = cls.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        if (!classMap[code]) {
+          classMap[code] = { title: cls.title, block: cls.block, code, color: cls.color, count: 1, teacher: cls.teacher || '' };
         }
-
-        // Source 2: User's own local classes that belong to this school
-        for (const cls of classes) {
-          if (cls.school && cls.school.toLowerCase() === schoolName.toLowerCase()) {
-            const code = cls.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-            if (!classMap[code]) {
-              classMap[code] = { title: cls.title, block: cls.block, code, color: cls.color, count: 0, teacher: cls.teacher || '' };
-            }
-            // Ensure at least 1 for the current user
-            if (classMap[code].count === 0) classMap[code].count = 1;
-          }
-        }
-
-        setSchoolClasses(Object.values(classMap).map(c => ({
-          title: c.title, block: c.block, code: c.code, memberCount: c.count, teacher: c.teacher, classData: c.fullClassData,
-        })));
-      } catch (e) {
-        console.log('School classes fetch error:', e);
       }
-    })();
+    }
+    setSchoolClasses(Object.values(classMap).map(c => ({
+      title: c.title, block: c.block, code: c.code, memberCount: c.count, teacher: c.teacher, classData: c.fullClassData,
+    })));
   }, [schoolName, classes]);
 
   const filteredClasses = useMemo(() => {

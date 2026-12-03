@@ -310,39 +310,6 @@ export default function App() {
       })
       .subscribe();
 
-    // Subscribe to class_code_registry for join notifications
-    const classJoinChannel = supabase.channel('class-join-notifications')
-      .on('postgres_changes', {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'class_code_registry',
-      }, async (payload: any) => {
-        const entry = payload.new;
-        if (!entry || entry.owner_id === userId) return;
-
-        // Check if this class code matches any of the user's classes
-        const userClassCodes = classes.map(c => c.classCode?.replace(/[^A-Za-z0-9]/g, '').toUpperCase()).filter(Boolean);
-        const entryCode = (entry.class_code || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-        if (!userClassCodes.includes(entryCode)) return;
-
-        // Look up who joined
-        try {
-          const { data: joinerProfile } = await supabase
-            .from('profiles')
-            .select('display_name, username')
-            .eq('id', entry.owner_id)
-            .single();
-
-          const joinerName = joinerProfile?.display_name || joinerProfile?.username || 'Someone';
-          const cd = typeof entry.class_data === 'string' ? JSON.parse(entry.class_data) : entry.class_data;
-          const classTitle = cd?.title || 'a class';
-
-          setMessageNotification({ senderName: joinerName, text: `joined ${classTitle}` });
-          setTimeout(() => setMessageNotification(null), 4000);
-        } catch {}
-      })
-      .subscribe();
-
     // Subscribe to study_sessions for session notifications
     const sessionsChannel = supabase.channel('study-sessions-realtime')
       .on('postgres_changes', {
@@ -392,7 +359,6 @@ export default function App() {
       supabase.removeChannel(ciChannel);
       supabase.removeChannel(friendsChannel);
       supabase.removeChannel(msgChannel);
-      supabase.removeChannel(classJoinChannel);
       supabase.removeChannel(sessionsChannel);
       appStateListener.remove();
       clearInterval(pollInterval);
@@ -758,31 +724,21 @@ export default function App() {
     }
   }, [session?.user?.id]);
 
-  // Sync class codes to publicly-readable locations so other users can join by code
+  // Sync class codes via RPC so other users can join by code without direct registry table access
   const syncClassCodes = async (userId: string, classesData: ClassData[]) => {
     try {
-      // 1. Sync public metadata only to class_code_registry (for joining/discovery)
+      // 1. Register public metadata via security-definer RPC (first registrant keeps ownership)
       for (const cls of classesData) {
         const normalized = cls.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
         if (!normalized) continue;
 
-        const publicMeta = {
-          title: cls.title,
-          block: cls.block,
-          teacher: cls.teacher || '',
-          school: cls.school || '',
-          classCode: cls.classCode,
-          color: cls.color || '',
-          description: cls.description || '',
-        };
-
-        // Insert into registry if not already registered
-        await supabase
-          .from('class_code_registry')
-          .upsert(
-            { class_code: normalized, class_data: publicMeta, owner_id: userId },
-            { onConflict: 'class_code', ignoreDuplicates: true }
-          );
+        await supabase.rpc('register_class_code', {
+          p_code: cls.classCode,
+          p_title: cls.title,
+          p_block: cls.block,
+          p_teacher: cls.teacher || '',
+          p_school: cls.school || '',
+        });
 
         // Ensure user is in class_members
         await supabase.rpc('join_class', { code: normalized });
@@ -1446,31 +1402,55 @@ export default function App() {
   };
 
   const handleUpdateProfile = async (updates: Partial<UserData>) => {
-    if (updates.aiConsentAt !== undefined) {
+    const cleanedSchools =
+      updates.schools !== undefined
+        ? updates.schools.map((s) => s.trim()).filter(Boolean)
+        : undefined;
+
+    // Never allow an update that would leave the user's school list empty
+    if (cleanedSchools !== undefined && cleanedSchools.length === 0) {
+      return;
+    }
+
+    const sanitizedUpdates: Partial<UserData> = { ...updates };
+    if (cleanedSchools !== undefined) {
+      sanitizedUpdates.schools = cleanedSchools;
+      if (!sanitizedUpdates.primarySchool || !sanitizedUpdates.primarySchool.trim()) {
+        sanitizedUpdates.primarySchool = cleanedSchools[0];
+      }
+    } else if (sanitizedUpdates.primarySchool !== undefined && !sanitizedUpdates.primarySchool.trim()) {
+      if (userData.schools.length > 0) {
+        sanitizedUpdates.primarySchool = userData.schools[0];
+      } else {
+        delete sanitizedUpdates.primarySchool;
+      }
+    }
+
+    if (sanitizedUpdates.aiConsentAt !== undefined) {
       aiDeclinedThisSessionRef.current = false;
     }
-    setUserData((prev) => ({ ...prev, ...updates }));
+    setUserData((prev) => ({ ...prev, ...sanitizedUpdates }));
 
     if (session?.user?.id) {
       const dbUpdates: any = {};
-      if (updates.name !== undefined) dbUpdates.display_name = updates.name;
-      if (updates.username !== undefined) dbUpdates.username = updates.username;
-      if (updates.grade !== undefined) dbUpdates.grade = updates.grade;
-      if (updates.schools !== undefined) {
-        dbUpdates.schools = updates.schools;
-        dbUpdates.school = updates.primarySchool || updates.schools[0] || '';
+      if (sanitizedUpdates.name !== undefined) dbUpdates.display_name = sanitizedUpdates.name;
+      if (sanitizedUpdates.username !== undefined) dbUpdates.username = sanitizedUpdates.username;
+      if (sanitizedUpdates.grade !== undefined) dbUpdates.grade = sanitizedUpdates.grade;
+      if (sanitizedUpdates.schools !== undefined) {
+        dbUpdates.schools = sanitizedUpdates.schools;
+        dbUpdates.school = sanitizedUpdates.primarySchool || sanitizedUpdates.schools[0];
       }
-      if (updates.primarySchool !== undefined) {
-        dbUpdates.school = updates.primarySchool;
+      if (sanitizedUpdates.primarySchool !== undefined) {
+        dbUpdates.school = sanitizedUpdates.primarySchool;
       }
-      if (updates.profilePicture !== undefined) dbUpdates.avatar_url = updates.profilePicture;
+      if (sanitizedUpdates.profilePicture !== undefined) dbUpdates.avatar_url = sanitizedUpdates.profilePicture;
 
       if (Object.keys(dbUpdates).length > 0) {
         await supabase.from('profiles').update(dbUpdates).eq('id', session.user.id);
       }
 
-      if (updates.email !== undefined && updates.email !== userData.email) {
-        const { error } = await supabase.auth.updateUser({ email: updates.email });
+      if (sanitizedUpdates.email !== undefined && sanitizedUpdates.email !== userData.email) {
+        const { error } = await supabase.auth.updateUser({ email: sanitizedUpdates.email });
         if (error) {
           Alert.alert('Email Update Failed', error.message);
           setUserData((prev) => ({ ...prev, email: userData.email }));

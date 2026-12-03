@@ -1,5 +1,6 @@
 import React, { useCallback, useState, useRef, useEffect } from 'react';
 import {
+    ActionSheetIOS,
     View,
     Text,
     TextInput,
@@ -615,55 +616,140 @@ export function ProfileScreen({
                             <View style={[styles.infoContent, { flex: 1 }]}>
                                 <Text style={styles.infoLabel}>Schools</Text>
                                 {userData.schools && userData.schools.length > 0 ? (
-                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
-                                        {userData.schools.map((s, i) => (
-                                            <TouchableOpacity
-                                                key={s}
-                                                onLongPress={() => {
-                                                    tap('medium');
-                                                    warning();
-                                                    Alert.alert(s, 'What would you like to do?', [
-                                                        { text: 'Set as Primary', onPress: () => onUpdateProfile({ primarySchool: s, schools: [s, ...userData.schools.filter(x => x !== s)] }) },
-                                                        { text: 'Remove', style: 'destructive', onPress: () => {
-                                                            const newSchools = userData.schools.filter(x => x !== s);
+                                    <>
+                                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+                                            {userData.schools.map((s) => (
+                                                <TouchableOpacity
+                                                    key={s}
+                                                    onLongPress={() => {
+                                                        const isOnlySchool = userData.schools.length <= 1;
+                                                        tap('medium');
+                                                        const setAsPrimary = () =>
                                                             onUpdateProfile({
-                                                                schools: newSchools,
-                                                                primarySchool: newSchools[0] || '',
+                                                                primarySchool: s,
+                                                                schools: [s, ...userData.schools.filter((x) => x !== s)],
                                                             });
-                                                        }},
-                                                        { text: 'Cancel', style: 'cancel' },
-                                                    ]);
-                                                }}
-                                                onPress={() => onSchoolOpen?.(s)}
-                                                style={{
-                                                    flexDirection: 'row', alignItems: 'center', gap: 6,
-                                                    backgroundColor: s === userData.primarySchool ? `${colors.maroon}14` : '#F3F4F6',
-                                                    borderRadius: 12, paddingHorizontal: 12, paddingVertical: 7,
-                                                    borderWidth: 1.5, borderColor: s === userData.primarySchool ? colors.maroon : '#E5E7EB',
-                                                }}
-                                            >
-                                                <Ionicons name="school" size={13} color={s === userData.primarySchool ? colors.maroon : '#6B7280'} />
-                                                <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: s === userData.primarySchool ? colors.maroon : '#374151' }}>{s}</Text>
-                                                {s === userData.primarySchool && (
-                                                    <View style={{ backgroundColor: colors.maroon, borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1 }}>
-                                                        <Text style={{ fontSize: 8, fontFamily: fonts.bold, color: 'white' }}>PRIMARY</Text>
-                                                    </View>
-                                                )}
-                                            </TouchableOpacity>
-                                        ))}
-                                    </View>
+                                                        const removeSchool = () => {
+                                                            const remaining = userData.schools.filter((x) => x !== s);
+                                                            if (remaining.length === 0) return;
+                                                            const nextPrimary =
+                                                                userData.primarySchool === s
+                                                                    ? remaining[0]
+                                                                    : userData.primarySchool && remaining.includes(userData.primarySchool)
+                                                                    ? userData.primarySchool
+                                                                    : remaining[0];
+                                                            onUpdateProfile({
+                                                                schools: remaining,
+                                                                primarySchool: nextPrimary,
+                                                            });
+                                                        };
+
+                                                        if (Platform.OS === 'ios') {
+                                                            if (isOnlySchool) {
+                                                                ActionSheetIOS.showActionSheetWithOptions(
+                                                                    {
+                                                                        title: s,
+                                                                        options: ['Set as Primary', 'Cancel'],
+                                                                        cancelButtonIndex: 1,
+                                                                    },
+                                                                    (buttonIndex) => {
+                                                                        if (buttonIndex === 0) setAsPrimary();
+                                                                    }
+                                                                );
+                                                            } else {
+                                                                ActionSheetIOS.showActionSheetWithOptions(
+                                                                    {
+                                                                        title: s,
+                                                                        options: ['Set as Primary', 'Remove', 'Cancel'],
+                                                                        destructiveButtonIndex: 1,
+                                                                        cancelButtonIndex: 2,
+                                                                    },
+                                                                    (buttonIndex) => {
+                                                                        if (buttonIndex === 0) setAsPrimary();
+                                                                        else if (buttonIndex === 1) removeSchool();
+                                                                    }
+                                                                );
+                                                            }
+                                                        } else {
+                                                            Alert.alert(
+                                                                s,
+                                                                'What would you like to do?',
+                                                                isOnlySchool
+                                                                    ? [
+                                                                          { text: 'Set as Primary', onPress: setAsPrimary },
+                                                                          { text: 'Cancel', style: 'cancel' },
+                                                                      ]
+                                                                    : [
+                                                                          { text: 'Set as Primary', onPress: setAsPrimary },
+                                                                          { text: 'Remove', style: 'destructive', onPress: removeSchool },
+                                                                          { text: 'Cancel', style: 'cancel' },
+                                                                      ]
+                                                            );
+                                                        }
+                                                    }}
+                                                    onPress={() => onSchoolOpen?.(s)}
+                                                    style={{
+                                                        flexDirection: 'row', alignItems: 'center', gap: 6,
+                                                        backgroundColor: s === userData.primarySchool ? `${colors.maroon}14` : '#F3F4F6',
+                                                        borderRadius: 12, paddingHorizontal: 12, paddingVertical: 7,
+                                                        borderWidth: 1.5, borderColor: s === userData.primarySchool ? colors.maroon : '#E5E7EB',
+                                                    }}
+                                                >
+                                                    <Ionicons name="school" size={13} color={s === userData.primarySchool ? colors.maroon : '#6B7280'} />
+                                                    <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: s === userData.primarySchool ? colors.maroon : '#374151' }}>{s}</Text>
+                                                    {s === userData.primarySchool && (
+                                                        <View style={{ backgroundColor: colors.maroon, borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1 }}>
+                                                            <Text style={{ fontSize: 8, fontFamily: fonts.bold, color: 'white' }}>PRIMARY</Text>
+                                                        </View>
+                                                    )}
+                                                </TouchableOpacity>
+                                            ))}
+                                        </View>
+                                        <TouchableOpacity
+                                            onPress={openAddSchoolModal}
+                                            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10 }}
+                                        >
+                                            <Ionicons name="add-circle-outline" size={18} color={colors.maroon} />
+                                            <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: colors.maroon }}>Add School</Text>
+                                        </TouchableOpacity>
+                                        <Text
+                                            style={{
+                                                fontSize: 13,
+                                                fontFamily: fonts.regular,
+                                                color: colors.textSecondary,
+                                                marginTop: 6,
+                                            }}
+                                        >
+                                            {userData.schools.length === 1
+                                                ? 'You need at least one school. Add another to remove this one.'
+                                                : 'Long press a school to set as primary or remove'}
+                                        </Text>
+                                    </>
                                 ) : (
-                                    <Text style={styles.infoValue}>No schools added</Text>
+                                    <View style={{ marginTop: 4 }}>
+                                        <Text style={styles.infoValue}>No schools added</Text>
+                                        <TouchableOpacity
+                                            onPress={openAddSchoolModal}
+                                            accessibilityRole="button"
+                                            accessibilityLabel="Add School"
+                                            style={{
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                alignSelf: 'flex-start',
+                                                gap: 6,
+                                                marginTop: 10,
+                                                minHeight: 44,
+                                                paddingHorizontal: 14,
+                                                paddingVertical: 10,
+                                                borderRadius: 12,
+                                                backgroundColor: `${colors.maroon}14`,
+                                            }}
+                                        >
+                                            <Ionicons name="add-circle-outline" size={18} color={colors.maroon} />
+                                            <Text style={{ fontSize: 14, fontFamily: fonts.semiBold, color: colors.maroon }}>Add School</Text>
+                                        </TouchableOpacity>
+                                    </View>
                                 )}
-                                {/* Add school button */}
-                                <TouchableOpacity
-                                    onPress={openAddSchoolModal}
-                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10 }}
-                                >
-                                    <Ionicons name="add-circle-outline" size={18} color={colors.maroon} />
-                                    <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: colors.maroon }}>Add School</Text>
-                                </TouchableOpacity>
-                                <Text style={{ fontSize: 11, fontFamily: fonts.regular, color: colors.textTertiary, marginTop: 6 }}>Long press a school to set as primary or remove</Text>
                             </View>
                         </View>
                     </View>

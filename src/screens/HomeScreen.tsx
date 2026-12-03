@@ -1187,23 +1187,31 @@ export function HomeScreen({
 
     try {
       // Lookup class metadata via security definer RPC (returns whitelisted public fields only)
-      const { data: classData, error } = await supabase.rpc('lookup_class_by_code', {
-        code: normalized,
+      const { data: classData, error } = await supabase.rpc('lookup_class_code', {
+        p_code: rawCode,
       });
 
       if (!error && classData) {
         // Formally join the class in class_members
         await supabase.rpc('join_class', { code: normalized });
 
+        const meta = classData as Record<string, any>;
         const joinedClass: ClassData = {
-          ...(classData as ClassData),
           id: Date.now().toString(),
+          title: String(meta.title || ''),
+          description: '',
+          block: String(meta.block || ''),
+          color: colors.maroon,
+          image: '',
+          classCode: String(meta.classCode || normalized),
+          teacher: meta.teacher ? String(meta.teacher) : undefined,
+          school: meta.school ? String(meta.school) : undefined,
           units: [],
           files: [],
           documents: 0,
           apPracticeTests: [],
-          classmates: ((classData as any).classmates || 0) + 1,
-          classmateNames: [...((classData as any).classmateNames || []), ...(userName ? [userName] : [])],
+          classmates: 1,
+          classmateNames: userName ? [userName] : [],
         };
 
         addClassWithSchoolGate(joinedClass, () => {
