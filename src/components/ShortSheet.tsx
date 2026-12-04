@@ -10,6 +10,7 @@ interface ShortSheetProps {
   actionLabel?: string;
   onAction?: () => void;
   actionDisabled?: boolean;
+  detents?: TrueSheetProps['detents'];
   scrollableRef?: TrueSheetProps['scrollableRef'];
   maxContentHeight?: number;
   children: React.ReactNode;
@@ -23,6 +24,7 @@ export function ShortSheet({
   actionLabel,
   onAction,
   actionDisabled = false,
+  detents = ['auto'],
   scrollableRef,
   maxContentHeight,
   children,
@@ -47,7 +49,7 @@ export function ShortSheet({
   return (
     <TrueSheet
       ref={sheetRef}
-      detents={['auto']}
+      detents={detents}
       grabber={true}
       cornerRadius={24}
       backgroundColor={colors.bgSecondary}

@@ -80,19 +80,6 @@ const AP_PRACTICE_DIFFICULTIES = [
 type APPracticeDifficulty = typeof AP_PRACTICE_DIFFICULTIES[number]['value'];
 const EMPTY_AP_UNITS: never[] = [];
 
-function makeCustomCode(title: string) {
-  const prefix =
-    title
-      .replace(/[^A-Za-z0-9 ]/g, '')
-      .split(' ')
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((part) => part[0]?.toUpperCase() || '')
-      .join('') || 'CL';
-  const suffix = Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(2, 6);
-  return `${prefix}-${suffix}`;
-}
-
 function formatToday() {
   const now = new Date();
   return `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}/${now.getFullYear()}`;
@@ -272,14 +259,13 @@ export function CourseDetailScreen({
   const [showBlockEditModal, setShowBlockEditModal] = useState(false);
   const [editingTeacher, setEditingTeacher] = useState(false);
   const [teacherDraft, setTeacherDraft] = useState(classData.teacher || '');
-  const [showCodeEditModal, setShowCodeEditModal] = useState(false);
   const [copyStatus, setCopyStatus] = useState('');
+  const copyCodeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [invitedFriends, setInvitedFriends] = useState<string[]>([]);
 
   const [draftTitle, setDraftTitle] = useState(classData.title);
   const [draftBlock, setDraftBlock] = useState(classData.block);
   const [draftDescription, setDraftDescription] = useState(classData.description);
-  const [draftCode, setDraftCode] = useState(classData.classCode);
   const [draftImage, setDraftImage] = useState(classData.image);
   const [draftColor, setDraftColor] = useState(classData.color || colors.maroon);
 
@@ -1052,7 +1038,6 @@ export function CourseDetailScreen({
     setDraftTitle(classData.title);
     setDraftBlock(classData.block);
     setDraftDescription(classData.description);
-    setDraftCode(classData.classCode);
     setDraftImage(classData.image);
     setDraftColor(classData.color || colors.maroon);
     setShowEditModal(true);
@@ -1064,7 +1049,6 @@ export function CourseDetailScreen({
       title: draftTitle.trim() || classData.title,
       block: draftBlock.trim() || classData.block,
       description: draftDescription.trim() || classData.description,
-      classCode: draftCode.trim().toUpperCase() || classData.classCode,
       image: resolveClassImage(draftImage, draftTitle.trim() || classData.title),
       color: draftColor || classData.color,
     });
@@ -1086,25 +1070,12 @@ export function CourseDetailScreen({
     setShowBlockEditModal(false);
   };
 
-  const openCodeEditModal = () => {
-    setDraftCode(classData.classCode);
-    setShowCodeEditModal(true);
-  };
-
-  const saveCodeEdit = () => {
-    onUpdateClass({
-      ...classData,
-      classCode: draftCode.trim().toUpperCase() || classData.classCode,
-    });
-    success();
-    setShowCodeEditModal(false);
-  };
-
   const copyClassCode = async () => {
     await Clipboard.setStringAsync(classData.classCode);
     success();
     setCopyIconDone(true);
     setCopyStatus('Class code copied!');
+    if (copyCodeTimerRef.current) clearTimeout(copyCodeTimerRef.current);
     // Icon morph: scale down, swap icon, pop back up
     copyIconScale.setValue(0);
     Animated.spring(copyIconScale, {
@@ -1113,7 +1084,7 @@ export function CourseDetailScreen({
       speed: 14,
       bounciness: 16,
     }).start();
-    setTimeout(() => {
+    copyCodeTimerRef.current = setTimeout(() => {
       setCopyIconDone(false);
       setCopyStatus('');
       copyIconScale.setValue(0);
@@ -1124,13 +1095,6 @@ export function CourseDetailScreen({
         bounciness: 10,
       }).start();
     }, 1500);
-  };
-
-  const regenerateCode = () => {
-    const newCode = makeCustomCode(classData.title);
-    onUpdateClass({ ...classData, classCode: newCode });
-    setCopyStatus('New class code generated.');
-    setTimeout(() => setCopyStatus(''), 1500);
   };
 
   const addUnit = () => {
@@ -2253,7 +2217,6 @@ export function CourseDetailScreen({
     !showEditModal &&
     !showUnitEditModal &&
     !showBlockEditModal &&
-    !showCodeEditModal &&
     !showInviteModal &&
     !showClassmatesModal &&
     !(showScanUnitPicker && !!pendingScanNote) &&
@@ -3813,14 +3776,24 @@ export function CourseDetailScreen({
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.codePill, { backgroundColor: '#F3ECE6' }]}
-              onPress={openCodeEditModal}
+              onPress={copyClassCode}
               activeOpacity={0.7}
               hitSlop={{ top: 6, bottom: 6 }}
               accessibilityRole="button"
-              accessibilityLabel={`Class code ${classData.classCode}, edit`}
+              accessibilityLabel={`Class code ${classData.classCode}`}
+              accessibilityHint="Copies the code"
             >
-              <Ionicons name="key" size={13} color={colors.textPrimary} />
-              <Text maxFontSizeMultiplier={1.4} style={[styles.codeText, { color: colors.textPrimary }]}>{classData.classCode}</Text>
+              <Ionicons
+                name={copyIconDone ? 'checkmark' : 'key'}
+                size={13}
+                color={copyIconDone ? '#059669' : colors.textPrimary}
+              />
+              <Text
+                maxFontSizeMultiplier={1.4}
+                style={[styles.codeText, { color: copyIconDone ? '#059669' : colors.textPrimary }]}
+              >
+                {copyIconDone ? 'Copied' : classData.classCode}
+              </Text>
             </TouchableOpacity>
             {!isNewClass && (
               <TouchableOpacity
@@ -4665,13 +4638,6 @@ export function CourseDetailScreen({
             <TextInput style={styles.modalInput} value={draftBlock} onChangeText={setDraftBlock} />
             <Text style={styles.modalLabel}>Description</Text>
             <TextInput style={styles.modalInput} value={draftDescription} onChangeText={setDraftDescription} />
-            <Text style={styles.modalLabel}>Class Code</Text>
-            <TextInput
-              style={styles.modalInput}
-              value={draftCode}
-              onChangeText={(text) => setDraftCode(text.toUpperCase())}
-              autoCapitalize="characters"
-            />
             <Text style={styles.modalLabel}>Background Image</Text>
             <TouchableOpacity
               style={[styles.imagePickerBtn, { borderColor: `${classAccent}40`, backgroundColor: `${classAccent}10` }]}
@@ -4743,22 +4709,6 @@ export function CourseDetailScreen({
             </TouchableOpacity>
           ))}
         </View>
-      </ShortSheet>
-
-      <ShortSheet
-        visible={showCodeEditModal}
-        onClose={() => setShowCodeEditModal(false)}
-        title="Change Class Code"
-        actionLabel="Save"
-        onAction={saveCodeEdit}
-      >
-        <Text style={styles.modalLabel}>New Code</Text>
-        <TextInput
-          style={styles.modalInput}
-          value={draftCode}
-          onChangeText={(text) => setDraftCode(text.toUpperCase())}
-          autoCapitalize="characters"
-        />
       </ShortSheet>
 
       <Modal

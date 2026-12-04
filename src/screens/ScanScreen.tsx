@@ -24,11 +24,20 @@ import * as DocumentPicker from 'expo-document-picker';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import AIWorkingSteps from '../components/AIWorkingSteps';
+import { ShortSheet } from '../components/ShortSheet';
 import { success, error as hapticError } from '../utils/haptics';
 import { colors, fonts } from '../theme';
-import type { ClassData, FileData, UnitData } from '../types';
+import type { ClassData, FileData, UnitData, UserData } from '../types';
 import { extractTextFromImage, extractTextFromMultipleImages, classifyNotesIntoUnits } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
+import {
+  claimNewClassCode,
+  findExistingClasses,
+  lookupClassByCode,
+  normalizeClassCode,
+  type ExistingClassMatch,
+} from '../lib/classCodes';
+import { appendUserSchools } from '../lib/schoolUtils';
 import * as FileSystem from 'expo-file-system/legacy';
 
 interface Props {
@@ -37,7 +46,11 @@ interface Props {
   onSaveScan: (classId: string, file: FileData) => void;
   onAutoSort: (classId: string, updatedUnits: UnitData[], newFiles: FileData[]) => void;
   userName: string;
+  school?: string;
+  schools?: string[];
+  onUpdateProfile?: (updates: Partial<UserData>) => Promise<void>;
   onAddClass?: (newClass: ClassData) => void;
+  onOpenCourse?: (classId: string) => void;
   onOpenFile?: (classId: string, fileId: number) => void;
   onRequestAIConsent?: (featureName?: string) => Promise<boolean>;
   requireAIConsent?: (featureName?: string) => Promise<boolean>;
@@ -109,7 +122,11 @@ export function ScanScreen({
   onSaveScan,
   onAutoSort,
   userName,
+  school = '',
+  schools = [],
+  onUpdateProfile,
   onAddClass,
+  onOpenCourse,
   onOpenFile,
   onRequestAIConsent,
   requireAIConsent: requireAIConsentProp,
@@ -130,6 +147,17 @@ export function ScanScreen({
   const [newClassName, setNewClassName] = useState('');
   const [newClassTeacher, setNewClassTeacher] = useState('');
   const [newClassBlock, setNewClassBlock] = useState('');
+  const [claimingCode, setClaimingCode] = useState(false);
+  const [createCodeError, setCreateCodeError] = useState('');
+  const [showDuplicateSheet, setShowDuplicateSheet] = useState(false);
+  const [duplicateMatches, setDuplicateMatches] = useState<ExistingClassMatch[]>([]);
+  const [duplicateError, setDuplicateError] = useState('');
+  const [pendingScanClassMeta, setPendingScanClassMeta] = useState<{
+    title: string;
+    teacher: string;
+    block: string;
+    school: string;
+  } | null>(null);
   const [autoSortProcessing, setAutoSortProcessing] = useState(false);
   const [autoSortFinished, setAutoSortFinished] = useState(false);
   const [autoSortTotal, setAutoSortTotal] = useState(0);
@@ -1063,44 +1091,93 @@ export function ScanScreen({
                 <View style={scanExtraStyles.inlineCreateActions}>
                   <TouchableOpacity
                     style={scanExtraStyles.inlineCreateCancel}
-                    onPress={() => { setShowCreateClass(false); setNewClassName(''); setNewClassTeacher(''); setNewClassBlock(''); }}
+                    disabled={claimingCode}
+                    onPress={() => {
+                      setShowCreateClass(false);
+                      setNewClassName('');
+                      setNewClassTeacher('');
+                      setNewClassBlock('');
+                      setCreateCodeError('');
+                    }}
                   >
                     <Text style={scanExtraStyles.inlineCreateCancelText}>Cancel</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={[scanExtraStyles.inlineCreateBtn, (!newClassName.trim() || !newClassTeacher.trim()) && { opacity: 0.5 }]}
-                    disabled={!newClassName.trim() || !newClassTeacher.trim()}
-                    onPress={() => {
-                      if (onAddClass && newClassName.trim() && newClassTeacher.trim()) {
+                    style={[
+                      scanExtraStyles.inlineCreateBtn,
+                      (claimingCode || !newClassName.trim() || !newClassTeacher.trim()) && { opacity: 0.5 },
+                    ]}
+                    disabled={claimingCode || !newClassName.trim() || !newClassTeacher.trim()}
+                    onPress={async () => {
+                      if (claimingCode || !onAddClass || !newClassName.trim() || !newClassTeacher.trim()) return;
+                      const meta = {
+                        title: newClassName.trim(),
+                        teacher: newClassTeacher.trim(),
+                        block: newClassBlock.trim(),
+                        school: school.trim(),
+                      };
+                      setCreateCodeError('');
+                      setClaimingCode(true);
+                      try {
+                        if (meta.school && meta.teacher) {
+                          const matches = await findExistingClasses(meta.school, meta.title, meta.teacher);
+                          if (matches.length > 0) {
+                            setPendingScanClassMeta(meta);
+                            setDuplicateMatches(matches);
+                            setDuplicateError('');
+                            setShowDuplicateSheet(true);
+                            return;
+                          }
+                        }
+
+                        const claimedCode = await claimNewClassCode(meta);
+                        if (!claimedCode) {
+                          setCreateCodeError("Couldn't reserve a class code. Check your connection and try again.");
+                          hapticError();
+                          return;
+                        }
+
                         const classId = Date.now().toString();
-                        const classCode = newClassName.trim().replace(/\s+/g, '').toUpperCase().slice(0, 6) + Math.floor(Math.random() * 900 + 100);
                         const newClass: ClassData = {
                           id: classId,
-                          title: newClassName.trim(),
-                          block: newClassBlock.trim(),
-                          classCode,
+                          title: meta.title,
+                          block: meta.block,
+                          classCode: claimedCode,
                           image: 'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?w=600&h=500&fit=crop',
                           classmates: 1,
                           documents: 0,
                           color: colors.maroon,
-                          description: newClassName.trim(),
+                          description: meta.title,
                           files: [],
                           units: [],
-                          teacher: newClassTeacher.trim(),
+                          school: meta.school || undefined,
+                          teacher: meta.teacher,
                         };
                         onAddClass(newClass);
+                        success();
                         setDestinationClassId(classId);
                         setShowCreateClass(false);
                         setNewClassName('');
                         setNewClassTeacher('');
                         setNewClassBlock('');
+                      } finally {
+                        setClaimingCode(false);
                       }
                     }}
                   >
-                    <Ionicons name="checkmark" size={16} color="white" />
-                    <Text style={scanExtraStyles.inlineCreateBtnText}>Create & Select</Text>
+                    {claimingCode ? (
+                      <ActivityIndicator size="small" color="white" />
+                    ) : (
+                      <>
+                        <Ionicons name="checkmark" size={16} color="white" />
+                        <Text style={scanExtraStyles.inlineCreateBtnText}>Create & Select</Text>
+                      </>
+                    )}
                   </TouchableOpacity>
                 </View>
+                {createCodeError.length > 0 && (
+                  <Text style={scanExtraStyles.createCodeErrorText}>{createCodeError}</Text>
+                )}
               </View>
             )}
 
@@ -1332,6 +1409,170 @@ export function ScanScreen({
           </View>
         </View>
       )}
+
+      <ShortSheet
+        visible={showDuplicateSheet}
+        detents={[0.5, 1]}
+        onClose={() => {
+          setShowDuplicateSheet(false);
+          setDuplicateError('');
+        }}
+        title="Already on Citadel"
+      >
+        {pendingScanClassMeta && (
+          <View>
+            <Text style={scanExtraStyles.duplicateBodyText}>
+              {pendingScanClassMeta.title} with {pendingScanClassMeta.teacher} already exists at {pendingScanClassMeta.school}.
+            </Text>
+
+            <View style={{ gap: 8 }}>
+              {duplicateMatches.map((match) => (
+                <TouchableOpacity
+                  key={`${match.class_code}-${match.block}`}
+                  style={scanExtraStyles.duplicateRow}
+                  activeOpacity={0.7}
+                  onPress={async () => {
+                    const normalized = normalizeClassCode(match.class_code);
+                    const localMatch = classes.find((c) => normalizeClassCode(c.classCode) === normalized);
+                    if (localMatch) {
+                      setShowDuplicateSheet(false);
+                      setShowCreateClass(false);
+                      setDestinationClassId(localMatch.id);
+                      onOpenCourse?.(localMatch.id);
+                      return;
+                    }
+
+                    const joined = await lookupClassByCode(match.class_code, userName);
+                    if (!joined || !onAddClass) {
+                      setDuplicateError('Class code not found. Try again.');
+                      hapticError();
+                      return;
+                    }
+
+                    const classSchool = joined.school?.trim();
+                    const userSchools = schools.length > 0 ? schools : (school ? [school] : []);
+                    const finishJoin = () => {
+                      onAddClass(joined);
+                      success();
+                      setDestinationClassId(joined.id);
+                      setShowDuplicateSheet(false);
+                      setShowCreateClass(false);
+                      setNewClassName('');
+                      setNewClassTeacher('');
+                      setNewClassBlock('');
+                      onOpenCourse?.(joined.id);
+                    };
+
+                    if (classSchool && !userSchools.some((s) => s.toLowerCase() === classSchool.toLowerCase()) && onUpdateProfile) {
+                      Alert.alert(
+                        `Join ${classSchool}?`,
+                        `This class is at ${classSchool}. Add it to your schools to join the class.`,
+                        [
+                          { text: 'Cancel', style: 'cancel' },
+                          {
+                            text: 'Join School',
+                            isPreferred: true,
+                            onPress: async () => {
+                              try {
+                                const merged = appendUserSchools(userSchools, [classSchool], school);
+                                await onUpdateProfile({
+                                  schools: merged.schools,
+                                  primarySchool: merged.primarySchool,
+                                });
+                                finishJoin();
+                              } catch (err: any) {
+                                hapticError();
+                                setDuplicateError(err?.message || 'Could not update your schools.');
+                              }
+                            },
+                          },
+                        ]
+                      );
+                      return;
+                    }
+
+                    finishJoin();
+                  }}
+                >
+                  <Text style={scanExtraStyles.duplicateRowBlock} numberOfLines={1}>
+                    {match.block || 'No block'}
+                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={scanExtraStyles.duplicateRowCode}>{match.class_code}</Text>
+                    <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {(!pendingScanClassMeta.block ||
+              !duplicateMatches.some(
+                (m) => (m.block || '').trim().toLowerCase() === pendingScanClassMeta.block.trim().toLowerCase()
+              )) && (
+              <TouchableOpacity
+                style={[scanExtraStyles.duplicateSecondaryBtn, claimingCode && { opacity: 0.7 }]}
+                disabled={claimingCode}
+                onPress={async () => {
+                  if (claimingCode || !onAddClass) return;
+                  setClaimingCode(true);
+                  setDuplicateError('');
+                  try {
+                    const claimedCode = await claimNewClassCode(pendingScanClassMeta);
+                    if (!claimedCode) {
+                      const errMsg = "Couldn't reserve a class code. Check your connection and try again.";
+                      setDuplicateError(errMsg);
+                      setCreateCodeError(errMsg);
+                      hapticError();
+                      return;
+                    }
+                    const classId = Date.now().toString();
+                    const newClass: ClassData = {
+                      id: classId,
+                      title: pendingScanClassMeta.title,
+                      block: pendingScanClassMeta.block,
+                      classCode: claimedCode,
+                      image: 'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?w=600&h=500&fit=crop',
+                      classmates: 1,
+                      documents: 0,
+                      color: colors.maroon,
+                      description: pendingScanClassMeta.title,
+                      files: [],
+                      units: [],
+                      school: pendingScanClassMeta.school || undefined,
+                      teacher: pendingScanClassMeta.teacher,
+                    };
+                    onAddClass(newClass);
+                    success();
+                    setDestinationClassId(classId);
+                    setShowDuplicateSheet(false);
+                    setShowCreateClass(false);
+                    setPendingScanClassMeta(null);
+                    setNewClassName('');
+                    setNewClassTeacher('');
+                    setNewClassBlock('');
+                  } finally {
+                    setClaimingCode(false);
+                  }
+                }}
+              >
+                {claimingCode ? (
+                  <ActivityIndicator size="small" color={colors.maroon} />
+                ) : (
+                  <Text style={scanExtraStyles.duplicateSecondaryBtnText}>
+                    {pendingScanClassMeta.block
+                      ? `Create for ${pendingScanClassMeta.block}`
+                      : 'Create Class Anyway'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            )}
+
+            {duplicateError.length > 0 && (
+              <Text style={scanExtraStyles.createCodeErrorText}>{duplicateError}</Text>
+            )}
+          </View>
+        )}
+      </ShortSheet>
     </View>
   );
 }
@@ -1773,6 +2014,58 @@ const scanExtraStyles = StyleSheet.create({
     color: colors.textTertiary,
   },
   blockPickerBtnTextActive: {
+    color: colors.maroon,
+  },
+  createCodeErrorText: {
+    fontSize: 12,
+    fontFamily: fonts.medium,
+    color: '#dc2626',
+    marginTop: 6,
+  },
+  duplicateBodyText: {
+    fontSize: 14,
+    fontFamily: fonts.regular,
+    color: colors.textSecondary,
+    lineHeight: 20,
+    marginBottom: 14,
+  },
+  duplicateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: 'white',
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: '#F0E0D0',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    minHeight: 48,
+  },
+  duplicateRowBlock: {
+    fontSize: 15,
+    fontFamily: fonts.semiBold,
+    color: colors.textPrimary,
+    flex: 1,
+    marginRight: 12,
+  },
+  duplicateRowCode: {
+    fontSize: 13,
+    fontFamily: 'Menlo',
+    color: colors.textSecondary,
+  },
+  duplicateSecondaryBtn: {
+    marginTop: 14,
+    height: 48,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: colors.maroon,
+    backgroundColor: `${colors.maroon}0D`,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  duplicateSecondaryBtnText: {
+    fontSize: 15,
+    fontFamily: fonts.semiBold,
     color: colors.maroon,
   },
 });

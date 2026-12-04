@@ -191,3 +191,29 @@ function levenshtein(a: string, b: string): number {
 
   return dp[m][n];
 }
+
+/**
+ * Appends new school names to an existing list with case-insensitive deduplication,
+ * preserving or assigning primarySchool cleanly.
+ */
+export function appendUserSchools(
+  existingSchools: string[],
+  additions: string[],
+  existingPrimary?: string
+): { schools: string[]; primarySchool: string; addedCount: number } {
+  const next = existingSchools.map((s) => s.trim()).filter(Boolean);
+  let addedCount = 0;
+
+  for (const raw of additions) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    if (!next.some((s) => s.toLowerCase() === clean.toLowerCase())) {
+      next.push(clean);
+      addedCount += 1;
+    }
+  }
+
+  const cleanPrimary = existingPrimary?.trim() || '';
+  const primarySchool = cleanPrimary || next[0] || '';
+  return { schools: next, primarySchool, addedCount };
+}

@@ -18,10 +18,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '../theme';
 import { GlassIconButton } from '../components/GlassIconButton';
 import { supabase } from '../lib/supabase';
+import { appendUserSchools } from '../lib/schoolUtils';
+import { error as hapticError, success } from '../utils/haptics';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { decode } from 'base64-arraybuffer';
-import type { FriendData, ClassData } from '../types';
+import type { FriendData, ClassData, UserData } from '../types';
 
 interface SchoolMember {
   id: string;
@@ -37,11 +39,25 @@ interface Props {
   onPersonOpen: (person: FriendData) => void;
   classes: ClassData[];
   currentUserId: string | null;
+  userSchools?: string[];
+  primarySchool?: string;
+  onUpdateProfile?: (updates: Partial<UserData>) => Promise<void>;
   onAddClass?: (classData: ClassData) => void;
   onCourseOpen?: (classId: string) => void;
 }
 
-export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, currentUserId, onAddClass, onCourseOpen }: Props) {
+export function SchoolScreen({
+  schoolName,
+  onBack,
+  onPersonOpen,
+  classes,
+  currentUserId,
+  userSchools = [],
+  primarySchool = '',
+  onUpdateProfile,
+  onAddClass,
+  onCourseOpen,
+}: Props) {
   const insets = useSafeAreaInsets();
   const [members, setMembers] = useState<SchoolMember[]>([]);
   const [loading, setLoading] = useState(true);
@@ -529,6 +545,54 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
                     if (isJoined && localClass && onCourseOpen) {
                       onCourseOpen(localClass.id);
                     } else if (!isJoined && onAddClass) {
+                      const addJoinedClass = () => {
+                        const newClass: ClassData = cls.classData
+                          ? { ...cls.classData, id: Date.now().toString(), school: schoolName }
+                          : {
+                            id: Date.now().toString(),
+                            title: cls.title, block: cls.block, classCode: cls.code,
+                            image: 'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?w=600&h=500&fit=crop',
+                            classmates: cls.memberCount + 1, documents: 0, color: colors.maroon,
+                            description: `Joined from ${schoolName}`, files: [], units: [],
+                            school: schoolName, teacher: cls.teacher,
+                          };
+                        onAddClass(newClass);
+                        success();
+                        onCourseOpen?.(newClass.id);
+                      };
+
+                      const isMember = userSchools.some(
+                        (s) => s.toLowerCase() === schoolName.toLowerCase()
+                      );
+
+                      if (!isMember && onUpdateProfile) {
+                        Alert.alert(
+                          `Join ${schoolName}?`,
+                          `This class is at ${schoolName}. Add it to your schools to join the class.`,
+                          [
+                            { text: 'Cancel', style: 'cancel' },
+                            {
+                              text: 'Join School',
+                              isPreferred: true,
+                              onPress: async () => {
+                                try {
+                                  const merged = appendUserSchools(userSchools, [schoolName], primarySchool);
+                                  await onUpdateProfile({
+                                    schools: merged.schools,
+                                    primarySchool: merged.primarySchool,
+                                  });
+                                  addJoinedClass();
+                                } catch (err: any) {
+                                  hapticError();
+                                  Alert.alert('Could Not Join School', err?.message || 'Please try again.');
+                                }
+                              },
+                            },
+                          ]
+                        );
+                        return;
+                      }
+
                       Alert.alert(
                         `Join ${cls.title}?`,
                         `${cls.block}${cls.teacher ? ` • ${cls.teacher}` : ''}\nThis will add "${cls.title}" to your classes.`,
@@ -536,20 +600,7 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
                           { text: 'Cancel', style: 'cancel' },
                           {
                             text: 'Join Class',
-                            onPress: () => {
-                              const newClass: ClassData = cls.classData
-                                ? { ...cls.classData, id: Date.now().toString(), school: schoolName }
-                                : {
-                                  id: Date.now().toString(),
-                                  title: cls.title, block: cls.block, classCode: cls.code,
-                                  image: 'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?w=600&h=500&fit=crop',
-                                  classmates: cls.memberCount + 1, documents: 0, color: colors.maroon,
-                                  description: `Joined from ${schoolName}`, files: [], units: [],
-                                  school: schoolName, teacher: cls.teacher,
-                                };
-                              onAddClass(newClass);
-                              Alert.alert('Joined!', `You've been added to ${cls.title}.`);
-                            },
+                            onPress: addJoinedClass,
                           },
                         ]
                       );
@@ -620,6 +671,54 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
                             if (isJoined && localClass && onCourseOpen) {
                               onCourseOpen(localClass.id);
                             } else if (!isJoined && onAddClass) {
+                              const addJoinedVariant = () => {
+                                const newClass: ClassData = cls.classData
+                                  ? { ...cls.classData, id: Date.now().toString(), school: schoolName }
+                                  : {
+                                    id: Date.now().toString(),
+                                    title: cls.title, block: cls.block, classCode: cls.code,
+                                    image: 'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?w=600&h=500&fit=crop',
+                                    classmates: cls.memberCount + 1, documents: 0, color: colors.maroon,
+                                    description: `Joined from ${schoolName}`, files: [], units: [],
+                                    school: schoolName, teacher: cls.teacher,
+                                  };
+                                onAddClass(newClass);
+                                success();
+                                onCourseOpen?.(newClass.id);
+                              };
+
+                              const isMember = userSchools.some(
+                                (s) => s.toLowerCase() === schoolName.toLowerCase()
+                              );
+
+                              if (!isMember && onUpdateProfile) {
+                                Alert.alert(
+                                  `Join ${schoolName}?`,
+                                  `This class is at ${schoolName}. Add it to your schools to join the class.`,
+                                  [
+                                    { text: 'Cancel', style: 'cancel' },
+                                    {
+                                      text: 'Join School',
+                                      isPreferred: true,
+                                      onPress: async () => {
+                                        try {
+                                          const merged = appendUserSchools(userSchools, [schoolName], primarySchool);
+                                          await onUpdateProfile({
+                                            schools: merged.schools,
+                                            primarySchool: merged.primarySchool,
+                                          });
+                                          addJoinedVariant();
+                                        } catch (err: any) {
+                                          hapticError();
+                                          Alert.alert('Could Not Join School', err?.message || 'Please try again.');
+                                        }
+                                      },
+                                    },
+                                  ]
+                                );
+                                return;
+                              }
+
                               Alert.alert(
                                 `Join ${cls.title}?`,
                                 `${cls.block}${cls.teacher ? ` • Teacher: ${cls.teacher}` : ''}\n${cls.memberCount} member${cls.memberCount > 1 ? 's' : ''}`,
@@ -627,20 +726,7 @@ export function SchoolScreen({ schoolName, onBack, onPersonOpen, classes, curren
                                   { text: 'Cancel', style: 'cancel' },
                                   {
                                     text: 'Join',
-                                    onPress: () => {
-                                      const newClass: ClassData = cls.classData
-                                        ? { ...cls.classData, id: Date.now().toString(), school: schoolName }
-                                        : {
-                                          id: Date.now().toString(),
-                                          title: cls.title, block: cls.block, classCode: cls.code,
-                                          image: 'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?w=600&h=500&fit=crop',
-                                          classmates: cls.memberCount + 1, documents: 0, color: colors.maroon,
-                                          description: `Joined from ${schoolName}`, files: [], units: [],
-                                          school: schoolName, teacher: cls.teacher,
-                                        };
-                                      onAddClass(newClass);
-                                      Alert.alert('Joined!', `You've been added to ${cls.title} (${cls.block}).`);
-                                    },
+                                    onPress: addJoinedVariant,
                                   },
                                 ]
                               );

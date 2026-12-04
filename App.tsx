@@ -47,6 +47,7 @@ import { uploadAvatar } from './src/lib/storage';
 import { signOutFromGoogle } from './src/lib/googleAuth';
 import { Session } from '@supabase/supabase-js';
 import { sortClassesByBlock, resolveClassImage } from './src/data/classImages';
+import { appendUserSchools } from './src/lib/schoolUtils';
 import { success, warning, error as hapticError } from './src/utils/haptics';
 
 const SUPPORT_EMAIL = 'my.citadel.official@gmail.com';
@@ -1100,36 +1101,58 @@ export default function App() {
     const invite = classInvites.find((i) => i.id === inviteId);
     if (!invite) return;
 
-    // Enforce school membership
+    const completeJoin = async () => {
+      const joinedClass: ClassData = {
+        ...invite.class_data,
+        id: Date.now().toString(),
+        classmates: (invite.class_data.classmates || 0) + 1,
+        classmateNames: [...(invite.class_data.classmateNames || []), ...(userData.name ? [userData.name] : [])],
+      };
+      handleAddClass(joinedClass);
+
+      try {
+        await supabase.from('class_invites').update({ status: 'accepted' }).eq('id', inviteId);
+      } catch (err) {
+        console.log('Error accepting class invite:', err);
+      }
+
+      setClassInvites((prev) => prev.filter((i) => i.id !== inviteId));
+      success();
+      handleOpenCourse(joinedClass.id);
+    };
+
+    // Enforce school membership with quick Join School option
     const classSchool = invite.class_data.school;
     const userSchools = userData.schools || (userData.primarySchool ? [userData.primarySchool] : []);
     if (classSchool && !userSchools.some(s => s.toLowerCase() === classSchool.toLowerCase())) {
       Alert.alert(
-        'School Required',
-        `This class belongs to "${classSchool}". You must be a member of this school to join.`,
-        [{ text: 'OK', style: 'cancel' }]
+        `Join ${classSchool}?`,
+        `This class is at ${classSchool}. Add it to your schools to join the class.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Join School',
+            isPreferred: true,
+            onPress: async () => {
+              try {
+                const merged = appendUserSchools(userSchools, [classSchool], userData.primarySchool);
+                await handleUpdateProfile({
+                  schools: merged.schools,
+                  primarySchool: merged.primarySchool,
+                });
+                await completeJoin();
+              } catch (err: any) {
+                hapticError();
+                Alert.alert('Could Not Join School', err?.message || 'Please check your connection and try again.');
+              }
+            },
+          },
+        ]
       );
       return;
     }
 
-    // Add the class
-    const joinedClass: ClassData = {
-      ...invite.class_data,
-      id: Date.now().toString(),
-      classmates: (invite.class_data.classmates || 0) + 1,
-      classmateNames: [...(invite.class_data.classmateNames || []), ...(userData.name ? [userData.name] : [])],
-    };
-    handleAddClass(joinedClass);
-
-    // Update invite status in Supabase
-    try {
-      await supabase.from('class_invites').update({ status: 'accepted' }).eq('id', inviteId);
-    } catch (err) {
-      console.log('Error accepting class invite:', err);
-    }
-
-    // Remove from local state
-    setClassInvites((prev) => prev.filter((i) => i.id !== inviteId));
+    await completeJoin();
   };
 
   const handleDeclineClassInvite = async (inviteId: string) => {
@@ -1426,6 +1449,7 @@ export default function App() {
       }
     }
 
+    const previousUserData = userData;
     if (sanitizedUpdates.aiConsentAt !== undefined) {
       aiDeclinedThisSessionRef.current = false;
     }
@@ -1446,7 +1470,14 @@ export default function App() {
       if (sanitizedUpdates.profilePicture !== undefined) dbUpdates.avatar_url = sanitizedUpdates.profilePicture;
 
       if (Object.keys(dbUpdates).length > 0) {
-        await supabase.from('profiles').update(dbUpdates).eq('id', session.user.id);
+        const { error: profileError } = await supabase
+          .from('profiles')
+          .update(dbUpdates)
+          .eq('id', session.user.id);
+        if (profileError) {
+          setUserData(previousUserData);
+          throw new Error(profileError.message || 'Could not update profile.');
+        }
       }
 
       if (sanitizedUpdates.email !== undefined && sanitizedUpdates.email !== userData.email) {
@@ -1780,6 +1811,9 @@ export default function App() {
             onPersonOpen={(person) => openPersonProfile(person)}
             classes={classes}
             currentUserId={session?.user?.id || null}
+            userSchools={userData.schools}
+            primarySchool={userData.primarySchool}
+            onUpdateProfile={handleUpdateProfile}
             onAddClass={handleAddClass}
             onCourseOpen={handleOpenCourse}
           />
@@ -1938,8 +1972,12 @@ export default function App() {
                           onSaveScan={handleSaveScan}
                           onAutoSort={handleAutoSort}
                           onAddClass={handleAddClass}
+                          onOpenCourse={handleOpenCourse}
                           onOpenFile={(classId, fileId) => openFiles(classId, fileId)}
                           userName={userData.name}
+                          school={userData.primarySchool}
+                          schools={userData.schools}
+                          onUpdateProfile={handleUpdateProfile}
                           onRequestAIConsent={requestAIConsent}
                           requireAIConsent={requireAIConsent}
                           hasAIConsent={!!userData.aiConsentAt}

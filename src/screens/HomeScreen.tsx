@@ -34,6 +34,14 @@ import { colors, fonts } from '../theme';
 import type { ClassData, FriendData, UserData, UnitData, ClassInvite } from '../types';
 import { friendsDirectory } from '../data/friends';
 import { supabase } from '../lib/supabase';
+import {
+  claimNewClassCode,
+  findExistingClasses,
+  lookupClassByCode,
+  normalizeClassCode,
+  type ExistingClassMatch,
+} from '../lib/classCodes';
+import { appendUserSchools } from '../lib/schoolUtils';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { getClassImage, resolveClassImage, sortClassesByBlock } from '../data/classImages';
@@ -91,7 +99,7 @@ interface Props {
   grade?: string;
   school?: string;
   schools?: string[];
-  onUpdateProfile: (updates: Partial<UserData>) => void;
+  onUpdateProfile: (updates: Partial<UserData>) => Promise<void> | void;
   classes: ClassData[];
   onAddClass: (cls: ClassData) => void;
   onRemoveClass: (id: string) => void;
@@ -325,22 +333,6 @@ function buildStarterUnits(template: ClassTemplate, apCourse?: string): UnitData
   });
 }
 
-function makeClassCode(title: string) {
-  const prefix = title
-    .replace(/[^A-Za-z0-9 ]/g, '')
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() || '')
-    .join('') || 'CL';
-  const suffix = Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(2, 6);
-  return `${prefix}-${suffix}`;
-}
-
-function normalizeClassCode(code: string) {
-  return code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-}
-
 const TUTORIAL_TOTAL_STEPS = 7;
 
 type GuideContent = {
@@ -408,6 +400,22 @@ export function HomeScreen({
   const [showTitleModal, setShowTitleModal] = useState(false);
   const [newClassSchool, setNewClassSchool] = useState(school || '');
   const [newClassTeacher, setNewClassTeacher] = useState('');
+  const [claimingCode, setClaimingCode] = useState(false);
+  const [createCodeError, setCreateCodeError] = useState('');
+  const [showDuplicateSheet, setShowDuplicateSheet] = useState(false);
+  const [duplicateMatches, setDuplicateMatches] = useState<ExistingClassMatch[]>([]);
+  const [duplicateError, setDuplicateError] = useState('');
+  const [pendingDraftMeta, setPendingDraftMeta] = useState<{
+    effectiveTitle: string;
+    block: string;
+    color: string;
+    description: string;
+    image: string;
+    school: string;
+    teacher: string;
+    units: UnitData[];
+  } | null>(null);
+  const duplicateSheetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showNotificationTray, setShowNotificationTray] = useState(false);
   const [tutorialFocusClassId, setTutorialFocusClassId] = useState<string | null>(null);
 
@@ -968,6 +976,12 @@ export function HomeScreen({
     setClassStep(1);
     setNewClassSchool(school || '');
     setNewClassTeacher('');
+    setClaimingCode(false);
+    setCreateCodeError('');
+    setDuplicateMatches([]);
+    setDuplicateError('');
+    setPendingDraftMeta(null);
+    setShowDuplicateSheet(false);
   }, [school]);
 
   const openAddClassModal = () => {
@@ -1029,36 +1043,62 @@ export function HomeScreen({
     }
   };
 
-  const saveNewClass = () => {
-    const title = newClassName.trim() || 'New Class';
+  const commitCreateClass = async (meta: {
+    effectiveTitle: string;
+    block: string;
+    color: string;
+    description: string;
+    image: string;
+    school: string;
+    teacher: string;
+    units: UnitData[];
+  }) => {
+    if (claimingCode) return;
+    setClaimingCode(true);
+    setCreateCodeError('');
+    setDuplicateError('');
 
-    const effectiveTitle = newClassTemplate === 'AP Class' && selectedAPCourse ? selectedAPCourse : title;
-    const templateImage = getClassImage(effectiveTitle);
+    try {
+      const claimedCode = await claimNewClassCode({
+        title: meta.effectiveTitle,
+        block: meta.block,
+        teacher: meta.teacher,
+        school: meta.school,
+      });
 
-    const newClass: ClassData = {
-      id: Date.now().toString(),
-      title: effectiveTitle,
-      block: newClassBlock,
-      classCode: makeClassCode(title),
-      image: newClassImage || templateImage,
-      classmates: 1,
-      classmateNames: userName ? [userName] : [],
-      documents: 0,
-      color: newClassColor,
-      description: `${newClassTemplate} class`,
-      files: [],
-      units: (newClassTemplate === 'AP Class' && !includeAPUnits) ? [] : buildStarterUnits(newClassTemplate, selectedAPCourse || undefined),
-      school: newClassSchool || school || undefined,
-      teacher: newClassTeacher.trim() || undefined,
-    };
+      if (!claimedCode) {
+        const errMsg = "Couldn't reserve a class code. Check your connection and try again.";
+        setCreateCodeError(errMsg);
+        setDuplicateError(errMsg);
+        hapticError();
+        return;
+      }
 
-    const finishCreate = (replaceId?: string) => {
-      if (replaceId) onRemoveClass(replaceId);
+      const newClass: ClassData = {
+        id: Date.now().toString(),
+        title: meta.effectiveTitle,
+        block: meta.block,
+        classCode: claimedCode,
+        image: meta.image,
+        classmates: 1,
+        classmateNames: userName ? [userName] : [],
+        documents: 0,
+        color: meta.color,
+        description: meta.description,
+        files: [],
+        units: meta.units,
+        school: meta.school || undefined,
+        teacher: meta.teacher || undefined,
+      };
+
       setTutorialFocusClassId(newClass.id);
       onAddClass(newClass);
       success();
+      setShowDuplicateSheet(false);
+      setDuplicateMatches([]);
+      setPendingDraftMeta(null);
       setShowClassModal(false);
-      const nextIndex = replaceId ? Math.max(classes.length - 1, 0) : classes.length;
+      const nextIndex = classes.length;
       setCurrentCardIndex(nextIndex);
       showSuccessToast(`${newClass.title} created.`);
       if (tutorialStep === 1) {
@@ -1067,23 +1107,56 @@ export function HomeScreen({
       setTimeout(() => {
         flatListRef.current?.scrollToOffset({ offset: nextIndex * (CARD_WIDTH + CARD_GAP), animated: true });
       }, 120);
+    } finally {
+      setClaimingCode(false);
+    }
+  };
+
+  const saveNewClass = async () => {
+    if (claimingCode) return;
+    setCreateCodeError('');
+
+    const title = newClassName.trim() || 'New Class';
+    const effectiveTitle = newClassTemplate === 'AP Class' && selectedAPCourse ? selectedAPCourse : title;
+    const templateImage = getClassImage(effectiveTitle);
+    const effectiveSchool = (newClassSchool || school || '').trim();
+    const effectiveTeacher = newClassTeacher.trim();
+    const draftMeta = {
+      effectiveTitle,
+      block: newClassBlock,
+      color: newClassColor,
+      description: `${newClassTemplate} class`,
+      image: newClassImage || templateImage,
+      school: effectiveSchool,
+      teacher: effectiveTeacher,
+      units: (newClassTemplate === 'AP Class' && !includeAPUnits)
+        ? []
+        : buildStarterUnits(newClassTemplate, selectedAPCourse || undefined),
     };
 
-    // Check for block conflict
-    const existing = classes.find((c) => c.block === newClassBlock);
-    if (existing) {
-      Alert.alert(
-        `${newClassBlock} already has a class`,
-        `"${existing.title}" is already in ${newClassBlock}. What would you like to do?`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Replace', style: 'destructive', onPress: () => finishCreate(existing.id) },
-          { text: 'Keep Both', onPress: () => finishCreate() },
-        ]
-      );
-    } else {
-      finishCreate();
+    if (effectiveSchool && effectiveTeacher) {
+      setClaimingCode(true);
+      let matches: ExistingClassMatch[] = [];
+      try {
+        matches = await findExistingClasses(effectiveSchool, effectiveTitle, effectiveTeacher);
+      } finally {
+        setClaimingCode(false);
+      }
+
+      if (matches.length > 0) {
+        setPendingDraftMeta(draftMeta);
+        setDuplicateMatches(matches);
+        setDuplicateError('');
+        setShowClassModal(false);
+        if (duplicateSheetTimerRef.current) clearTimeout(duplicateSheetTimerRef.current);
+        duplicateSheetTimerRef.current = setTimeout(() => {
+          setShowDuplicateSheet(true);
+        }, 320);
+        return;
+      }
     }
+
+    await commitCreateClass(draftMeta);
   };
 
   const handleSearchSelect = (item: SearchResult) => {
@@ -1109,22 +1182,86 @@ export function HomeScreen({
     setShowJoinClassModal(true);
   };
 
-  // School-gated class adding: check if user is in the class's school
-  const addClassWithSchoolGate = (classData: ClassData, onSuccess: () => void) => {
-    const classSchool = classData.school;
+  // School-gated class adding: offer to join the class's school if missing
+  const addClassWithSchoolGate = (
+    classData: ClassData,
+    onSuccess: (added: ClassData) => void,
+    onError?: (message: string) => void
+  ) => {
+    const classSchool = classData.school?.trim();
     const userSchools = schools || (school ? [school] : []);
 
     if (classSchool && !userSchools.some(s => s.toLowerCase() === classSchool.toLowerCase())) {
-      hapticError();
       Alert.alert(
-        'School Required',
-        `This class belongs to "${classSchool}". You must be a member of this school to join.`,
-        [{ text: 'OK', style: 'cancel' }]
+        `Join ${classSchool}?`,
+        `This class is at ${classSchool}. Add it to your schools to join the class.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Join School',
+            isPreferred: true,
+            onPress: async () => {
+              try {
+                const merged = appendUserSchools(userSchools, [classSchool], school);
+                await onUpdateProfile({
+                  schools: merged.schools,
+                  primarySchool: merged.primarySchool,
+                });
+                onAddClass(classData);
+                success();
+                onSuccess(classData);
+              } catch (err: any) {
+                hapticError();
+                onError?.(err?.message || 'Could not join school. Check your connection and try again.');
+              }
+            },
+          },
+        ]
       );
     } else {
       onAddClass(classData);
       success();
-      onSuccess();
+      onSuccess(classData);
+    }
+  };
+
+  const joinByCodeInternal = async (
+    rawCode: string,
+    options?: {
+      onError?: (message: string) => void;
+      onJoined?: (joined: ClassData) => void;
+    }
+  ) => {
+    const normalized = normalizeClassCode(rawCode);
+    const localMatch = classes.find((cls) => normalizeClassCode(cls.classCode) === normalized);
+    if (localMatch) {
+      setShowJoinClassModal(false);
+      setShowDuplicateSheet(false);
+      setShowClassModal(false);
+      setJoinClassStatus('');
+      setDuplicateError('');
+      openCourse(localMatch.id);
+      return;
+    }
+
+    try {
+      const joinedClass = await lookupClassByCode(rawCode, userName);
+      if (joinedClass) {
+        addClassWithSchoolGate(
+          joinedClass,
+          (added) => {
+            options?.onJoined?.(added);
+          },
+          options?.onError
+        );
+        return;
+      }
+
+      options?.onError?.('Class code not found. Double-check the code and try again.');
+      hapticError();
+    } catch {
+      options?.onError?.('Something went wrong. Try again.');
+      hapticError();
     }
   };
 
@@ -1172,11 +1309,16 @@ export function HomeScreen({
           teacher: typeof parsed.teacher === 'string' ? parsed.teacher.slice(0, 200) : undefined,
           apPracticeTests: Array.isArray(parsed.apPracticeTests) ? parsed.apPracticeTests : [],
         };
-        addClassWithSchoolGate(joinedClass, () => {
-          setShowJoinClassModal(false);
-          setJoinClassStatus('');
-          showSuccessToast(`Joined ${joinedClass.title}.`);
-        });
+        addClassWithSchoolGate(
+          joinedClass,
+          (added) => {
+            setShowJoinClassModal(false);
+            setJoinClassStatus('');
+            showSuccessToast(`Joined ${added.title}.`);
+            openCourse(added.id);
+          },
+          (msg) => setJoinClassStatus(msg)
+        );
         return;
       }
     } catch {
@@ -1184,50 +1326,15 @@ export function HomeScreen({
     }
 
     setJoinClassStatus('Looking up class code...');
-
-    try {
-      // Lookup class metadata via security definer RPC (returns whitelisted public fields only)
-      const { data: classData, error } = await supabase.rpc('lookup_class_code', {
-        p_code: rawCode,
-      });
-
-      if (!error && classData) {
-        // Formally join the class in class_members
-        await supabase.rpc('join_class', { code: normalized });
-
-        const meta = classData as Record<string, any>;
-        const joinedClass: ClassData = {
-          id: Date.now().toString(),
-          title: String(meta.title || ''),
-          description: '',
-          block: String(meta.block || ''),
-          color: colors.maroon,
-          image: '',
-          classCode: String(meta.classCode || normalized),
-          teacher: meta.teacher ? String(meta.teacher) : undefined,
-          school: meta.school ? String(meta.school) : undefined,
-          units: [],
-          files: [],
-          documents: 0,
-          apPracticeTests: [],
-          classmates: 1,
-          classmateNames: userName ? [userName] : [],
-        };
-
-        addClassWithSchoolGate(joinedClass, () => {
-          setShowJoinClassModal(false);
-          setJoinClassStatus('');
-          showSuccessToast(`Joined ${joinedClass.title}.`);
-        });
-        return;
-      }
-
-      setJoinClassStatus('Class code not found. Double-check the code and try again.');
-      hapticError();
-    } catch (e) {
-      setJoinClassStatus('Something went wrong. Try again.');
-      hapticError();
-    }
+    await joinByCodeInternal(rawCode, {
+      onJoined: (added) => {
+        setShowJoinClassModal(false);
+        setJoinClassStatus('');
+        showSuccessToast(`Joined ${added.title}.`);
+        openCourse(added.id);
+      },
+      onError: (msg) => setJoinClassStatus(msg),
+    });
   };
 
   return (
@@ -1485,7 +1592,7 @@ export function HomeScreen({
                     ]}
                     onPress={openAddClassModal}
                     accessibilityRole="button"
-                    accessibilityLabel="Create new class"
+                    accessibilityLabel="Create a new class"
                   >
                     <View style={styles.addCardInner}>
                       {shouldHighlightAddCard && (
@@ -1495,14 +1602,10 @@ export function HomeScreen({
                           </Text>
                         </View>
                       )}
-                      <View style={styles.addCardIcon}><Ionicons name="add" size={34} color={colors.maroon} /></View>
-                      <Text style={styles.addCardTitle}>Create / Join Class</Text>
-                      <Text style={styles.addCardSub}>Pick a template, focus area, and class code</Text>
-                      <View style={styles.addCardPills}>
-                        <View style={styles.addCardPill}><Text style={styles.addCardPillText}>Template</Text></View>
-                        <View style={styles.addCardPill}><Text style={styles.addCardPillText}>Block</Text></View>
-                        <View style={styles.addCardPill}><Text style={styles.addCardPillText}>Code</Text></View>
+                      <View style={styles.addCardIcon}>
+                        <Ionicons name="add" size={32} color="#730A0A" />
                       </View>
+                      <Text style={styles.addCardTitle}>Create a New Class</Text>
                     </View>
                   </TouchableOpacity>
                 );
@@ -1546,7 +1649,23 @@ export function HomeScreen({
                       }}
                     />
                   </TouchableOpacity>
-                  <TouchableOpacity style={styles.trashBtn} onPress={() => onRemoveClass(cls.id)}>
+                  <TouchableOpacity
+                    style={styles.trashBtn}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${cls.title}`}
+                    onPress={() => {
+                      warning();
+                      Alert.alert(
+                        'Remove from Your Classes?',
+                        `Classmates keep "${cls.title}", and the code ${cls.classCode} still works if you want to rejoin.`,
+                        [
+                          { text: 'Cancel', style: 'cancel' },
+                          { text: 'Remove', style: 'destructive', onPress: () => onRemoveClass(cls.id) },
+                        ]
+                      );
+                    }}
+                  >
                     <Ionicons name="trash-outline" size={16} color="rgba(255,255,255,0.8)" />
                   </TouchableOpacity>
                   <View style={styles.classFooter}>
@@ -1690,13 +1809,22 @@ export function HomeScreen({
                         <TouchableOpacity onPress={() => { setEditingBlockClassId(cls.id); setEditingBlockNewBlock(''); }} hitSlop={8}>
                           <Ionicons name="swap-horizontal-outline" size={18} color={colors.textSecondary} />
                         </TouchableOpacity>
-                        <TouchableOpacity onPress={() => {
-                          warning();
-                          Alert.alert('Remove Class', `Remove "${cls.title}" from ${activeBlock}?`, [
-                            { text: 'Cancel', style: 'cancel' },
-                            { text: 'Remove', style: 'destructive', onPress: () => onRemoveClass(cls.id) },
-                          ]);
-                        }} hitSlop={8}>
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove ${cls.title}`}
+                          onPress={() => {
+                            warning();
+                            Alert.alert(
+                              'Remove from Your Classes?',
+                              `Classmates keep "${cls.title}", and the code ${cls.classCode} still works if you want to rejoin.`,
+                              [
+                                { text: 'Cancel', style: 'cancel' },
+                                { text: 'Remove', style: 'destructive', onPress: () => onRemoveClass(cls.id) },
+                              ]
+                            );
+                          }}
+                          hitSlop={8}
+                        >
                           <Ionicons name="trash-outline" size={18} color="#dc2626" />
                         </TouchableOpacity>
                       </View>
@@ -2237,8 +2365,9 @@ export function HomeScreen({
               <SheetHeader
                 title="Create New Class"
                 onCancel={closeClassModal}
-                actionLabel={classStep === 4 ? 'Create' : undefined}
+                actionLabel={classStep === 4 ? (claimingCode ? 'Creating…' : 'Create') : undefined}
                 onAction={classStep === 4 ? saveNewClass : undefined}
+                actionDisabled={classStep === 4 && claimingCode}
               />
               <View style={{ flex: 1, paddingHorizontal: 20, paddingTop: 14 }}>
 
@@ -2594,7 +2723,11 @@ export function HomeScreen({
                       </View>
 
                       <View style={styles.wizardNavRow}>
-                        <TouchableOpacity style={styles.wizardBackBtn} onPress={() => setClassStep(3)}>
+                        <TouchableOpacity
+                          style={styles.wizardBackBtn}
+                          onPress={() => setClassStep(3)}
+                          disabled={claimingCode}
+                        >
                           <Text style={styles.wizardBackBtnText}>← Back</Text>
                         </TouchableOpacity>
                         <TouchableOpacity
@@ -2602,12 +2735,24 @@ export function HomeScreen({
                             styles.modalSaveBtn,
                             styles.wizardNextBtn,
                             tutorialStep > 0 && styles.tutorialTargetButton,
+                            claimingCode && { opacity: 0.7 },
                           ]}
                           onPress={saveNewClass}
+                          disabled={claimingCode}
+                          accessibilityRole="button"
+                          accessibilityLabel="Create Class"
+                          accessibilityState={{ busy: claimingCode, disabled: claimingCode }}
                         >
-                          <Text style={styles.modalSaveBtnText}>Create Class</Text>
+                          {claimingCode ? (
+                            <ActivityIndicator size="small" color="white" />
+                          ) : (
+                            <Text style={styles.modalSaveBtnText}>Create Class</Text>
+                          )}
                         </TouchableOpacity>
                       </View>
+                      {createCodeError.length > 0 && (
+                        <Text style={styles.createCodeErrorText}>{createCodeError}</Text>
+                      )}
                     </View>
                   )}
 
@@ -2617,6 +2762,79 @@ export function HomeScreen({
           )}
         </View>
       </Modal>
+
+      <ShortSheet
+        visible={showDuplicateSheet}
+        detents={[0.5, 1]}
+        onClose={() => {
+          setShowDuplicateSheet(false);
+          setDuplicateError('');
+        }}
+        title="Already on Citadel"
+      >
+        {pendingDraftMeta && (
+          <View>
+            <Text style={styles.duplicateBodyText}>
+              {pendingDraftMeta.effectiveTitle} with {pendingDraftMeta.teacher} already exists at {pendingDraftMeta.school}.
+            </Text>
+
+            <View style={styles.duplicateList}>
+              {duplicateMatches.map((match) => (
+                <TouchableOpacity
+                  key={`${match.class_code}-${match.block}`}
+                  style={styles.duplicateRow}
+                  activeOpacity={0.7}
+                  onPress={() => {
+                    joinByCodeInternal(match.class_code, {
+                      onJoined: (added) => {
+                        setShowDuplicateSheet(false);
+                        setShowClassModal(false);
+                        setDuplicateMatches([]);
+                        setPendingDraftMeta(null);
+                        setDuplicateError('');
+                        showSuccessToast(`Joined ${added.title}.`);
+                        openCourse(added.id);
+                      },
+                      onError: (msg) => setDuplicateError(msg),
+                    });
+                  }}
+                >
+                  <Text style={styles.duplicateRowBlock} numberOfLines={1}>
+                    {match.block || 'No block'}
+                  </Text>
+                  <View style={styles.duplicateRowRight}>
+                    <Text style={styles.duplicateRowCode}>{match.class_code}</Text>
+                    <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {pendingDraftMeta.block &&
+              !duplicateMatches.some(
+                (m) => (m.block || '').trim().toLowerCase() === pendingDraftMeta.block.trim().toLowerCase()
+              ) && (
+                <TouchableOpacity
+                  style={[styles.duplicateSecondaryBtn, claimingCode && { opacity: 0.7 }]}
+                  onPress={() => commitCreateClass(pendingDraftMeta)}
+                  disabled={claimingCode}
+                >
+                  {claimingCode ? (
+                    <ActivityIndicator size="small" color={colors.maroon} />
+                  ) : (
+                    <Text style={styles.duplicateSecondaryBtnText}>
+                      Create for {pendingDraftMeta.block}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              )}
+
+            {duplicateError.length > 0 && (
+              <Text style={styles.createCodeErrorText}>{duplicateError}</Text>
+            )}
+          </View>
+        )}
+      </ShortSheet>
 
       {/* Edit Task Modal */}
       <Modal
@@ -2957,12 +3175,8 @@ const styles = StyleSheet.create({
     letterSpacing: 0.2,
     textAlign: 'center',
   },
-  addCardIcon: { width: 68, height: 68, borderRadius: 22, backgroundColor: `${colors.maroon}14`, alignItems: 'center', justifyContent: 'center' },
-  addCardTitle: { fontSize: 22, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.3 },
-  addCardSub: { fontSize: 13, color: colors.textSecondary, textAlign: 'center', fontFamily: fonts.regular },
-  addCardPills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'center' },
-  addCardPill: { backgroundColor: '#FFF5ED', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 7, borderWidth: 2, borderColor: '#F0E0D0' },
-  addCardPillText: { fontSize: 11, color: colors.textSecondary, fontFamily: fonts.semiBold },
+  addCardIcon: { width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(115, 10, 10, 0.08)', alignItems: 'center', justifyContent: 'center' },
+  addCardTitle: { fontSize: 17, fontFamily: fonts.semiBold, color: colors.textPrimary, textAlign: 'center', letterSpacing: -0.2 },
   classImage: { ...StyleSheet.absoluteFill },
   classOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.46)' },
   heartBtn: { position: 'absolute', top: 20, right: 20, width: 38, height: 38, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.22)', alignItems: 'center', justifyContent: 'center', zIndex: 10 },
@@ -3090,6 +3304,39 @@ const styles = StyleSheet.create({
   modalSaveBtnText: { color: 'white', fontSize: 15, fontFamily: fonts.bold },
   joinHint: { marginTop: 8, fontSize: 12, color: colors.textSecondary, lineHeight: 18, fontFamily: fonts.regular },
   joinStatus: { marginTop: 8, fontSize: 12, fontFamily: fonts.bold, color: '#b91c1c' },
+  createCodeErrorText: { marginTop: 10, fontSize: 13, fontFamily: fonts.medium, color: '#dc2626', textAlign: 'center' },
+  duplicateBodyText: { fontSize: 14, fontFamily: fonts.regular, color: colors.textSecondary, lineHeight: 20, marginBottom: 14 },
+  duplicateList: { gap: 8 },
+  duplicateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: 'white',
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: '#F0E0D0',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    minHeight: 48,
+  },
+  duplicateRowBlock: { fontSize: 15, fontFamily: fonts.semiBold, color: colors.textPrimary, flex: 1, marginRight: 12 },
+  duplicateRowRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  duplicateRowCode: {
+    fontSize: 13,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    color: colors.textSecondary,
+  },
+  duplicateSecondaryBtn: {
+    marginTop: 14,
+    height: 48,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: colors.maroon,
+    backgroundColor: `${colors.maroon}0D`,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  duplicateSecondaryBtnText: { fontSize: 15, fontFamily: fonts.semiBold, color: colors.maroon },
   optionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8, marginBottom: 4 },
   optionChip: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 14, backgroundColor: '#FFF5ED', borderWidth: 2, borderColor: '#F0E0D0' },
   optionChipActive: { backgroundColor: colors.maroon, borderColor: colors.maroon },

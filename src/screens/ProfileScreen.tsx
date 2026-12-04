@@ -27,6 +27,7 @@ import { tap, success, warning, error as hapticError } from '../utils/haptics';
 
 import { supabase } from '../lib/supabase';
 import { uploadAvatar, deleteUserNotes } from '../lib/storage';
+import { appendUserSchools } from '../lib/schoolUtils';
 import type { UserData, ClassData, FriendData } from '../types';
 import { Session } from '@supabase/supabase-js';
 
@@ -300,22 +301,19 @@ export function ProfileScreen({
     }, []);
 
     const saveAddedSchools = useCallback(async () => {
-        const existing = userData.schools || [];
-        const nextSchools = [...existing];
-        for (const school of pendingSchools) {
-            if (school && !nextSchools.some((s) => s.toLowerCase() === school.toLowerCase())) {
-                nextSchools.push(school);
-            }
-        }
-        if (nextSchools.length === existing.length) {
+        const merged = appendUserSchools(
+            userData.schools || [],
+            pendingSchools,
+            userData.primarySchool
+        );
+        if (merged.addedCount === 0) {
             closeAddSchoolModal();
             return;
         }
-        const updates: Partial<UserData> = {
-            schools: nextSchools,
-            ...(userData.primarySchool ? {} : { primarySchool: nextSchools[0] || '' }),
-        };
-        await onUpdateProfile(updates);
+        await onUpdateProfile({
+            schools: merged.schools,
+            primarySchool: merged.primarySchool,
+        });
         success();
         setPendingSchools([]);
         setShowAddSchoolModal(false);
