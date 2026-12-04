@@ -136,4 +136,5 @@ export type Screen =
   | 'files'
   | 'scan'
   | 'friends'
+  | 'search'
   | 'school';

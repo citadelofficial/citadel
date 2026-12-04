@@ -30,6 +30,7 @@ import { CourseDetailScreen } from './src/screens/CourseDetailScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
 import { ScanScreen } from './src/screens/ScanScreen';
 import { FriendsScreen } from './src/screens/FriendsScreen';
+import { SearchScreen } from './src/screens/SearchScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
 import { PersonProfileScreen } from './src/screens/PersonProfileScreen';
 import { InfoPageScreen } from './src/screens/InfoPageScreen';
@@ -1879,6 +1880,10 @@ export default function App() {
                     openFriends();
                   }}
                   onFiles={() => openFiles()}
+                  onSearch={() => {
+                    setInitialFileId(null);
+                    navigateTo('search');
+                  }}
                   renderTabContent={(key) => {
                     if (key === 'home') {
                       const courseOpen = currentScreen === 'course-detail' && !!selectedClass;
@@ -1983,6 +1988,18 @@ export default function App() {
                           onTutorialNext={advanceTutorial}
                           onTutorialBack={retreatTutorial}
                           onTutorialSkip={endTutorial}
+                        />
+                      );
+                    }
+                    if (key === 'search') {
+                      return (
+                        <SearchScreen
+                          classes={classes}
+                          friends={activeFriends}
+                          currentUsername={userData.username}
+                          onCourseOpen={handleOpenCourse}
+                          onOpenFile={(classId, fileId) => openFiles(classId, fileId)}
+                          onPersonOpen={(person) => openPersonProfile(person)}
                         />
                       );
                     }

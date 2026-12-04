@@ -44,6 +44,7 @@ import { getAPCourseFramework } from '../data/apCourseFrameworks';
 import { resolveClassImage } from '../data/classImages';
 import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, generateClassSummary } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
+import { setActiveTask, updateActiveTask, clearActiveTask } from '../lib/activeTaskStore';
 import * as FileSystemLegacy from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import type { ClassData, FileData, SubUnitNote, UnitData, Quiz, QuizQuestion, QuizAttempt } from '../types';
@@ -572,57 +573,83 @@ export function CourseDetailScreen({
       ]);
 
     const startedAt = Date.now();
-    let result = await generateWithTimeout();
+    const noteCountLabel = `${subUnit.notes.length} ${subUnit.notes.length === 1 ? 'note' : 'notes'}`;
+    setActiveTask({
+      type: 'quiz',
+      title: `Building ${count}-question quiz`,
+      subtitle: `Reading ${noteCountLabel}`,
+      progress: 0.15,
+      onPress: () => setActiveSubUnitId(subUnit.id),
+    });
 
-    // Auto-retry once on timeout
-    if (!result.success && result.error === 'timeout') {
-      result = await generateWithTimeout();
-    }
-
-    if (result.success) {
-      if (Date.now() - startedAt >= 300) {
-        setFinishingQuizIds((prev) => [...prev, quizId]);
-        await new Promise((r) => setTimeout(r, 350));
-        setFinishingQuizIds((prev) => prev.filter((id) => id !== quizId));
+    const quizStageTimer = setInterval(() => {
+      const elapsed = Date.now() - startedAt;
+      if (elapsed > 4000) {
+        updateActiveTask({ subtitle: 'Formatting questions & hints', progress: 0.85 });
+      } else if (elapsed > 1800) {
+        updateActiveTask({ subtitle: 'Writing questions', progress: 0.55 });
       }
-      updateSelectedUnitDeferred((unit) => ({
-        ...unit,
-        subUnits: unit.subUnits.map((sub) => ({
-          ...sub,
-          quizzes: (sub.quizzes || []).map((q) =>
-            q.id === quizId
-              ? {
-                ...q,
-                title: result.title,
-                status: 'ready' as const,
-                questions: result.questions.length,
-                questionData: result.questions.map((rq) => ({
-                  question: rq.question,
-                  options: rq.options,
-                  correctIndex: rq.correctIndex,
-                  hint: rq.hint,
-                })),
-              }
-              : q
-          ),
-        })),
-      }));
-    } else {
-      error();
-      Alert.alert(
-        'Quiz Generation Failed',
-        result.error === 'timeout'
-          ? 'Quiz took too long to generate. Please try again.'
-          : (result.error || 'Please try again.'),
-      );
-      // Remove the failed quiz
-      updateSelectedUnitDeferred((unit) => ({
-        ...unit,
-        subUnits: unit.subUnits.map((sub) => ({
-          ...sub,
-          quizzes: (sub.quizzes || []).filter((q) => q.id !== quizId),
-        })),
-      }));
+    }, 800);
+
+    let result: Awaited<ReturnType<typeof generateWithTimeout>>;
+    try {
+      result = await generateWithTimeout();
+
+      // Auto-retry once on timeout
+      if (!result.success && result.error === 'timeout') {
+        updateActiveTask({ subtitle: 'Retrying quiz generation...', progress: 0.65 });
+        result = await generateWithTimeout();
+      }
+
+      if (result.success) {
+        updateActiveTask({ subtitle: 'Quiz ready!', progress: 1 });
+        if (Date.now() - startedAt >= 300) {
+          setFinishingQuizIds((prev) => [...prev, quizId]);
+          await new Promise((r) => setTimeout(r, 350));
+          setFinishingQuizIds((prev) => prev.filter((id) => id !== quizId));
+        }
+        updateSelectedUnitDeferred((unit) => ({
+          ...unit,
+          subUnits: unit.subUnits.map((sub) => ({
+            ...sub,
+            quizzes: (sub.quizzes || []).map((q) =>
+              q.id === quizId
+                ? {
+                  ...q,
+                  title: result.title,
+                  status: 'ready' as const,
+                  questions: result.questions.length,
+                  questionData: result.questions.map((rq) => ({
+                    question: rq.question,
+                    options: rq.options,
+                    correctIndex: rq.correctIndex,
+                    hint: rq.hint,
+                  })),
+                }
+                : q
+            ),
+          })),
+        }));
+      } else {
+        error();
+        Alert.alert(
+          'Quiz Generation Failed',
+          result.error === 'timeout'
+            ? 'Quiz took too long to generate. Please try again.'
+            : (result.error || 'Please try again.'),
+        );
+        // Remove the failed quiz
+        updateSelectedUnitDeferred((unit) => ({
+          ...unit,
+          subUnits: unit.subUnits.map((sub) => ({
+            ...sub,
+            quizzes: (sub.quizzes || []).filter((q) => q.id !== quizId),
+          })),
+        }));
+      }
+    } finally {
+      clearInterval(quizStageTimer);
+      clearActiveTask();
     }
   };
 
@@ -1172,6 +1199,13 @@ export function CourseDetailScreen({
     setAutoSortFinished(false);
     setAutoSortProgress({ current: 1, total: totalPages, phase: `Scanning note 1 of ${totalPages}...`, step: 0 });
     setAutoSortProcessing(true);
+    setActiveTask({
+      type: 'autosort',
+      title: `Sorting ${totalPages} ${totalPages === 1 ? 'note' : 'notes'}`,
+      subtitle: `Scanning note 1 of ${totalPages}...`,
+      progress: 0.08,
+      onPress: () => setShowAutoSortCapture(true),
+    });
     const startedAt = Date.now();
     const ocrResults: { title: string; content: string }[] = [];
     let succeeded = false;
@@ -1179,7 +1213,12 @@ export function CourseDetailScreen({
     try {
       // Phase 1: OCR each page individually
       for (let i = 0; i < autoSortPages.length; i++) {
-        setAutoSortProgress({ current: i + 1, total: totalPages, phase: `Scanning note ${i + 1} of ${totalPages}...`, step: 0 });
+        const phaseLabel = `Scanning note ${i + 1} of ${totalPages}...`;
+        setAutoSortProgress({ current: i + 1, total: totalPages, phase: phaseLabel, step: 0 });
+        updateActiveTask({
+          subtitle: phaseLabel,
+          progress: 0.1 + ((i + 0.5) / totalPages) * 0.55,
+        });
         const page = autoSortPages[i];
         const result = await extractTextFromImage(page.base64, page.mimeType);
         if (result.success) {
@@ -1194,6 +1233,7 @@ export function CourseDetailScreen({
 
       // Phase 2: Classify notes into units
       setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Sorting into units...', step: 1 });
+      updateActiveTask({ subtitle: 'Matching to units...', progress: 0.72 });
       const existingUnits = classData.units.map((u) => ({
         title: u.title,
         subUnits: u.subUnits.map((s) => ({ title: s.title })),
@@ -1212,6 +1252,7 @@ export function CourseDetailScreen({
 
       // Phase 3: Apply classifications
       setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Organizing notes...', step: 2 });
+      updateActiveTask({ subtitle: 'Placing each note...', progress: 0.9 });
 
       const updatedUnits = [...classData.units.map((u) => ({ ...u, subUnits: u.subUnits.map((s) => ({ ...s, notes: [...s.notes] })) }))];
       const newFiles: FileData[] = [];
@@ -1285,6 +1326,7 @@ export function CourseDetailScreen({
       onUpdateClass(updatedClass);
 
       if (Date.now() - startedAt >= 300) {
+        updateActiveTask({ subtitle: 'Done!', progress: 1 });
         setAutoSortFinished(true);
         await new Promise((r) => setTimeout(r, 350));
       }
@@ -1300,6 +1342,7 @@ export function CourseDetailScreen({
         [{ text: 'OK', onPress: () => setShowAutoSortCapture(true) }]
       );
     } finally {
+      clearActiveTask();
       setAutoSortProcessing(false);
       setAutoSortFinished(false);
       if (!succeeded) {
@@ -1962,18 +2005,40 @@ export function CourseDetailScreen({
     setMergeFinished(false);
     setIsMerging(true);
     const startedAt = Date.now();
+    setActiveTask({
+      type: 'merge',
+      title: `Merging ${chosen.length} notes`,
+      subtitle: `Reading ${chosen.length} notes...`,
+      progress: 0.15,
+      onPress: () => setShowMergeModal(true),
+    });
+    const mergeStageTimer = setInterval(() => {
+      const elapsed = Date.now() - startedAt;
+      if (elapsed > 3600) {
+        updateActiveTask({ subtitle: 'Writing one clean version...', progress: 0.85 });
+      } else if (elapsed > 2200) {
+        updateActiveTask({ subtitle: 'Keeping every unique detail...', progress: 0.65 });
+      } else if (elapsed > 1000) {
+        updateActiveTask({ subtitle: 'Finding what overlaps...', progress: 0.4 });
+      }
+    }, 700);
     let result: { success: boolean; title: string; content: string };
     try {
       result = await mergeNotesWithAI(
         chosen.map((n) => ({ title: n.title, content: n.content, author: n.author }))
       );
-      if (result.success && Date.now() - startedAt >= 300) {
-        setMergeFinished(true);
-        await new Promise((r) => setTimeout(r, 350));
+      if (result.success) {
+        updateActiveTask({ subtitle: 'Done!', progress: 1 });
+        if (Date.now() - startedAt >= 300) {
+          setMergeFinished(true);
+          await new Promise((r) => setTimeout(r, 350));
+        }
       }
     } catch {
       result = { success: false, title: 'Merged Study Guide', content: 'Merge failed. Try again.' };
     } finally {
+      clearInterval(mergeStageTimer);
+      clearActiveTask();
       setIsMerging(false);
       setMergeFinished(false);
     }

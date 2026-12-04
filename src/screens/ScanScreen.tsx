@@ -30,6 +30,7 @@ import { colors, fonts } from '../theme';
 import type { ClassData, FileData, UnitData, UserData } from '../types';
 import { extractTextFromImage, extractTextFromMultipleImages, classifyNotesIntoUnits } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
+import { setActiveTask, updateActiveTask, clearActiveTask } from '../lib/activeTaskStore';
 import {
   claimNewClassCode,
   findExistingClasses,
@@ -584,13 +585,24 @@ export function ScanScreen({
     setAutoSortFinished(false);
     setAutoSortProgress({ current: 1, total: totalPages, phase: `Scanning note 1 of ${totalPages}...`, step: 0 });
     setAutoSortProcessing(true);
+    setActiveTask({
+      type: 'autosort',
+      title: `Sorting ${totalPages} ${totalPages === 1 ? 'note' : 'notes'}`,
+      subtitle: `Scanning note 1 of ${totalPages}...`,
+      progress: 0.08,
+    });
     const startedAt = Date.now();
     const ocrResults: { title: string; content: string }[] = [];
 
     try {
       // Phase 1: OCR each page individually
       for (let i = 0; i < scannedPages.length; i++) {
-        setAutoSortProgress({ current: i + 1, total: totalPages, phase: `Scanning note ${i + 1} of ${totalPages}...`, step: 0 });
+        const phaseLabel = `Scanning note ${i + 1} of ${totalPages}...`;
+        setAutoSortProgress({ current: i + 1, total: totalPages, phase: phaseLabel, step: 0 });
+        updateActiveTask({
+          subtitle: phaseLabel,
+          progress: 0.1 + ((i + 0.5) / totalPages) * 0.55,
+        });
         const page = scannedPages[i];
         const result = await extractTextFromImage(page.base64, page.mimeType);
         if (result.success) {
@@ -606,6 +618,7 @@ export function ScanScreen({
 
       // Phase 2: Classify notes into units
       setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Sorting into units...', step: 1 });
+      updateActiveTask({ subtitle: 'Matching to units...', progress: 0.72 });
       const existingUnits = targetClass.units.map((u) => ({
         title: u.title,
         subUnits: u.subUnits.map((s) => ({ title: s.title })),
@@ -621,6 +634,7 @@ export function ScanScreen({
 
       // Phase 3: Apply classifications - build updated units and files
       setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Organizing notes...', step: 2 });
+      updateActiveTask({ subtitle: 'Placing each note...', progress: 0.9 });
       
       const updatedUnits = [...targetClass.units];
       const newFiles: FileData[] = [];
@@ -713,6 +727,7 @@ export function ScanScreen({
       }
 
       if (Date.now() - startedAt >= 300) {
+        updateActiveTask({ subtitle: 'Done!', progress: 1 });
         setAutoSortFinished(true);
         await new Promise((r) => setTimeout(r, 350));
       }
@@ -726,6 +741,7 @@ export function ScanScreen({
       hapticError();
       Alert.alert('Error', 'An error occurred during auto-sort. Please try again.');
     } finally {
+      clearActiveTask();
       setAutoSortProcessing(false);
       setAutoSortFinished(false);
     }
