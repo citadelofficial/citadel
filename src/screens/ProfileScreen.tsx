@@ -145,12 +145,22 @@ export function ProfileScreen({
             setUploadingAvatar(false);
 
             if (publicUrl) {
-                onUpdateProfile({ profilePicture: publicUrl });
+                try {
+                    await onUpdateProfile({ profilePicture: publicUrl });
+                } catch (err: any) {
+                    hapticError();
+                    Alert.alert('Couldn’t Save Photo', err?.message || 'Please try again.');
+                }
             } else {
                 Alert.alert('Upload Failed', 'There was an error uploading your profile picture.');
             }
         } else {
-            onUpdateProfile({ profilePicture: uri });
+            try {
+                await onUpdateProfile({ profilePicture: uri });
+            } catch (err: any) {
+                hapticError();
+                Alert.alert('Couldn’t Save Photo', err?.message || 'Please try again.');
+            }
         }
     };
 
@@ -247,8 +257,14 @@ export function ProfileScreen({
             if (field === 'username') updates.username = editUsername.trim().toLowerCase();
             if (field === 'grade') updates.grade = editGrade.trim();
 
-            setEditingField(null);
-            await onUpdateProfile(updates);
+            try {
+                await onUpdateProfile(updates);
+                setEditingField(null);
+            } catch (err: any) {
+                hapticError();
+                Alert.alert('Couldn’t Save Changes', err?.message || 'Please try again.');
+                return;
+            }
         }
 
         // Save button fold-in: scale pop + rotation
@@ -310,13 +326,18 @@ export function ProfileScreen({
             closeAddSchoolModal();
             return;
         }
-        await onUpdateProfile({
-            schools: merged.schools,
-            primarySchool: merged.primarySchool,
-        });
-        success();
-        setPendingSchools([]);
-        setShowAddSchoolModal(false);
+        try {
+            await onUpdateProfile({
+                schools: merged.schools,
+                primarySchool: merged.primarySchool,
+            });
+            success();
+            setPendingSchools([]);
+            setShowAddSchoolModal(false);
+        } catch (err: any) {
+            hapticError();
+            Alert.alert('Couldn’t Update Schools', err?.message || 'Please try again.');
+        }
     }, [userData.schools, userData.primarySchool, pendingSchools, onUpdateProfile, closeAddSchoolModal]);
 
     const saveSpinInterp = saveRotation.interpolate({
@@ -622,12 +643,18 @@ export function ProfileScreen({
                                                     onLongPress={() => {
                                                         const isOnlySchool = userData.schools.length <= 1;
                                                         tap('medium');
-                                                        const setAsPrimary = () =>
-                                                            onUpdateProfile({
-                                                                primarySchool: s,
-                                                                schools: [s, ...userData.schools.filter((x) => x !== s)],
-                                                            });
-                                                        const removeSchool = () => {
+                                                        const setAsPrimary = async () => {
+                                                            try {
+                                                                await onUpdateProfile({
+                                                                    primarySchool: s,
+                                                                    schools: [s, ...userData.schools.filter((x) => x !== s)],
+                                                                });
+                                                            } catch (err: any) {
+                                                                hapticError();
+                                                                Alert.alert('Couldn’t Update Schools', err?.message || 'Please try again.');
+                                                            }
+                                                        };
+                                                        const removeSchool = async () => {
                                                             const remaining = userData.schools.filter((x) => x !== s);
                                                             if (remaining.length === 0) return;
                                                             const nextPrimary =
@@ -636,10 +663,15 @@ export function ProfileScreen({
                                                                     : userData.primarySchool && remaining.includes(userData.primarySchool)
                                                                     ? userData.primarySchool
                                                                     : remaining[0];
-                                                            onUpdateProfile({
-                                                                schools: remaining,
-                                                                primarySchool: nextPrimary,
-                                                            });
+                                                            try {
+                                                                await onUpdateProfile({
+                                                                    schools: remaining,
+                                                                    primarySchool: nextPrimary,
+                                                                });
+                                                            } catch (err: any) {
+                                                                hapticError();
+                                                                Alert.alert('Couldn’t Update Schools', err?.message || 'Please try again.');
+                                                            }
                                                         };
 
                                                         if (Platform.OS === 'ios') {
