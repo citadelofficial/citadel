@@ -18,6 +18,8 @@ interface EdgeSwipeBackProps {
   children: React.ReactNode;
 }
 
+export const EDGE_HIT_WIDTH = 44;
+
 const SPRING_CONFIG = {
   stiffness: 320,
   damping: 34,
@@ -77,13 +79,14 @@ export function EdgeSwipeBack({
     PanResponder.create({
       onStartShouldSetPanResponderCapture: (evt) => {
         edgeStartedRef.current =
-          latestRef.current.enabled && evt.nativeEvent.pageX <= 24;
+          latestRef.current.enabled && evt.nativeEvent.pageX <= EDGE_HIT_WIDTH;
         didCommitRef.current = false;
         return false;
       },
-      onMoveShouldSetPanResponderCapture: (_evt, gs) => {
+      onMoveShouldSetPanResponder: (_evt, gs) => {
         if (!latestRef.current.enabled || !edgeStartedRef.current) return false;
-        return gs.dx > 6 && Math.abs(gs.dx) > Math.abs(gs.dy);
+        if (gs.numberActiveTouches > 1) return false;
+        return gs.dx > 10 && Math.abs(gs.dx) > Math.abs(gs.dy) * 1.5;
       },
       onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_evt, gs) => {
@@ -99,7 +102,7 @@ export function EdgeSwipeBack({
           }
           return;
         }
-        animValue.setValue(Math.max(0, gs.dx - 6));
+        animValue.setValue(Math.max(0, gs.dx - 10));
       },
       onPanResponderRelease: (_evt, gs) => {
         edgeStartedRef.current = false;
