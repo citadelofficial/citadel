@@ -19,11 +19,9 @@ import {
   Platform,
   ActionSheetIOS,
   AccessibilityInfo,
-  Pressable,
   useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { SymbolView } from 'expo-symbols';
 import { BlurView } from 'expo-blur';
 import { GlassView } from 'expo-glass-effect';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -48,10 +46,10 @@ import { getAPCourseFramework } from '../data/apCourseFrameworks';
 import { resolveClassImage } from '../data/classImages';
 import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, generateClassSummary } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
-import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding, useActiveTask } from '../lib/activeTaskStore';
+import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding } from '../lib/activeTaskStore';
 import * as FileSystemLegacy from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import type { ClassData, FileData, SubUnit, SubUnitNote, UnitData, Quiz, QuizQuestion, QuizAttempt } from '../types';
+import type { ClassData, FileData, SubUnitNote, UnitData, Quiz, QuizQuestion, QuizAttempt } from '../types';
 
 interface Props {
   classData: ClassData;
@@ -90,90 +88,6 @@ function formatToday() {
   return `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}/${now.getFullYear()}`;
 }
 
-function stripMarkdownForPreview(text: string): string {
-  if (!text) return '';
-  return text
-    .replace(/```[\s\S]*?```/g, (m) => m.replace(/```/g, ' '))
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-    .replace(/^\s*>\s?/gm, '')
-    .replace(/^\s*(?:[-*+•]|\d+\.)\s+/gm, '')
-    .replace(/(\*\*|__|~~|\*|_|`)/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function formatRelativeNoteDate(rawDate: string): string {
-  const trimmed = (rawDate || '').trim();
-  if (!trimmed) return '';
-  let parsed: Date | null = null;
-  const slashMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (slashMatch) {
-    parsed = new Date(Number(slashMatch[3]), Number(slashMatch[1]) - 1, Number(slashMatch[2]));
-  } else {
-    const attempt = new Date(trimmed);
-    if (!Number.isNaN(attempt.getTime())) parsed = attempt;
-  }
-  if (!parsed || Number.isNaN(parsed.getTime())) return trimmed;
-
-  const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const noteStart = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()).getTime();
-  const diffDays = Math.round((todayStart - noteStart) / 86_400_000);
-
-  if (diffDays === 0) return 'Today';
-  if (diffDays === 1) return 'Yesterday';
-  if (diffDays > 1 && diffDays < 7) {
-    return parsed.toLocaleDateString('en-US', { weekday: 'long' });
-  }
-  if (parsed.getFullYear() === now.getFullYear()) {
-    return parsed.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  }
-  return parsed.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-}
-
-function isCurrentUserAuthor(author: string | undefined, currentUserName?: string): boolean {
-  const normalizedAuthor = (author || '').trim().toLowerCase();
-  if (!normalizedAuthor || normalizedAuthor === 'you') return true;
-  const normalizedUser = (currentUserName || '').trim().toLowerCase();
-  return normalizedUser.length > 0 && normalizedAuthor === normalizedUser;
-}
-
-function CollapsibleChevron({ collapsed, reduceMotion }: { collapsed: boolean; reduceMotion: boolean }) {
-  const rot = useRef(new Animated.Value(collapsed ? 0 : 1)).current;
-
-  useEffect(() => {
-    if (reduceMotion) {
-      rot.setValue(collapsed ? 0 : 1);
-    } else {
-      Animated.timing(rot, {
-        toValue: collapsed ? 0 : 1,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }).start();
-    }
-  }, [collapsed, reduceMotion, rot]);
-
-  const rotate = rot.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '90deg'],
-  });
-
-  return (
-    <Animated.View style={{ transform: [{ rotate }] }}>
-      <SymbolView
-        name="chevron.right"
-        size={13}
-        weight="semibold"
-        tintColor="#6b6460"
-        fallback={<Ionicons name="chevron-forward" size={14} color="#6b6460" />}
-      />
-    </Animated.View>
-  );
-}
-
 export function CourseDetailScreen({
   classData,
   onBack,
@@ -195,8 +109,7 @@ export function CourseDetailScreen({
   onTutorialSkip = () => { },
 }: Props) {
   const insets = useSafeAreaInsets();
-  const { tabBarHeight, bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
-  const activeTask = useActiveTask();
+  const { bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
   const { width: windowWidth } = useWindowDimensions();
   const screenWidth = windowWidth > 0 ? windowWidth : Dimensions.get('window').width;
   const scrollY = useRef(new Animated.Value(0)).current;
@@ -495,17 +408,12 @@ export function CourseDetailScreen({
   const isMergingRef = useRef(false);
   const autoSortProcessingRef = useRef(false);
   const showAutoSortCaptureRef = useRef(false);
-  const [activeNote, setActiveNote] = useState<{ note: SubUnitNote; sectionTitle: string; subUnitId?: string } | null>(null);
+  const [activeNote, setActiveNote] = useState<{ note: SubUnitNote; sectionTitle: string } | null>(null);
   const [noteActionStatus, setNoteActionStatus] = useState('');
-  // Edit / Rename / Move / Select note state
+  // Edit note state
   const [isEditingNote, setIsEditingNote] = useState(false);
   const [editNoteTitle, setEditNoteTitle] = useState('');
   const [editNoteContent, setEditNoteContent] = useState('');
-  const [renameNoteTarget, setRenameNoteTarget] = useState<{ note: SubUnitNote; subUnitId: string } | null>(null);
-  const [renameDraftTitle, setRenameDraftTitle] = useState('');
-  const [moveNoteTarget, setMoveNoteTarget] = useState<{ note: SubUnitNote; fromSubUnitId: string; fromUnitId: number } | null>(null);
-  const [selectMode, setSelectMode] = useState(false);
-  const [selectedNoteIds, setSelectedNoteIds] = useState<number[]>([]);
   // Pending scan target — when user taps "Scan Now" from add-note
   const [pendingScanTarget, setPendingScanTarget] = useState<{ unitId: number; subUnitId: string } | null>(null);
   const [collapsedUnits, setCollapsedUnits] = useState<Set<number>>(new Set());
@@ -2387,8 +2295,8 @@ export function CourseDetailScreen({
     });
   };
 
-  const openNoteModal = (note: SubUnitNote, sectionTitle: string, subUnitId?: string) => {
-    setActiveNote({ note, sectionTitle, subUnitId });
+  const openNoteModal = (note: SubUnitNote, sectionTitle: string) => {
+    setActiveNote({ note, sectionTitle });
     setNoteActionStatus('');
     setIsEditingNote(false);
   };
@@ -2400,385 +2308,12 @@ export function CourseDetailScreen({
     setActiveNote(null);
     setIsEditingNote(false);
   };
-
-  const shareSingleNote = async (note: SubUnitNote) => {
-    await Share.share({
-      title: note.title,
-      message: `${note.title}\n${note.author} • ${note.date}\n\n${note.content}`,
-    });
-  };
-
   const shareActiveNote = async () => {
     if (!activeNote) return;
-    await shareSingleNote(activeNote.note);
-  };
-
-  const openRenameNote = (note: SubUnitNote, subUnitId: string) => {
-    setRenameNoteTarget({ note, subUnitId });
-    setRenameDraftTitle(note.title);
-  };
-
-  const saveRenamedNote = () => {
-    if (!renameNoteTarget || !selectedUnit) return;
-    const trimmed = renameDraftTitle.trim();
-    if (!trimmed) return;
-    const { note: targetNote, subUnitId } = renameNoteTarget;
-
-    updateSelectedUnit((unit) => ({
-      ...unit,
-      subUnits: unit.subUnits.map((sub) =>
-        sub.id === subUnitId
-          ? {
-            ...sub,
-            notes: sub.notes.map((n) => (n.id === targetNote.id ? { ...n, title: trimmed } : n)),
-          }
-          : sub
-      ),
-    }));
-
-    if (activeNote && activeNote.note.id === targetNote.id) {
-      setActiveNote({
-        ...activeNote,
-        note: { ...activeNote.note, title: trimmed },
-      });
-    }
-    success();
-    setRenameNoteTarget(null);
-    setRenameDraftTitle('');
-  };
-
-  const openMoveNote = (note: SubUnitNote, fromSubUnitId: string, fromUnitId: number) => {
-    setMoveNoteTarget({ note, fromSubUnitId, fromUnitId });
-  };
-
-  const moveNoteToDestination = (targetUnitId: number, targetSubUnitId: string, targetSectionTitle: string) => {
-    if (!moveNoteTarget) return;
-    const { note, fromSubUnitId, fromUnitId } = moveNoteTarget;
-    if (targetUnitId === fromUnitId && targetSubUnitId === fromSubUnitId) {
-      setMoveNoteTarget(null);
-      return;
-    }
-
-    const latest = classDataRef.current;
-    const updatedUnits = latest.units.map((u) => {
-      let nextSubUnits = u.subUnits;
-      if (u.id === fromUnitId) {
-        nextSubUnits = nextSubUnits.map((sub) =>
-          sub.id === fromSubUnitId
-            ? { ...sub, notes: sub.notes.filter((n) => n.id !== note.id) }
-            : sub
-        );
-      }
-      if (u.id === targetUnitId) {
-        nextSubUnits = nextSubUnits.map((sub) =>
-          sub.id === targetSubUnitId
-            ? { ...sub, notes: [...sub.notes, note] }
-            : sub
-        );
-      }
-      return { ...u, subUnits: nextSubUnits };
+    await Share.share({
+      title: activeNote.note.title,
+      message: `${activeNote.note.title}\n${activeNote.note.author} • ${activeNote.note.date}\n\n${activeNote.note.content}`,
     });
-
-    onUpdateClass({ ...latest, units: updatedUnits });
-    if (selectedUnit) {
-      const refreshedSelected = updatedUnits.find((u) => u.id === selectedUnit.id);
-      if (refreshedSelected) setSelectedUnit(refreshedSelected);
-    }
-    if (activeNote && activeNote.note.id === note.id) {
-      if (selectedUnit && targetUnitId !== selectedUnit.id) {
-        setActiveNote(null);
-      } else {
-        setActiveNote({
-          ...activeNote,
-          sectionTitle: targetSectionTitle,
-          subUnitId: targetSubUnitId,
-        });
-      }
-    }
-    success();
-    setMoveNoteTarget(null);
-  };
-
-  const confirmDeleteSingleNote = (noteToDelete: SubUnitNote) => {
-    warning();
-    Alert.alert(
-      'Delete Note',
-      `Are you sure you want to delete "${noteToDelete.title}"? This cannot be undone.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            updateSelectedUnit((unit) => ({
-              ...unit,
-              subUnits: unit.subUnits.map((sub) => ({
-                ...sub,
-                notes: sub.notes.filter((note) => note.id !== noteToDelete.id),
-              })),
-            }));
-            if (activeNote && activeNote.note.id === noteToDelete.id) {
-              setActiveNote(null);
-            }
-          },
-        },
-      ]
-    );
-  };
-
-  const openNoteContextMenu = (note: SubUnitNote, subUnit: SubUnit) => {
-    if (!selectedUnit) return;
-    tap('medium');
-    const isOwn = isCurrentUserAuthor(note.author, userName);
-    if (Platform.OS === 'ios') {
-      const options = isOwn
-        ? ['Open', 'Rename', 'Share', 'Delete', 'Cancel']
-        : ['Open', 'Share', 'Cancel'];
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          title: note.title,
-          options,
-          destructiveButtonIndex: isOwn ? 3 : undefined,
-          cancelButtonIndex: isOwn ? 4 : 2,
-        },
-        (idx) => {
-          if (isOwn) {
-            if (idx === 0) openNoteModal(note, subUnit.title, subUnit.id);
-            else if (idx === 1) openRenameNote(note, subUnit.id);
-            else if (idx === 2) shareSingleNote(note);
-            else if (idx === 3) confirmDeleteSingleNote(note);
-          } else {
-            if (idx === 0) openNoteModal(note, subUnit.title, subUnit.id);
-            else if (idx === 1) shareSingleNote(note);
-          }
-        }
-      );
-    } else {
-      const buttons = isOwn
-        ? [
-            { text: 'Open', onPress: () => openNoteModal(note, subUnit.title, subUnit.id) },
-            { text: 'Rename', onPress: () => openRenameNote(note, subUnit.id) },
-            { text: 'Share', onPress: () => shareSingleNote(note) },
-            { text: 'Delete', style: 'destructive' as const, onPress: () => confirmDeleteSingleNote(note) },
-            { text: 'Cancel', style: 'cancel' as const },
-          ]
-        : [
-            { text: 'Open', onPress: () => openNoteModal(note, subUnit.title, subUnit.id) },
-            { text: 'Share', onPress: () => shareSingleNote(note) },
-            { text: 'Cancel', style: 'cancel' as const },
-          ];
-      Alert.alert(note.title, undefined, buttons);
-    }
-  };
-
-  const openSectionMenu = (subUnit: SubUnit) => {
-    select();
-    const enterSelectMode = () => {
-      setSelectMode(true);
-      setSelectedNoteIds([]);
-    };
-    if (Platform.OS === 'ios') {
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          title: subUnit.title,
-          options: ['Merge Notes', 'Make Quiz', 'Select Notes', 'Cancel'],
-          cancelButtonIndex: 3,
-        },
-        (idx) => {
-          if (idx === 0) {
-            if (subUnit.notes.length < 2) {
-              Alert.alert('Need More Notes', 'Add at least 2 notes in this section to merge.');
-            } else {
-              openMergeNotesModal(subUnit.id);
-            }
-          } else if (idx === 1) {
-            setActiveSubUnitId(subUnit.id);
-            setQuizTitle('');
-            setShowAddQuiz(true);
-          } else if (idx === 2) {
-            enterSelectMode();
-          }
-        }
-      );
-    } else {
-      Alert.alert(subUnit.title, undefined, [
-        {
-          text: 'Merge Notes',
-          onPress: () => {
-            if (subUnit.notes.length < 2) {
-              Alert.alert('Need More Notes', 'Add at least 2 notes in this section to merge.');
-            } else {
-              openMergeNotesModal(subUnit.id);
-            }
-          },
-        },
-        {
-          text: 'Make Quiz',
-          onPress: () => {
-            setActiveSubUnitId(subUnit.id);
-            setQuizTitle('');
-            setShowAddQuiz(true);
-          },
-        },
-        { text: 'Select Notes', onPress: enterSelectMode },
-        { text: 'Cancel', style: 'cancel' },
-      ]);
-    }
-  };
-
-  const exitSelectMode = () => {
-    setSelectMode(false);
-    setSelectedNoteIds([]);
-  };
-
-  const toggleSelectNote = (noteId: number) => {
-    select();
-    setSelectedNoteIds((prev) =>
-      prev.includes(noteId) ? prev.filter((id) => id !== noteId) : [...prev, noteId]
-    );
-  };
-
-  const getSelectedNotesWithSubUnit = () => {
-    if (!selectedUnit) return { notes: [] as SubUnitNote[], primarySubUnitId: null as string | null };
-    const selectedSet = new Set(selectedNoteIds);
-    const notes: SubUnitNote[] = [];
-    let primarySubUnitId: string | null = null;
-    for (const sub of selectedUnit.subUnits) {
-      for (const note of sub.notes) {
-        if (selectedSet.has(note.id)) {
-          notes.push(note);
-          if (!primarySubUnitId) primarySubUnitId = sub.id;
-        }
-      }
-    }
-    return { notes, primarySubUnitId };
-  };
-
-  const deleteSelectedNotesFromSelection = () => {
-    if (!selectedUnit || selectedNoteIds.length === 0) return;
-    warning();
-    const count = selectedNoteIds.length;
-    Alert.alert(
-      `Delete ${count} ${count === 1 ? 'Note' : 'Notes'}`,
-      'This cannot be undone.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            const selectedSet = new Set(selectedNoteIds);
-            updateSelectedUnit((unit) => ({
-              ...unit,
-              subUnits: unit.subUnits.map((sub) => ({
-                ...sub,
-                notes: sub.notes.filter((n) => !selectedSet.has(n.id)),
-              })),
-            }));
-            exitSelectMode();
-          },
-        },
-      ]
-    );
-  };
-
-  const mergeFromSelection = async () => {
-    const { notes: chosen, primarySubUnitId } = getSelectedNotesWithSubUnit();
-    if (!selectedUnit || !primarySubUnitId || chosen.length < 2) return;
-    exitSelectMode();
-    if (requireAIConsent) {
-      const ok = await requireAIConsent('Smart Merge');
-      if (!ok) return;
-    }
-    setActiveSubUnitId(primarySubUnitId);
-    setSelectedMergeNoteIds(chosen.map((n) => n.id));
-    setMergingNoteCount(chosen.length);
-    setMergeFinished(false);
-    isMergingRef.current = true;
-    setIsMerging(true);
-    setShowMergeModal(true);
-    const startedAt = Date.now();
-    setActiveTask({
-      type: 'merge',
-      title: `Merging ${chosen.length} notes`,
-      subtitle: `Reading ${chosen.length} notes...`,
-      progress: 0.15,
-      onPress: () => {
-        if (isMergingRef.current) setShowMergeModal(true);
-      },
-    });
-    const mergeStageTimer = setInterval(() => {
-      const elapsed = Date.now() - startedAt;
-      if (elapsed > 3600) updateActiveTask({ subtitle: 'Writing one clean version...', progress: 0.85 });
-      else if (elapsed > 2200) updateActiveTask({ subtitle: 'Keeping every unique detail...', progress: 0.65 });
-      else if (elapsed > 1000) updateActiveTask({ subtitle: 'Finding what overlaps...', progress: 0.4 });
-    }, 700);
-    let result: { success: boolean; title: string; content: string };
-    try {
-      result = await mergeNotesWithAI(chosen.map((n) => ({ title: n.title, content: n.content, author: n.author })));
-      if (result.success) {
-        updateActiveTask({ subtitle: 'Done!', progress: 1, onPress: undefined });
-        if (Date.now() - startedAt >= 300) {
-          setMergeFinished(true);
-          await new Promise((r) => setTimeout(r, 350));
-        }
-      }
-    } catch {
-      result = { success: false, title: 'Merged Study Guide', content: 'Merge failed. Try again.' };
-    } finally {
-      clearInterval(mergeStageTimer);
-      isMergingRef.current = false;
-      setIsMerging(false);
-      setMergeFinished(false);
-    }
-
-    if (!result.success) {
-      pendingMergedResultRef.current = null;
-      clearActiveTask();
-      setShowMergeModal(false);
-      setNoteActionStatus(result.content);
-      setTimeout(() => setNoteActionStatus(''), 2500);
-      return;
-    }
-
-    updateSelectedUnit((unit) => ({
-      ...unit,
-      subUnits: unit.subUnits.map((s) =>
-        s.id !== primarySubUnitId
-          ? s
-          : {
-            ...s,
-            notes: [
-              ...s.notes,
-              {
-                id: Date.now(),
-                title: result.title,
-                author: 'Citadel AI',
-                date: formatToday(),
-                pages: 1,
-                content: result.content,
-              },
-            ],
-          }
-      ),
-    }));
-
-    success();
-    pendingMergedResultRef.current = { title: result.title, content: result.content };
-    setShowMergeModal(false);
-    if (mergeDismissTimerRef.current) clearTimeout(mergeDismissTimerRef.current);
-    mergeDismissTimerRef.current = setTimeout(() => {
-      flushPendingMergeViewer();
-    }, 400);
-  };
-
-  const quizFromSelection = () => {
-    const { primarySubUnitId } = getSelectedNotesWithSubUnit();
-    if (!primarySubUnitId) return;
-    exitSelectMode();
-    setActiveSubUnitId(primarySubUnitId);
-    setQuizTitle('');
-    setShowAddQuiz(true);
   };
 
   const downloadActiveNote = async () => {
@@ -2840,7 +2375,28 @@ export function CourseDetailScreen({
 
   const deleteNote = () => {
     if (!activeNote || !selectedUnit) return;
-    confirmDeleteSingleNote(activeNote.note);
+    warning();
+    Alert.alert(
+      'Delete Note',
+      `Are you sure you want to delete "${activeNote.note.title}"? This cannot be undone.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            updateSelectedUnit((unit) => ({
+              ...unit,
+              subUnits: unit.subUnits.map((sub) => ({
+                ...sub,
+                notes: sub.notes.filter((note) => note.id !== activeNote.note.id),
+              })),
+            }));
+            setActiveNote(null);
+          },
+        },
+      ]
+    );
   };
 
   const handleReportActiveNote = () => {
@@ -2926,8 +2482,6 @@ export function CourseDetailScreen({
     !showAutoSortCapture &&
     !autoSortProcessing &&
     !autoSortResults &&
-    !renameNoteTarget &&
-    !moveNoteTarget &&
     !pickingImage;
 
   const prevHasUnitRef = useRef(false);
@@ -2956,23 +2510,18 @@ export function CourseDetailScreen({
     if (!selectedUnit) return null;
     const mergeCandidates = selectedUnit.subUnits.find((sub) => sub.id === activeSubUnitId)?.notes || [];
 
-    const unitBottomPadding = bottomPadding + (selectMode ? 76 : 0);
-    const unitScrollIndicatorInsets = { bottom: scrollIndicatorInsets.bottom + (selectMode ? 76 : 0) };
-    const selectBarBottom = Math.max(tabBarHeight, insets.bottom + 49) + (activeTask ? 56 : 0) + 10;
-    const selectedCount = selectedNoteIds.length;
-
     return (
       <EdgeSwipeBack
-        onBack={() => { exitSelectMode(); setSelectedUnit(null); }}
+        onBack={() => setSelectedUnit(null)}
         progress={unitBackX}
         enabled={edgeSwipeEnabled}
       >
-        <View collapsable={false} style={styles.unitContainer}>
+        <View collapsable={false} style={styles.container}>
         <Animated.ScrollView
           style={styles.scroll}
-          contentContainerStyle={[styles.scrollContent, { paddingBottom: unitBottomPadding }]}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPadding }]}
           contentInsetAdjustmentBehavior="automatic"
-          scrollIndicatorInsets={unitScrollIndicatorInsets}
+          scrollIndicatorInsets={scrollIndicatorInsets}
           onScroll={Animated.event(
             [{ nativeEvent: { contentOffset: { y: unitScrollY } } }],
             { useNativeDriver: true }
@@ -2981,8 +2530,8 @@ export function CourseDetailScreen({
         >
           <View style={[styles.unitHeader, { paddingTop: insets.top + 8 }]}>
             <View style={styles.unitHeaderText}>
-              <Text style={styles.unitTitle} allowFontScaling>{selectedUnit.title}</Text>
-              <Text style={styles.unitMeta} allowFontScaling>{classData.title}</Text>
+              <Text style={styles.unitTitle}>{selectedUnit.title}</Text>
+              <Text style={styles.unitMeta}>{classData.title}</Text>
             </View>
           </View>
 
@@ -3000,10 +2549,10 @@ export function CourseDetailScreen({
         )}
 
           <View style={styles.unitOverviewCard}>
-            <Text style={styles.unitOverviewTitle} allowFontScaling>Unit Progress</Text>
+            <Text style={styles.unitOverviewTitle}>Unit Progress</Text>
             <View style={styles.progressRow}>
-              <Text style={[styles.progressValue, { color: classAccent }]} allowFontScaling>{Math.round(selectedUnitProgress * 100)}%</Text>
-              <Text style={styles.progressSub} allowFontScaling>
+              <Text style={[styles.progressValue, { color: classAccent }]}>{Math.round(selectedUnitProgress * 100)}%</Text>
+              <Text style={styles.progressSub}>
                 {selectedUnitCompletedSections}/{selectedUnitTotalSections} sections complete
               </Text>
             </View>
@@ -3014,59 +2563,82 @@ export function CourseDetailScreen({
             <View style={styles.unitStatsRow}>
               <View style={styles.unitStatCard}>
                 <Ionicons name="document-text" size={16} color={classAccent} />
-                <Text style={styles.unitStatValue} allowFontScaling>{selectedUnit.subUnits.reduce((a, s) => a + s.notes.length, 0)}</Text>
-                <Text style={styles.unitStatLabel} allowFontScaling>Notes</Text>
+                <Text style={styles.unitStatValue}>{selectedUnit.subUnits.reduce((a, s) => a + s.notes.length, 0)}</Text>
+                <Text style={styles.unitStatLabel}>Notes</Text>
               </View>
               <View style={styles.unitStatCard}>
                 <Ionicons name="people" size={16} color={classAccent} />
-                <Text style={styles.unitStatValue} allowFontScaling>{selectedUnit.collaborators}</Text>
-                <Text style={styles.unitStatLabel} allowFontScaling>Collaborators</Text>
+                <Text style={styles.unitStatValue}>{selectedUnit.collaborators}</Text>
+                <Text style={styles.unitStatLabel}>Collaborators</Text>
               </View>
               <View style={styles.unitStatCard}>
                 <Ionicons name="calendar" size={16} color={classAccent} />
-                <Text style={styles.unitStatValue} allowFontScaling>{selectedUnit.daysLeft}</Text>
-                <Text style={styles.unitStatLabel} allowFontScaling>Days Left</Text>
+                <Text style={styles.unitStatValue}>{selectedUnit.daysLeft}</Text>
+                <Text style={styles.unitStatLabel}>Days Left</Text>
               </View>
             </View>
           </View>
 
-          <View style={styles.unitSectionsList}>
+          <View style={styles.sectionHeaderStack}>
+            <Text style={styles.sectionTitle}>Sections</Text>
+            <Text style={styles.sectionSub}>Track completion and upload notes from files or scans.</Text>
+          </View>
+
+
+
+          <View style={styles.flightPath}>
             {selectedUnit.subUnits.map((subUnit, idx) => {
               const key = `${classData.id}-${selectedUnit.id}-${subUnit.id}`;
               const done = !!unitProgress[key];
-              const isCollapsed = collapsedSections.has(subUnit.id);
+              const isLast = idx === selectedUnit.subUnits.length - 1;
               const quizzes = subUnit.quizzes || [];
-
               return (
-                <View key={subUnit.id} style={styles.unitGroup}>
-                  <View style={styles.unitGroupHeader}>
-                    <TouchableOpacity
-                      style={[
-                        styles.sectionCheckBtn,
-                        done && { backgroundColor: '#730A0A', borderColor: '#730A0A' },
-                      ]}
-                      onPress={() => {
-                        const willBeChecked = !done;
-                        setUnitProgress((prev) => ({ ...prev, [key]: willBeChecked }));
-                        if (willBeChecked) {
-                          flyPlane();
-                        }
-                      }}
-                      hitSlop={8}
-                      accessibilityRole="button"
-                      accessibilityLabel={done ? `${subUnit.title} complete` : `Mark ${subUnit.title} complete`}
-                    >
-                      {done ? (
-                        <Ionicons name="checkmark" size={14} color="#FFFFFF" />
-                      ) : (
-                        <Text style={styles.sectionCheckNum} allowFontScaling>{idx + 1}</Text>
-                      )}
-                    </TouchableOpacity>
+                <View key={subUnit.id} style={styles.flightNode}>
+                  {/* Dashed connector */}
+                  {idx > 0 && (
+                    <View style={styles.flightLineContainer}>
+                      {[0, 1, 2, 3, 4].map((d) => (
+                        <View key={d} style={[styles.flightDash, { backgroundColor: done ? classAccent : '#E0D0C8' }]} />
+                      ))}
+                    </View>
+                  )}
 
+                  {/* Waypoint */}
+                  <AnimatedPressable
+                    style={[
+                      styles.flightWaypoint,
+                      done && { backgroundColor: classAccent, borderColor: classAccent },
+                    ]}
+                    onPress={() => {
+                      const willBeChecked = !done;
+                      setUnitProgress((prev) => ({ ...prev, [key]: willBeChecked }));
+                      if (willBeChecked) {
+                        flyPlane();
+                        setCheckRippleKey(key);
+                        checkRippleScale.setValue(0.5);
+                        checkRippleOpacity.setValue(0.5);
+                        Animated.parallel([
+                          Animated.timing(checkRippleScale, { toValue: 3, duration: 500, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+                          Animated.timing(checkRippleOpacity, { toValue: 0, duration: 500, useNativeDriver: true }),
+                        ]).start(() => setCheckRippleKey(null));
+                      }
+                    }}
+                    scaleDown={0.85}
+                    accessibilityRole="button"
+                    accessibilityLabel={done ? `Unit ${idx + 1} complete` : `Mark unit ${idx + 1} complete`}
+                  >
+                    {done ? (
+                      <Ionicons name="checkmark" size={18} color="white" />
+                    ) : (
+                      <Text style={styles.flightWaypointNum}>{idx + 1}</Text>
+                    )}
+                  </AnimatedPressable>
+
+                  {/* Section info card */}
+                  <View style={styles.flightInfo}>
                     <TouchableOpacity
-                      style={styles.unitGroupTitleTap}
+                      style={styles.flightInfoTop}
                       onPress={() => {
-                        select();
                         setCollapsedSections((prev) => {
                           const next = new Set(prev);
                           if (next.has(subUnit.id)) next.delete(subUnit.id);
@@ -3075,321 +2647,209 @@ export function CourseDetailScreen({
                         });
                       }}
                       activeOpacity={0.7}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${subUnit.title}, ${subUnit.notes.length} ${subUnit.notes.length === 1 ? 'Note' : 'Notes'}`}
-                      accessibilityState={{ expanded: !isCollapsed }}
                     >
-                      <View style={styles.unitGroupHeadingRow}>
-                        <Text style={styles.unitGroupTitle} allowFontScaling numberOfLines={2}>
-                          {subUnit.title}
+                      <Text style={styles.flightInfoTitle}>{subUnit.title}</Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                        <Text style={[styles.flightInfoMeta, { marginTop: 0 }]}>
+                          {subUnit.notes.length} note{subUnit.notes.length !== 1 ? 's' : ''}{quizzes.length > 0 ? ` • ${quizzes.length} quiz${quizzes.length !== 1 ? 'zes' : ''}` : ''}
                         </Text>
-                        <CollapsibleChevron collapsed={isCollapsed} reduceMotion={reduceMotionRef.current} />
+                        <Ionicons
+                          name={collapsedSections.has(subUnit.id) ? 'chevron-down' : 'chevron-up'}
+                          size={14}
+                          color={colors.textTertiary}
+                        />
                       </View>
-                      <Text style={styles.unitGroupCount} allowFontScaling>
-                        {subUnit.notes.length} {subUnit.notes.length === 1 ? 'Note' : 'Notes'}
-                        {quizzes.length > 0 ? ` · ${quizzes.length} ${quizzes.length === 1 ? 'Quiz' : 'Quizzes'}` : ''}
-                      </Text>
                     </TouchableOpacity>
 
-                    {!selectMode && (
-                      <View style={styles.unitGroupActions}>
-                        <TouchableOpacity
-                          style={styles.unitHeaderIconBtn}
-                          onPress={() => openAddNoteModal(subUnit.id)}
-                          accessibilityRole="button"
-                          accessibilityLabel="New Note"
-                        >
-                          <SymbolView
-                            name="plus"
-                            size={18}
-                            weight="semibold"
-                            tintColor="#730A0A"
-                            fallback={<Ionicons name="add" size={22} color="#730A0A" />}
-                          />
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          style={styles.unitHeaderIconBtn}
-                          onPress={() => openSectionMenu(subUnit)}
-                          accessibilityRole="button"
-                          accessibilityLabel="Section options"
-                        >
-                          <SymbolView
-                            name="ellipsis.circle"
-                            size={20}
-                            weight="regular"
-                            tintColor="#730A0A"
-                            fallback={<Ionicons name="ellipsis-horizontal-circle-outline" size={22} color="#730A0A" />}
-                          />
-                        </TouchableOpacity>
-                      </View>
-                    )}
-                  </View>
-
-                  {!isCollapsed && (
-                    <>
-                      {subUnit.notes.length === 0 ? (
-                        <View style={styles.emptyNotesBlock}>
-                          <Text style={styles.emptyNotesText} allowFontScaling>
-                            No notes yet
-                          </Text>
+                    {!collapsedSections.has(subUnit.id) && (
+                      <>
+                        {/* Action buttons */}
+                        <View style={[styles.subUnitActionsRow, { marginTop: 8 }]}>
+                          <TouchableOpacity style={[styles.subUnitAction, { backgroundColor: `${classAccent}12` }]} onPress={() => openAddNoteModal(subUnit.id)}>
+                            <Ionicons name="add" size={14} color={classAccent} />
+                            <Text style={[styles.subUnitActionText, { color: classAccent }]}>Note</Text>
+                          </TouchableOpacity>
                           <TouchableOpacity
-                            style={styles.emptyScanBtn}
-                            onPress={() => openAddNoteModal(subUnit.id)}
-                            accessibilityRole="button"
-                            accessibilityLabel="Scan Notes"
+                            style={[styles.subUnitAction, { backgroundColor: `${classAccent}12` }, subUnit.notes.length < 2 && styles.subUnitActionDisabled]}
+                            onPress={() => openMergeNotesModal(subUnit.id)}
+                            disabled={subUnit.notes.length < 2}
                           >
-                            <Text style={styles.emptyScanBtnText} allowFontScaling>
-                              Scan Notes
-                            </Text>
+                            <Ionicons name="git-merge" size={14} color={subUnit.notes.length < 2 ? colors.textTertiary : classAccent} />
+                            <Text style={[styles.subUnitActionText, { color: classAccent }, subUnit.notes.length < 2 && styles.subUnitActionTextDisabled]}>Merge</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[styles.subUnitAction, { backgroundColor: `${classAccent}12` }]}
+                            onPress={() => { setActiveSubUnitId(subUnit.id); setQuizTitle(''); setShowAddQuiz(true); }}
+                          >
+                            <Ionicons name="school" size={14} color={classAccent} />
+                            <Text style={[styles.subUnitActionText, { color: classAccent }]}>Quiz</Text>
                           </TouchableOpacity>
                         </View>
-                      ) : (
-                        <View style={styles.groupedNotesCard}>
-                          {subUnit.notes.map((note, noteIdx) => {
-                            const formattedDate = formatRelativeNoteDate(note.date);
-                            const preview = stripMarkdownForPreview(note.content);
-                            const showAuthor = !isCurrentUserAuthor(note.author, userName);
-                            const authorFirstName = note.author.trim().split(/\s+/)[0] || note.author;
-                            const authorMatch = liveClassmates?.find(
-                              (m) => m.name.toLowerCase() === note.author.trim().toLowerCase()
-                            );
-                            const isSelected = selectedNoteIds.includes(note.id);
-                            const rowA11yLabel = `${note.title}, ${formattedDate}${showAuthor ? `, by ${note.author}` : ''}`;
 
-                            return (
-                              <React.Fragment key={note.id}>
-                                {noteIdx > 0 && <View style={styles.noteHairline} />}
-                                <Pressable
-                                  style={({ pressed }) => [
-                                    styles.groupedNoteRow,
-                                    pressed && styles.groupedNoteRowPressed,
-                                  ]}
-                                  onPress={() => {
-                                    if (selectMode) {
-                                      toggleSelectNote(note.id);
-                                    } else {
-                                      openNoteModal(note, subUnit.title, subUnit.id);
-                                    }
-                                  }}
-                                  onLongPress={() => {
-                                    if (!selectMode) {
-                                      openNoteContextMenu(note, subUnit);
-                                    }
-                                  }}
-                                  delayLongPress={350}
-                                  accessibilityRole="button"
-                                  accessibilityLabel={rowA11yLabel}
-                                  accessibilityHint={selectMode ? 'Toggles note selection' : 'Opens note'}
-                                  accessibilityState={selectMode ? { selected: isSelected } : undefined}
-                                >
-                                  {selectMode && (
-                                    <View style={styles.noteSelectIconWrap}>
-                                      <SymbolView
-                                        name={isSelected ? 'checkmark.circle.fill' : 'circle'}
-                                        size={22}
-                                        tintColor={isSelected ? '#730A0A' : '#6b6460'}
-                                        fallback={
-                                          <Ionicons
-                                            name={isSelected ? 'checkmark-circle' : 'ellipse-outline'}
-                                            size={22}
-                                            color={isSelected ? '#730A0A' : '#6b6460'}
-                                          />
-                                        }
-                                      />
-                                    </View>
-                                  )}
-
-                                  <View style={styles.noteRowBody}>
-                                    <Text
-                                      style={styles.groupedNoteTitle}
-                                      numberOfLines={2}
-                                      allowFontScaling
-                                    >
-                                      {note.title}
-                                    </Text>
-                                    <View style={styles.groupedNoteSubRow}>
-                                      {showAuthor && (
-                                        <View style={styles.noteAuthorInline}>
-                                          {authorMatch?.avatarUrl ? (
-                                            <Image source={{ uri: authorMatch.avatarUrl }} style={styles.noteAuthorAvatar} />
-                                          ) : (
-                                            <View style={styles.noteAuthorAvatarFallback}>
-                                              <Text style={styles.noteAuthorAvatarLetter}>
-                                                {authorFirstName.charAt(0).toUpperCase()}
-                                              </Text>
-                                            </View>
-                                          )}
-                                          <Text style={styles.groupedNotePreview} allowFontScaling>
-                                            {authorFirstName} ·{' '}
-                                          </Text>
-                                        </View>
-                                      )}
-                                      <Text
-                                        style={[styles.groupedNotePreview, styles.groupedNotePreviewFlex]}
-                                        numberOfLines={1}
-                                        ellipsizeMode="tail"
-                                        allowFontScaling
-                                      >
-                                        {preview ? `${formattedDate}  ${preview}` : formattedDate}
-                                      </Text>
-                                    </View>
-                                  </View>
-
-                                  {!selectMode && (
-                                    <SymbolView
-                                      name="chevron.right"
-                                      size={13}
-                                      weight="semibold"
-                                      tintColor="#9C948E"
-                                      fallback={<Ionicons name="chevron-forward" size={14} color="#9C948E" />}
-                                    />
-                                  )}
-                                </Pressable>
-                              </React.Fragment>
-                            );
-                          })}
-                        </View>
-                      )}
-
-                      {quizzes.length > 0 && (
-                        <View style={{ marginTop: 10 }}>
-                          {quizzes.map((quiz) => {
-                            const isGenerating = quiz.status === 'generating';
-                            const isGrading = quiz.status === 'grading';
-                            const isGraded = quiz.status === 'graded';
-                            const isReady = !quiz.status || quiz.status === 'ready';
-                            return (
-                              <TouchableOpacity
-                                key={quiz.id}
-                                style={[styles.quizRow, (isGenerating || isGrading) && styles.quizRowPending]}
-                                activeOpacity={isGraded && (quiz.scoreHistory?.length || 0) > 0 ? 0.72 : 1}
-                                onPress={() => isGraded ? openLatestQuizAttempt(quiz, subUnit.id) : undefined}
-                                disabled={isGenerating || isGrading}
-                              >
-                                <View style={styles.quizIconSlot}>
-                                  {isGrading ? (
-                                    <ActivityIndicator size="small" color={classAccent} />
-                                  ) : isGenerating ? (
-                                    <Ionicons name="school" size={14} color={colors.textTertiary} />
-                                  ) : (
-                                    <Ionicons name="school" size={14} color={classAccent} />
-                                  )}
+                        {/* Notes list */}
+                        {subUnit.notes.length > 0 && (
+                          <View style={[styles.notesList, { marginTop: 8 }]}>
+                            {subUnit.notes.map((note) => (
+                              <TouchableOpacity key={note.id} style={styles.noteCard} onPress={() => openNoteModal(note, subUnit.title)}>
+                                <View style={styles.noteTopRow}>
+                                  <Text style={styles.noteTitle}>{note.title}</Text>
+                                  <Text style={[styles.noteAuthorPill, { color: classAccent, backgroundColor: `${classAccent}12` }]}>{note.author}</Text>
                                 </View>
-                                <View style={styles.quizBody}>
-                                  <View style={styles.quizTextBlock}>
-                                    {isGenerating ? (
-                                      <AIRotatingStepRow
-                                        steps={[
-                                          'Reading your notes',
-                                          'Picking key ideas',
-                                          `Writing ${quiz.questions} questions`,
-                                          'Checking answers',
-                                        ]}
-                                        color={classAccent}
-                                        finished={finishingQuizIds.includes(quiz.id)}
-                                      />
+                                <Text style={styles.noteMeta}>{note.date}</Text>
+                                <Text style={styles.noteContent} numberOfLines={2}>{note.content}</Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        )}
+
+                        {/* Quizzes */}
+                        {quizzes.length > 0 && (
+                          <View style={{ marginTop: 8 }}>
+                            {quizzes.map((quiz) => {
+                              const isGenerating = quiz.status === 'generating';
+                              const isGrading = quiz.status === 'grading';
+                              const isGraded = quiz.status === 'graded';
+                              const isReady = !quiz.status || quiz.status === 'ready';
+                              return (
+                                <TouchableOpacity
+                                  key={quiz.id}
+                                  style={[styles.quizRow, (isGenerating || isGrading) && styles.quizRowPending]}
+                                  activeOpacity={isGraded && (quiz.scoreHistory?.length || 0) > 0 ? 0.72 : 1}
+                                  onPress={() => isGraded ? openLatestQuizAttempt(quiz, subUnit.id) : undefined}
+                                  disabled={isGenerating || isGrading}
+                                >
+                                  <View style={styles.quizIconSlot}>
+                                    {isGrading ? (
+                                      <ActivityIndicator size="small" color={classAccent} />
+                                    ) : isGenerating ? (
+                                      <Ionicons name="school" size={14} color={colors.textTertiary} />
                                     ) : (
-                                      <>
-                                        <Text style={[styles.quizTitle, isGrading && { color: colors.textTertiary }]} allowFontScaling>
-                                          {isGrading ? 'Grading…' : quiz.title}
-                                        </Text>
-                                        <Text style={styles.quizMeta} allowFontScaling>{quiz.questions} questions • {quiz.date}</Text>
-                                      </>
+                                      <Ionicons name="school" size={14} color={classAccent} />
                                     )}
                                   </View>
-                                  {isGenerating || isGrading ? null : isGraded ? (
-                                    <View style={styles.quizActions}>
-                                      {quiz.score !== undefined && (
-                                        <View style={[styles.quizScorePill, { backgroundColor: quiz.score >= 80 ? '#D1FAE5' : '#FEF3C7' }]}>
-                                          <Text allowFontScaling style={[styles.quizScoreText, { color: quiz.score >= 80 ? '#047857' : '#92400E' }]}>{quiz.score}%</Text>
-                                        </View>
+                                  <View style={styles.quizBody}>
+                                    <View style={styles.quizTextBlock}>
+                                      {isGenerating ? (
+                                        <AIRotatingStepRow
+                                          steps={[
+                                            'Reading your notes',
+                                            'Picking key ideas',
+                                            `Writing ${quiz.questions} questions`,
+                                            'Checking answers',
+                                          ]}
+                                          color={classAccent}
+                                          finished={finishingQuizIds.includes(quiz.id)}
+                                        />
+                                      ) : (
+                                        <>
+                                          <Text style={[styles.quizTitle, isGrading && { color: colors.textTertiary }]}>
+                                            {isGrading ? 'Grading…' : quiz.title}
+                                          </Text>
+                                          <Text style={styles.quizMeta}>{quiz.questions} questions • {quiz.date}</Text>
+                                        </>
                                       )}
-                                      {quiz.score === undefined && (
-                                        <View style={[styles.quizScorePill, { backgroundColor: '#EDE9FE' }]}>
-                                          <Text allowFontScaling style={[styles.quizScoreText, { color: '#7c3aed' }]}>Awaiting AI</Text>
-                                        </View>
-                                      )}
-                                      {(quiz.scoreHistory?.length || 0) > 0 && (
-                                        <TouchableOpacity
-                                          style={[styles.quizTakeBtn, { backgroundColor: '#F3ECE6' }]}
-                                          onPress={() => openLatestQuizAttempt(quiz, subUnit.id)}
-                                          hitSlop={6}
-                                        >
-                                          <Text allowFontScaling style={[styles.quizTakeBtnText, { color: colors.textPrimary }]}>Review</Text>
+                                    </View>
+                                    {isGenerating || isGrading ? null : isGraded ? (
+                                      <View style={styles.quizActions}>
+                                        {quiz.score !== undefined && (
+                                          <View style={[styles.quizScorePill, { backgroundColor: quiz.score >= 80 ? '#D1FAE5' : '#FEF3C7' }]}>
+                                            <Text maxFontSizeMultiplier={1.4} style={[styles.quizScoreText, { color: quiz.score >= 80 ? '#047857' : '#92400E' }]}>{quiz.score}%</Text>
+                                          </View>
+                                        )}
+                                        {quiz.score === undefined && (
+                                          <View style={[styles.quizScorePill, { backgroundColor: '#EDE9FE' }]}>
+                                            <Text maxFontSizeMultiplier={1.4} style={[styles.quizScoreText, { color: '#7c3aed' }]}>Awaiting AI</Text>
+                                          </View>
+                                        )}
+                                        {(quiz.scoreHistory?.length || 0) > 0 && (
+                                          <TouchableOpacity
+                                            style={[styles.quizTakeBtn, { backgroundColor: '#F3ECE6' }]}
+                                            onPress={() => openLatestQuizAttempt(quiz, subUnit.id)}
+                                            hitSlop={6}
+                                          >
+                                            <Text maxFontSizeMultiplier={1.4} style={[styles.quizTakeBtnText, { color: colors.textPrimary }]}>Review</Text>
+                                          </TouchableOpacity>
+                                        )}
+                                        <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(subUnit.id, quiz)} hitSlop={6}>
+                                          <Text maxFontSizeMultiplier={1.4} style={styles.quizTakeBtnText}>Retake</Text>
                                         </TouchableOpacity>
-                                      )}
-                                      <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(subUnit.id, quiz)} hitSlop={6}>
-                                        <Text allowFontScaling style={styles.quizTakeBtnText}>Retake</Text>
-                                      </TouchableOpacity>
-                                      {(quiz.scoreHistory?.length || 0) > 1 && (
+                                        {(quiz.scoreHistory?.length || 0) > 1 && (
+                                          <TouchableOpacity
+                                            onPress={() => openScoreHistory(quiz, subUnit.id)}
+                                            hitSlop={14}
+                                            style={styles.quizIconAction}
+                                            accessibilityRole="button"
+                                            accessibilityLabel="Score history"
+                                          >
+                                            <Ionicons name="stats-chart" size={15} color={colors.textSecondary} />
+                                          </TouchableOpacity>
+                                        )}
                                         <TouchableOpacity
-                                          onPress={() => openScoreHistory(quiz, subUnit.id)}
+                                          onPress={() => deleteQuiz(subUnit.id, quiz.id)}
                                           hitSlop={14}
                                           style={styles.quizIconAction}
                                           accessibilityRole="button"
-                                          accessibilityLabel="Score history"
+                                          accessibilityLabel="Delete quiz"
                                         >
-                                          <Ionicons name="stats-chart" size={15} color={colors.textSecondary} />
+                                          <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
                                         </TouchableOpacity>
-                                      )}
-                                      <TouchableOpacity
-                                        onPress={() => deleteQuiz(subUnit.id, quiz.id)}
-                                        hitSlop={14}
-                                        style={styles.quizIconAction}
-                                        accessibilityRole="button"
-                                        accessibilityLabel="Delete quiz"
-                                      >
-                                        <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
-                                      </TouchableOpacity>
-                                    </View>
-                                  ) : isReady ? (
-                                    <View style={styles.quizActions}>
-                                      <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(subUnit.id, quiz)} hitSlop={6}>
-                                        <Text allowFontScaling style={styles.quizTakeBtnText}>Take</Text>
-                                      </TouchableOpacity>
-                                      <TouchableOpacity
-                                        onPress={() => openEditQuiz(quiz, subUnit.id)}
-                                        hitSlop={14}
-                                        style={styles.quizIconAction}
-                                        accessibilityRole="button"
-                                        accessibilityLabel="Edit quiz"
-                                      >
-                                        <Ionicons name="pencil" size={15} color={colors.textTertiary} />
-                                      </TouchableOpacity>
-                                      <TouchableOpacity
-                                        onPress={() => deleteQuiz(subUnit.id, quiz.id)}
-                                        hitSlop={14}
-                                        style={styles.quizIconAction}
-                                        accessibilityRole="button"
-                                        accessibilityLabel="Delete quiz"
-                                      >
-                                        <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
-                                      </TouchableOpacity>
-                                    </View>
-                                  ) : null}
-                                </View>
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </View>
-                      )}
-                    </>
-                  )}
+                                      </View>
+                                    ) : isReady ? (
+                                      <View style={styles.quizActions}>
+                                        <TouchableOpacity style={styles.quizTakeBtn} onPress={() => startQuiz(subUnit.id, quiz)} hitSlop={6}>
+                                          <Text maxFontSizeMultiplier={1.4} style={styles.quizTakeBtnText}>Take</Text>
+                                        </TouchableOpacity>
+                                        <TouchableOpacity
+                                          onPress={() => openEditQuiz(quiz, subUnit.id)}
+                                          hitSlop={14}
+                                          style={styles.quizIconAction}
+                                          accessibilityRole="button"
+                                          accessibilityLabel="Edit quiz"
+                                        >
+                                          <Ionicons name="pencil" size={15} color={colors.textTertiary} />
+                                        </TouchableOpacity>
+                                        <TouchableOpacity
+                                          onPress={() => deleteQuiz(subUnit.id, quiz.id)}
+                                          hitSlop={14}
+                                          style={styles.quizIconAction}
+                                          accessibilityRole="button"
+                                          accessibilityLabel="Delete quiz"
+                                        >
+                                          <Ionicons name="trash-outline" size={15} color={colors.textTertiary} />
+                                        </TouchableOpacity>
+                                      </View>
+                                    ) : null}
+                                  </View>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        )}
+                      </>
+                    )}
+                  </View>
                 </View>
               );
             })}
 
-            {/* Unit Test checkpoint */}
-            <View style={styles.unitTestCard}>
-              <View style={[styles.flightWaypoint, styles.flightFlagNode, { backgroundColor: '#730A0A', borderColor: '#730A0A', marginRight: 12 }]}>
+            {/* Test checkpoint at end */}
+            <View style={styles.flightNode}>
+              <View style={styles.flightLineContainer}>
+                {[0, 1, 2].map((d) => (
+                  <View key={d} style={[styles.flightDash, { backgroundColor: '#E0D0C8' }]} />
+                ))}
+              </View>
+              <View style={[styles.flightWaypoint, styles.flightFlagNode, { backgroundColor: classAccent, borderColor: classAccent }]}>
                 <Ionicons name="checkmark-done" size={18} color="white" />
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.unitTestTitle, { color: '#730A0A' }]} allowFontScaling>Unit Test</Text>
-                <Text style={styles.unitTestSub} allowFontScaling>Complete all sections to ace the test!</Text>
+              <View style={styles.flightInfo}>
+                <Text style={[styles.flightInfoTitle, { color: classAccent }]}>Unit Test ✅</Text>
+                <Text style={styles.flightInfoMeta}>Complete all sections to ace the test!</Text>
               </View>
             </View>
           </View>
+
+
         </Animated.ScrollView>
         <StatusBar style="dark" />
 
@@ -4409,10 +3869,9 @@ export function CourseDetailScreen({
                     <>
                       <Text style={styles.viewerTitle}>{activeNote.note.title}</Text>
                       <View style={styles.viewerMetaRow}>
-                        <Ionicons name="document-text-outline" size={12} color="#6b6460" />
-                        <Text style={styles.viewerMeta} allowFontScaling>
-                          {!isCurrentUserAuthor(activeNote.note.author, userName) ? `${activeNote.note.author} • ` : ''}
-                          {activeNote.sectionTitle} • {formatRelativeNoteDate(activeNote.note.date)}
+                        <Ionicons name="person" size={12} color={colors.textTertiary} />
+                        <Text style={styles.viewerMeta}>
+                          {activeNote.note.author} • {activeNote.sectionTitle} • {activeNote.note.date}
                         </Text>
                       </View>
 
@@ -4422,64 +3881,34 @@ export function CourseDetailScreen({
 
                       {noteActionStatus.length > 0 && <Text style={styles.noteActionStatus}>{noteActionStatus}</Text>}
 
-                      <View style={styles.noteActionsGrid}>
+                      <View style={styles.noteActionsRow}>
                         <TouchableOpacity
-                          style={[styles.noteActionChip, { borderColor: `${classAccent}35`, backgroundColor: `${classAccent}10` }]}
+                          style={[styles.noteActionBtn, { borderColor: `${classAccent}35`, backgroundColor: `${classAccent}10` }]}
                           onPress={startEditNote}
-                          accessibilityRole="button"
-                          accessibilityLabel="Edit note"
                         >
                           <Ionicons name="pencil" size={14} color={classAccent} />
-                          <Text style={[styles.noteActionText, { color: classAccent }]} allowFontScaling>Edit</Text>
+                          <Text style={[styles.noteActionText, { color: classAccent }]}>Edit</Text>
                         </TouchableOpacity>
-                        {activeNote.subUnitId && (
-                          <TouchableOpacity
-                            style={[styles.noteActionChip, { borderColor: `${classAccent}35`, backgroundColor: `${classAccent}10` }]}
-                            onPress={() => openRenameNote(activeNote.note, activeNote.subUnitId!)}
-                            accessibilityRole="button"
-                            accessibilityLabel="Rename note"
-                          >
-                            <Ionicons name="text-outline" size={14} color={classAccent} />
-                            <Text style={[styles.noteActionText, { color: classAccent }]} allowFontScaling>Rename</Text>
-                          </TouchableOpacity>
-                        )}
-                        {activeNote.subUnitId && selectedUnit && (
-                          <TouchableOpacity
-                            style={[styles.noteActionChip, { borderColor: `${classAccent}35`, backgroundColor: `${classAccent}10` }]}
-                            onPress={() => openMoveNote(activeNote.note, activeNote.subUnitId!, selectedUnit.id)}
-                            accessibilityRole="button"
-                            accessibilityLabel="Move to Unit"
-                          >
-                            <Ionicons name="folder-outline" size={14} color={classAccent} />
-                            <Text style={[styles.noteActionText, { color: classAccent }]} allowFontScaling>Move</Text>
-                          </TouchableOpacity>
-                        )}
                         <TouchableOpacity
-                          style={[styles.noteActionChip, { borderColor: `${classAccent}35`, backgroundColor: `${classAccent}10` }]}
+                          style={[styles.noteActionBtn, { borderColor: `${classAccent}35`, backgroundColor: `${classAccent}10` }]}
                           onPress={downloadActiveNote}
-                          accessibilityRole="button"
-                          accessibilityLabel="Download note"
                         >
                           <Ionicons name="download-outline" size={14} color={classAccent} />
-                          <Text style={[styles.noteActionText, { color: classAccent }]} allowFontScaling>Download</Text>
+                          <Text style={[styles.noteActionText, { color: classAccent }]}>Download</Text>
                         </TouchableOpacity>
                         <TouchableOpacity
-                          style={[styles.noteActionChip, { borderColor: `${classAccent}35`, backgroundColor: `${classAccent}10` }]}
+                          style={[styles.noteActionBtn, { borderColor: `${classAccent}35`, backgroundColor: `${classAccent}10` }]}
                           onPress={shareActiveNote}
-                          accessibilityRole="button"
-                          accessibilityLabel="Share note"
                         >
                           <Ionicons name="share-social-outline" size={14} color={classAccent} />
-                          <Text style={[styles.noteActionText, { color: classAccent }]} allowFontScaling>Share</Text>
+                          <Text style={[styles.noteActionText, { color: classAccent }]}>Share</Text>
                         </TouchableOpacity>
                         <TouchableOpacity
-                          style={[styles.noteActionChip, { borderColor: '#fecaca', backgroundColor: '#fef2f2' }]}
+                          style={[styles.noteActionBtn, { borderColor: '#fecaca', backgroundColor: '#fef2f2' }]}
                           onPress={deleteNote}
-                          accessibilityRole="button"
-                          accessibilityLabel="Delete note"
                         >
                           <Ionicons name="trash-outline" size={14} color="#dc2626" />
-                          <Text style={[styles.noteActionText, { color: '#dc2626' }]} allowFontScaling>Delete</Text>
+                          <Text style={[styles.noteActionText, { color: '#dc2626' }]}>Delete</Text>
                         </TouchableOpacity>
                       </View>
                     </>
@@ -4489,65 +3918,6 @@ export function CourseDetailScreen({
             </View>
           </View>
         </Modal>
-
-        {/* Rename Note Sheet */}
-        <ShortSheet
-          visible={!!renameNoteTarget}
-          onClose={() => { setRenameNoteTarget(null); setRenameDraftTitle(''); }}
-          title="Rename Note"
-          actionLabel="Save"
-          onAction={saveRenamedNote}
-          actionDisabled={!renameDraftTitle.trim()}
-        >
-          <Text style={styles.modalLabel}>Title</Text>
-          <TextInput
-            style={styles.modalInput}
-            value={renameDraftTitle}
-            onChangeText={setRenameDraftTitle}
-            placeholder="Note title"
-            placeholderTextColor="#999999"
-            autoFocus
-          />
-        </ShortSheet>
-
-        {/* Move Note to Unit Sheet */}
-        <ShortSheet
-          visible={!!moveNoteTarget}
-          onClose={() => setMoveNoteTarget(null)}
-          title="Move to Unit"
-        >
-          <ScrollView style={{ maxHeight: 320 }} showsVerticalScrollIndicator={false}>
-            {classData.units.map((unit) => (
-              <View key={unit.id} style={{ marginBottom: 14 }}>
-                <Text style={styles.moveUnitHeading} allowFontScaling>{unit.title}</Text>
-                <View style={styles.moveSectionList}>
-                  {unit.subUnits.map((sub, subIdx) => {
-                    const isCurrent =
-                      moveNoteTarget?.fromUnitId === unit.id && moveNoteTarget?.fromSubUnitId === sub.id;
-                    return (
-                      <React.Fragment key={sub.id}>
-                        {subIdx > 0 && <View style={styles.noteHairline} />}
-                        <TouchableOpacity
-                          style={styles.moveSectionRow}
-                          onPress={() => moveNoteToDestination(unit.id, sub.id, sub.title)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`${unit.title}, ${sub.title}`}
-                        >
-                          <Text style={styles.moveSectionText} allowFontScaling>{sub.title}</Text>
-                          {isCurrent ? (
-                            <Ionicons name="checkmark" size={18} color="#730A0A" />
-                          ) : (
-                            <Ionicons name="chevron-forward" size={16} color="#9C948E" />
-                          )}
-                        </TouchableOpacity>
-                      </React.Fragment>
-                    );
-                  })}
-                </View>
-              </View>
-            ))}
-          </ScrollView>
-        </ShortSheet>
 
         <View style={[styles.heroBarWrap, { height: insets.top + 56 }]} pointerEvents="box-none">
           <Animated.View
@@ -4574,12 +3944,10 @@ export function CourseDetailScreen({
               pointerEvents="none"
             />
           </Animated.View>
-          <View style={[styles.heroBar, { top: insets.top + 6 }]} pointerEvents="box-none">
+          <View style={[styles.heroBar, { top: insets.top + 8 }]} pointerEvents="box-none">
             <GlassIconButton
               icon="chevron-back"
-              sfSymbol="chevron.left"
-              haptic="light"
-              onPress={() => { exitSelectMode(); setSelectedUnit(null); }}
+              onPress={() => setSelectedUnit(null)}
               accessibilityLabel="Back"
             />
             <Animated.Text
@@ -4599,58 +3967,9 @@ export function CourseDetailScreen({
             >
               {selectedUnit.title}
             </Animated.Text>
-            {selectMode ? (
-              <TouchableOpacity
-                style={styles.selectDoneBtn}
-                onPress={exitSelectMode}
-                accessibilityRole="button"
-                accessibilityLabel="Done"
-              >
-                <Text style={styles.selectDoneText} allowFontScaling>Done</Text>
-              </TouchableOpacity>
-            ) : (
-              <View style={styles.heroRightSpacer} pointerEvents="none" />
-            )}
+            <View style={styles.heroRightSpacer} pointerEvents="none" />
           </View>
         </View>
-
-        {selectMode && (
-          <View style={[styles.selectActionBar, { bottom: selectBarBottom }]}>
-            <TouchableOpacity
-              style={[styles.selectBarBtn, selectedCount < 2 && styles.selectBarBtnDisabled]}
-              onPress={mergeFromSelection}
-              disabled={selectedCount < 2}
-              accessibilityRole="button"
-              accessibilityLabel={`Merge ${selectedCount} selected notes`}
-            >
-              <Text style={[styles.selectBarBtnText, selectedCount < 2 && styles.selectBarBtnTextDisabled]} allowFontScaling>
-                {`Merge (${selectedCount})`}
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.selectBarBtn, selectedCount < 1 && styles.selectBarBtnDisabled]}
-              onPress={quizFromSelection}
-              disabled={selectedCount < 1}
-              accessibilityRole="button"
-              accessibilityLabel={`Make quiz from ${selectedCount} selected notes`}
-            >
-              <Text style={[styles.selectBarBtnText, selectedCount < 1 && styles.selectBarBtnTextDisabled]} allowFontScaling>
-                {`Quiz (${selectedCount})`}
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.selectBarBtn, selectedCount < 1 && styles.selectBarBtnDisabled]}
-              onPress={deleteSelectedNotesFromSelection}
-              disabled={selectedCount < 1}
-              accessibilityRole="button"
-              accessibilityLabel="Delete selected notes"
-            >
-              <Text style={[styles.selectBarDeleteText, selectedCount < 1 && styles.selectBarBtnTextDisabled]} allowFontScaling>
-                Delete
-              </Text>
-            </TouchableOpacity>
-          </View>
-        )}
 
         {/* Scanning OCR overlay */}
         {isScanningNote && (
@@ -6469,273 +5788,7 @@ const styles = StyleSheet.create({
   unitStatsRow: { flexDirection: 'row', gap: 10, marginTop: 14 },
   unitStatCard: { flex: 1, backgroundColor: '#FFF5ED', borderRadius: 16, padding: 10, alignItems: 'center' },
   unitStatValue: { fontSize: 16, fontFamily: fonts.bold, color: colors.textPrimary, marginTop: 4 },
-  unitStatLabel: { fontSize: 10, color: '#6b6460', fontFamily: fonts.medium },
-
-  unitContainer: { flex: 1, backgroundColor: '#fffaf5' },
-  unitSectionsList: { paddingTop: 4 },
-  unitGroup: { marginHorizontal: 20, marginBottom: 22 },
-  unitGroupHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 8,
-    paddingHorizontal: 2,
-  },
-  sectionCheckBtn: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1.5,
-    borderColor: '#D6CCC4',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sectionCheckNum: { fontSize: 12, fontFamily: fonts.semiBold, color: '#6b6460' },
-  unitGroupTitleTap: {
-    flex: 1,
-    marginLeft: 10,
-    justifyContent: 'center',
-  },
-  unitGroupHeadingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  unitGroupTitle: {
-    fontSize: 20,
-    fontFamily: fonts.semiBold,
-    color: colors.textPrimary,
-    flexShrink: 1,
-  },
-  unitGroupCount: {
-    fontSize: 14,
-    fontFamily: fonts.regular,
-    color: '#6b6460',
-    marginTop: 1,
-  },
-  unitGroupActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  unitHeaderIconBtn: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  groupedNotesCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    overflow: 'hidden',
-  },
-  groupedNoteRow: {
-    minHeight: 60,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  groupedNoteRowPressed: {
-    backgroundColor: 'rgba(115,10,10,0.06)',
-  },
-  noteHairline: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: 'rgba(0,0,0,0.08)',
-    marginLeft: 16,
-  },
-  noteSelectIconWrap: {
-    width: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  noteRowBody: {
-    flex: 1,
-    justifyContent: 'center',
-  },
-  groupedNoteTitle: {
-    fontSize: 17,
-    fontFamily: fonts.semiBold,
-    color: colors.textPrimary,
-  },
-  groupedNoteSubRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 3,
-  },
-  noteAuthorInline: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  noteAuthorAvatar: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-  },
-  noteAuthorAvatarFallback: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: 'rgba(115,10,10,0.1)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  noteAuthorAvatarLetter: {
-    fontSize: 11,
-    fontFamily: fonts.semiBold,
-    color: '#730A0A',
-  },
-  groupedNotePreview: {
-    fontSize: 15,
-    fontFamily: fonts.regular,
-    color: '#6b6460',
-  },
-  groupedNotePreviewFlex: {
-    flex: 1,
-  },
-  emptyNotesBlock: {
-    alignItems: 'center',
-    paddingVertical: 16,
-    gap: 10,
-  },
-  emptyNotesText: {
-    fontSize: 15,
-    fontFamily: fonts.regular,
-    color: '#6b6460',
-    textAlign: 'center',
-  },
-  emptyScanBtn: {
-    minHeight: 44,
-    paddingHorizontal: 18,
-    borderRadius: 22,
-    backgroundColor: 'rgba(115,10,10,0.1)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emptyScanBtnText: {
-    fontSize: 15,
-    fontFamily: fonts.semiBold,
-    color: '#730A0A',
-  },
-  unitTestCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 16,
-    marginHorizontal: 20,
-    marginTop: 4,
-  },
-  unitTestTitle: {
-    fontSize: 17,
-    fontFamily: fonts.semiBold,
-  },
-  unitTestSub: {
-    fontSize: 14,
-    fontFamily: fonts.regular,
-    color: '#6b6460',
-    marginTop: 2,
-  },
-  selectDoneBtn: {
-    minWidth: 44,
-    minHeight: 44,
-    paddingHorizontal: 10,
-    borderRadius: 22,
-    backgroundColor: '#fffaf5',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(0,0,0,0.08)',
-  },
-  selectDoneText: {
-    fontSize: 17,
-    fontFamily: fonts.semiBold,
-    color: '#730A0A',
-  },
-  selectActionBar: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    minHeight: 52,
-    borderRadius: 18,
-    backgroundColor: '#FFFFFF',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(0,0,0,0.12)',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingHorizontal: 8,
-    shadowColor: '#000',
-    shadowOpacity: 0.12,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    zIndex: 30,
-  },
-  selectBarBtn: {
-    minHeight: 44,
-    paddingHorizontal: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  selectBarBtnDisabled: {
-    opacity: 0.4,
-  },
-  selectBarBtnText: {
-    fontSize: 15,
-    fontFamily: fonts.semiBold,
-    color: '#730A0A',
-  },
-  selectBarDeleteText: {
-    fontSize: 15,
-    fontFamily: fonts.semiBold,
-    color: '#dc2626',
-  },
-  selectBarBtnTextDisabled: {
-    color: '#6b6460',
-  },
-  noteActionsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 10,
-  },
-  noteActionChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    minHeight: 40,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-    borderWidth: 1.5,
-  },
-  moveUnitHeading: {
-    fontSize: 13,
-    fontFamily: fonts.semiBold,
-    color: '#6b6460',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginBottom: 6,
-    paddingHorizontal: 4,
-  },
-  moveSectionList: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    overflow: 'hidden',
-  },
-  moveSectionRow: {
-    minHeight: 48,
-    paddingHorizontal: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  moveSectionText: {
-    fontSize: 16,
-    fontFamily: fonts.medium,
-    color: colors.textPrimary,
-  },
+  unitStatLabel: { fontSize: 10, color: colors.textSecondary, fontFamily: fonts.medium },
 
   subUnitCard: {
     backgroundColor: 'white',
