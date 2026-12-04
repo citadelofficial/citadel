@@ -1451,7 +1451,7 @@ export function HomeScreen({
                     <View style={styles.classHighlights}>
                       <View style={styles.classHighlightPill}>
                         <Ionicons name="people" size={13} color="white" />
-                        <Text style={styles.classHighlightText}>{cls.classmates} classmates</Text>
+                        <Text style={styles.classHighlightText}>{cls.classmates} {cls.classmates === 1 ? 'classmate' : 'classmates'}</Text>
                       </View>
                       <View style={styles.classHighlightPill}>
                         <Ionicons name="documents" size={13} color="white" />

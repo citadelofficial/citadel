@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { getClassMemberCount } from '../lib/classCodes';
 import {
   View,
   Text,
@@ -1072,12 +1073,14 @@ export function CourseDetailScreen({
 
   type LiveClassmate = { id: string; name: string; username?: string; avatarUrl?: string | null };
   const [liveClassmates, setLiveClassmates] = useState<LiveClassmate[] | null>(null);
+  const [liveMemberCount, setLiveMemberCount] = useState<number | null>(null);
 
   useEffect(() => {
     let mounted = true;
     const normalizedCode = classData.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
     if (!normalizedCode) {
       setLiveClassmates([]);
+      setLiveMemberCount(null);
       return;
     }
 
@@ -1089,13 +1092,17 @@ export function CourseDetailScreen({
           .eq('class_code', normalizedCode);
 
         if (memberErr) {
-          if (mounted) setLiveClassmates([]);
+          if (mounted) {
+            setLiveClassmates([]);
+            setLiveMemberCount(null);
+          }
           return;
         }
 
         const memberIds = Array.from(
           new Set((memberRows || []).map((row: any) => row.user_id).filter(Boolean))
         );
+        if (mounted) setLiveMemberCount(memberIds.length);
         if (memberIds.length === 0) {
           if (mounted) setLiveClassmates([]);
           return;
@@ -2023,9 +2030,10 @@ export function CourseDetailScreen({
         }
       }
 
-      // ── 4. Sync classmate count ──
-      // Total unique users with this code = all registry rows + 1 (for lookup misses)
-      const totalMembers = data.length;
+      // ── 4. Sync classmate count from class_members ──
+      const realMemberCount = await getClassMemberCount(normalized);
+      const totalMembers =
+        realMemberCount !== null && realMemberCount > 0 ? realMemberCount : classData.classmates;
       const classmateNames = new Set(classData.classmateNames || []);
       for (const rc of remoteClasses) {
         if (rc.classmateNames) {
@@ -4104,11 +4112,16 @@ export function CourseDetailScreen({
             const docCount = totalNotes + totalFiles;
             return (
               <View style={styles.stats}>
-                <TouchableOpacity style={[styles.stat, styles.statPressable]} onPress={() => setShowClassmatesModal(true)} activeOpacity={0.8}>
-                  <Ionicons name="people" size={16} color={colors.textSecondary} />
-                  <Text style={styles.statText}>{liveClassmates !== null ? liveClassmates.length : classData.classmates} Classmates</Text>
-                  <Ionicons name="chevron-forward" size={14} color={colors.textTertiary} />
-                </TouchableOpacity>
+                {(() => {
+                  const classmateCount = liveMemberCount !== null ? liveMemberCount : classData.classmates;
+                  return (
+                    <TouchableOpacity style={[styles.stat, styles.statPressable]} onPress={() => setShowClassmatesModal(true)} activeOpacity={0.8}>
+                      <Ionicons name="people" size={16} color={colors.textSecondary} />
+                      <Text style={styles.statText}>{classmateCount} {classmateCount === 1 ? 'Classmate' : 'Classmates'}</Text>
+                      <Ionicons name="chevron-forward" size={14} color={colors.textTertiary} />
+                    </TouchableOpacity>
+                  );
+                })()}
                 <View style={styles.stat}>
                   <Ionicons name="document-text" size={16} color={colors.textSecondary} />
                   <Text style={styles.statText}>{docCount} Documents</Text>

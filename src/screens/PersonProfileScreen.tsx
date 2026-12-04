@@ -373,7 +373,7 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
                                         <View style={[styles.classColorDot, { backgroundColor: cls.color }]} />
                                         <View style={styles.classInfo}>
                                             <Text style={styles.className}>{cls.title}</Text>
-                                            <Text style={styles.classDetail}>{cls.block} • {cls.classmates} classmates</Text>
+                                            <Text style={styles.classDetail}>{cls.block} • {cls.classmates} {cls.classmates === 1 ? 'classmate' : 'classmates'}</Text>
                                         </View>
                                     </View>
                                 </View>

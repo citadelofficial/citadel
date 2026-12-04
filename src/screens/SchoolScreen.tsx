@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '../theme';
 import { GlassIconButton } from '../components/GlassIconButton';
 import { supabase } from '../lib/supabase';
+import { getClassMemberCount, normalizeClassCode } from '../lib/classCodes';
 import { appendUserSchools } from '../lib/schoolUtils';
 import { error as hapticError, success } from '../utils/haptics';
 import * as ImagePicker from 'expo-image-picker';
@@ -187,8 +188,17 @@ export function SchoolScreen({
     );
   }, [members, searchQuery]);
 
-  // School classes (from user's own local classes that belong to this school)
-  const [schoolClasses, setSchoolClasses] = useState<{title: string; block: string; code: string; memberCount: number; teacher?: string; classData?: ClassData}[]>([]);
+  // School classes loaded from server-verified get_school_classes RPC
+  type SchoolClassEntry = {
+    title: string;
+    block: string;
+    code: string;
+    memberCount: number;
+    teacher?: string;
+    isMember: boolean;
+    classData?: ClassData;
+  };
+  const [schoolClasses, setSchoolClasses] = useState<SchoolClassEntry[]>([]);
   const [classSearchQuery, setClassSearchQuery] = useState('');
   const [expandedClassTitle, setExpandedClassTitle] = useState<string | null>(null);
   const [schoolImage, setSchoolImage] = useState<string | null>(null);
@@ -210,21 +220,91 @@ export function SchoolScreen({
     })();
   }, [schoolName]);
 
-  // Populate school classes from user's local classes matching this school
-  useEffect(() => {
-    const classMap: Record<string, { title: string; block: string; code: string; color: string; count: number; teacher?: string; fullClassData?: ClassData }> = {};
-    for (const cls of classes) {
-      if (cls.school && cls.school.toLowerCase() === schoolName.toLowerCase()) {
-        const code = cls.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-        if (!classMap[code]) {
-          classMap[code] = { title: cls.title, block: cls.block, code, color: cls.color, count: 1, teacher: cls.teacher || '' };
-        }
+  const classCodesSignature = useMemo(
+    () => classes.map((c) => normalizeClassCode(c.classCode || '')).filter(Boolean).sort().join(','),
+    [classes]
+  );
+
+  const loadSchoolClasses = React.useCallback(async () => {
+    try {
+      const { data, error } = await supabase.rpc('get_school_classes', {
+        p_school: schoolName,
+      });
+      if (error || !Array.isArray(data)) {
+        setSchoolClasses([]);
+        return;
       }
+      setSchoolClasses(
+        data
+          .map((row: any) => ({
+            title: String(row?.title || '').trim(),
+            block: String(row?.block || '').trim(),
+            code: String(row?.class_code || '').trim(),
+            memberCount: Number(row?.member_count) || 1,
+            teacher: row?.teacher ? String(row.teacher).trim() : '',
+            isMember: Boolean(row?.is_member),
+          }))
+          .filter((item) => item.code && item.memberCount >= 1)
+      );
+    } catch {
+      setSchoolClasses([]);
     }
-    setSchoolClasses(Object.values(classMap).map(c => ({
-      title: c.title, block: c.block, code: c.code, memberCount: c.count, teacher: c.teacher, classData: c.fullClassData,
-    })));
-  }, [schoolName, classes]);
+  }, [schoolName]);
+
+  useEffect(() => {
+    void loadSchoolClasses();
+  }, [loadSchoolClasses, currentUserId, classCodesSignature]);
+
+  const joinSchoolClass = async (cls: SchoolClassEntry) => {
+    if (!onAddClass) return;
+    const normalizedCode = normalizeClassCode(cls.code);
+    if (!normalizedCode) return;
+
+    try {
+      const { data: joinedOk, error: joinErr } = await supabase.rpc('join_class', {
+        code: normalizedCode,
+      });
+      if (joinErr || joinedOk === false) {
+        hapticError();
+        Alert.alert('Class Unavailable', 'This class no longer has any active members.');
+        void loadSchoolClasses();
+        return;
+      }
+
+      const realCount = (await getClassMemberCount(normalizedCode)) ?? (cls.memberCount + 1);
+      const newClass: ClassData = cls.classData
+        ? { ...cls.classData, id: Date.now().toString(), school: schoolName, classmates: realCount }
+        : {
+          id: Date.now().toString(),
+          title: cls.title,
+          block: cls.block,
+          classCode: cls.code,
+          image: 'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?w=600&h=500&fit=crop',
+          classmates: realCount,
+          documents: 0,
+          color: colors.maroon,
+          description: `Joined from ${schoolName}`,
+          files: [],
+          units: [],
+          school: schoolName,
+          teacher: cls.teacher,
+        };
+
+      setSchoolClasses((prev) =>
+        prev.map((item) =>
+          normalizeClassCode(item.code) === normalizedCode
+            ? { ...item, memberCount: realCount, isMember: true }
+            : item
+        )
+      );
+      onAddClass(newClass);
+      success();
+      onCourseOpen?.(newClass.id);
+    } catch {
+      hapticError();
+      Alert.alert('Could Not Join Class', 'Please try again.');
+    }
+  };
 
   const filteredClasses = useMemo(() => {
     const q = classSearchQuery.trim().toLowerCase();
@@ -547,19 +627,7 @@ export function SchoolScreen({
                       onCourseOpen(localClass.id);
                     } else if (!isJoined && onAddClass) {
                       const addJoinedClass = () => {
-                        const newClass: ClassData = cls.classData
-                          ? { ...cls.classData, id: Date.now().toString(), school: schoolName }
-                          : {
-                            id: Date.now().toString(),
-                            title: cls.title, block: cls.block, classCode: cls.code,
-                            image: 'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?w=600&h=500&fit=crop',
-                            classmates: cls.memberCount + 1, documents: 0, color: colors.maroon,
-                            description: `Joined from ${schoolName}`, files: [], units: [],
-                            school: schoolName, teacher: cls.teacher,
-                          };
-                        onAddClass(newClass);
-                        success();
-                        onCourseOpen?.(newClass.id);
+                        void joinSchoolClass(cls);
                       };
 
                       const isMember = userSchools.some(
@@ -616,7 +684,7 @@ export function SchoolScreen({
                         <View style={styles.classInfo}>
                           <Text style={styles.className}>{cls.title}</Text>
                           <Text style={styles.classDetail}>
-                            {cls.block}{cls.teacher ? ` • ${cls.teacher}` : ''} • {cls.memberCount} member{cls.memberCount > 1 ? 's' : ''}
+                            {cls.block}{cls.teacher ? ` • ${cls.teacher}` : ''} • {cls.memberCount} {cls.memberCount === 1 ? 'member' : 'members'}
                           </Text>
                         </View>
                         {isJoined ? (
@@ -648,7 +716,7 @@ export function SchoolScreen({
                       <View style={styles.classInfo}>
                         <Text style={styles.className}>{title}</Text>
                         <Text style={styles.classDetail}>
-                          {variants.length} block{variants.length > 1 ? 's' : ''} • {totalMembers} member{totalMembers > 1 ? 's' : ''}
+                          {variants.length} block{variants.length > 1 ? 's' : ''} • {totalMembers} {totalMembers === 1 ? 'member' : 'members'}
                         </Text>
                       </View>
                       {userVariant && (
@@ -673,19 +741,7 @@ export function SchoolScreen({
                               onCourseOpen(localClass.id);
                             } else if (!isJoined && onAddClass) {
                               const addJoinedVariant = () => {
-                                const newClass: ClassData = cls.classData
-                                  ? { ...cls.classData, id: Date.now().toString(), school: schoolName }
-                                  : {
-                                    id: Date.now().toString(),
-                                    title: cls.title, block: cls.block, classCode: cls.code,
-                                    image: 'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?w=600&h=500&fit=crop',
-                                    classmates: cls.memberCount + 1, documents: 0, color: colors.maroon,
-                                    description: `Joined from ${schoolName}`, files: [], units: [],
-                                    school: schoolName, teacher: cls.teacher,
-                                  };
-                                onAddClass(newClass);
-                                success();
-                                onCourseOpen?.(newClass.id);
+                                void joinSchoolClass(cls);
                               };
 
                               const isMember = userSchools.some(
@@ -722,7 +778,7 @@ export function SchoolScreen({
 
                               Alert.alert(
                                 `Join ${cls.title}?`,
-                                `${cls.block}${cls.teacher ? ` • Teacher: ${cls.teacher}` : ''}\n${cls.memberCount} member${cls.memberCount > 1 ? 's' : ''}`,
+                                `${cls.block}${cls.teacher ? ` • Teacher: ${cls.teacher}` : ''}\n${cls.memberCount} ${cls.memberCount === 1 ? 'member' : 'members'}`,
                                 [
                                   { text: 'Cancel', style: 'cancel' },
                                   {
@@ -740,7 +796,7 @@ export function SchoolScreen({
                               <View style={{ flex: 1 }}>
                                 <Text style={styles.blockTitle}>{cls.block}</Text>
                                 <Text style={styles.blockSub}>
-                                  {cls.teacher ? `${cls.teacher} • ` : ''}{cls.memberCount} member{cls.memberCount > 1 ? 's' : ''}
+                                  {cls.teacher ? `${cls.teacher} • ` : ''}{cls.memberCount} {cls.memberCount === 1 ? 'member' : 'members'}
                                 </Text>
                               </View>
                               {isJoined ? (

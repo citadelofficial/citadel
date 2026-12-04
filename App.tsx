@@ -48,6 +48,7 @@ import { uploadAvatar } from './src/lib/storage';
 import { signOutFromGoogle } from './src/lib/googleAuth';
 import { Session } from '@supabase/supabase-js';
 import { sortClassesByBlock, resolveClassImage } from './src/data/classImages';
+import { getClassMemberCount, normalizeClassCode } from './src/lib/classCodes';
 import { appendUserSchools } from './src/lib/schoolUtils';
 import { isRecoveryInProgress, setRecoveryInProgress } from './src/lib/passwordRecovery';
 import { success, tap, warning, error as hapticError } from './src/utils/haptics';
@@ -700,6 +701,36 @@ export default function App() {
             image: resolveClassImage(cls.image, cls.title),
           };
         });
+
+        const codes = Array.from(
+          new Set(
+            loaded
+              .map((cls) => normalizeClassCode(cls.classCode || ''))
+              .filter(Boolean)
+          )
+        );
+        if (codes.length > 0) {
+          try {
+            const { data: memberRows } = await supabase
+              .from('class_members')
+              .select('class_code')
+              .in('class_code', codes);
+            if (Array.isArray(memberRows)) {
+              const countsByCode = new Map<string, number>();
+              for (const row of memberRows) {
+                const code = String((row as any)?.class_code || '').toUpperCase();
+                if (code) countsByCode.set(code, (countsByCode.get(code) || 0) + 1);
+              }
+              loaded.forEach((cls) => {
+                const code = normalizeClassCode(cls.classCode || '');
+                if (code && countsByCode.has(code)) {
+                  cls.classmates = countsByCode.get(code)!;
+                }
+              });
+            }
+          } catch {}
+        }
+
         const sorted = sortClassesByBlock(loaded);
         skipClassesSaveRef.current = true;
         setClasses(sorted);
@@ -1126,10 +1157,17 @@ export default function App() {
     if (!invite) return;
 
     const completeJoin = async () => {
+      const normalizedCode = normalizeClassCode(invite.class_data.classCode || invite.class_code || '');
+      if (normalizedCode) {
+        try {
+          await supabase.rpc('join_class', { code: normalizedCode });
+        } catch {}
+      }
+      const realCount = normalizedCode ? await getClassMemberCount(normalizedCode) : null;
       const joinedClass: ClassData = {
         ...invite.class_data,
         id: Date.now().toString(),
-        classmates: (invite.class_data.classmates || 0) + 1,
+        classmates: realCount !== null && realCount > 0 ? realCount : (invite.class_data.classmates || 0) + 1,
         classmateNames: [...(invite.class_data.classmateNames || []), ...(userData.name ? [userData.name] : [])],
       };
       handleAddClass(joinedClass);
@@ -1441,7 +1479,15 @@ export default function App() {
     };
     setClasses((prev) => sortClassesByBlock([...prev, classWithImage]));
   };
-  const handleRemoveClass = (id: string) => setClasses((prev) => prev.filter((c) => c.id !== id));
+  const handleRemoveClass = (id: string) => {
+    const target = classes.find((c) => c.id === id);
+    setClasses((prev) => prev.filter((c) => c.id !== id));
+    if (target?.classCode && session?.user?.id) {
+      supabase.rpc('leave_class', { p_code: target.classCode }).then(({ error }) => {
+        if (error) console.error('Error leaving class:', error.message);
+      });
+    }
+  };
   const handleUpdateClass = (updatedClass: ClassData) => {
     const classWithImage = {
       ...updatedClass,

@@ -86,6 +86,22 @@ export async function findExistingClasses(
   }
 }
 
+/** Returns the active member count from `class_members` for a class code, or null on failure. */
+export async function getClassMemberCount(rawCode: string): Promise<number | null> {
+  const normalized = normalizeClassCode(rawCode);
+  if (!normalized) return null;
+  try {
+    const { count, error } = await supabase
+      .from('class_members')
+      .select('user_id', { count: 'exact', head: true })
+      .eq('class_code', normalized);
+    if (error || typeof count !== 'number') return null;
+    return count;
+  } catch {
+    return null;
+  }
+}
+
 /** Looks up a class by code via RPC and registers membership in `class_members`. */
 export async function lookupClassByCode(
   rawCode: string,
@@ -100,6 +116,7 @@ export async function lookupClassByCode(
   if (error || !classData) return null;
 
   await supabase.rpc('join_class', { code: normalized });
+  const memberCount = await getClassMemberCount(normalized);
 
   const meta = classData as Record<string, any>;
   return {
@@ -116,7 +133,7 @@ export async function lookupClassByCode(
     files: [],
     documents: 0,
     apPracticeTests: [],
-    classmates: 1,
+    classmates: memberCount !== null && memberCount > 0 ? memberCount : 1,
     classmateNames: userName ? [userName] : [],
   };
 }
