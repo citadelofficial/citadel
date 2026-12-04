@@ -9,6 +9,7 @@ import {
   AppState,
   Dimensions,
   Easing,
+  Linking,
   Modal,
   ScrollView,
   Share,
@@ -34,7 +35,6 @@ import { PersonProfileScreen } from './src/screens/PersonProfileScreen';
 import { InfoPageScreen } from './src/screens/InfoPageScreen';
 import { SchoolScreen } from './src/screens/SchoolScreen';
 import { NativeTabs, isTabScreen, type TabScreen } from './src/components/NativeTabs';
-import { ShortSheet } from './src/components/ShortSheet';
 import { EdgeSwipeBack } from './src/components/EdgeSwipeBack';
 import { SwipeBackUnderlay } from './src/components/SwipeBackUnderlay';
 import type { Screen, FriendData, ClassInvite } from './src/types';
@@ -48,7 +48,7 @@ import { signOutFromGoogle } from './src/lib/googleAuth';
 import { Session } from '@supabase/supabase-js';
 import { sortClassesByBlock, resolveClassImage } from './src/data/classImages';
 import { appendUserSchools } from './src/lib/schoolUtils';
-import { success, warning, error as hapticError } from './src/utils/haptics';
+import { success, tap, warning, error as hapticError } from './src/utils/haptics';
 
 const SUPPORT_EMAIL = 'my.citadel.official@gmail.com';
 
@@ -141,7 +141,6 @@ export default function App() {
   } | null>(null);
   const [socialBirthYear, setSocialBirthYear] = useState<number | null>(null);
   const [showSocialBirthYearPicker, setShowSocialBirthYearPicker] = useState(false);
-  const socialBirthYearScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [socialAgreedTerms, setSocialAgreedTerms] = useState(false);
   const [socialSubmitting, setSocialSubmitting] = useState(false);
   const [personModalOpen, setPersonModalOpen] = useState(false);
@@ -1690,8 +1689,7 @@ export default function App() {
     const baseEnabled =
       interactive &&
       tutorialStep === 0 &&
-      pendingSocialUser === null &&
-      !showSocialBirthYearPicker;
+      pendingSocialUser === null;
 
     if (screen === 'profile') {
       return (
@@ -2088,17 +2086,52 @@ export default function App() {
                 Please confirm your birth year and review our guidelines to complete your account setup.
               </Text>
 
-              {/* Birth Year Button */}
+              {/* Birth Year Button + Inline Picker */}
               <TouchableOpacity
-                style={styles.yearSelectorBtn}
-                onPress={() => setShowSocialBirthYearPicker(true)}
+                style={[styles.yearSelectorBtn, showSocialBirthYearPicker && { marginBottom: 8 }]}
+                onPress={() => setShowSocialBirthYearPicker((v) => !v)}
+                accessibilityRole="button"
+                accessibilityLabel={socialBirthYear ? `Birth year ${socialBirthYear}` : 'Select your birth year'}
+                accessibilityState={{ expanded: showSocialBirthYearPicker }}
               >
                 <Ionicons name="calendar-outline" size={18} color={colors.textSecondary} />
                 <Text style={socialBirthYear ? styles.yearSelectorTextSelected : styles.yearSelectorTextPlaceholder}>
                   {socialBirthYear ? `Birth Year: ${socialBirthYear}` : 'Select your birth year'}
                 </Text>
-                <Ionicons name="chevron-down" size={18} color={colors.textSecondary} />
+                <View style={{ transform: [{ rotate: showSocialBirthYearPicker ? '180deg' : '0deg' }] }}>
+                  <Ionicons name="chevron-down" size={18} color={colors.textSecondary} />
+                </View>
               </TouchableOpacity>
+
+              {showSocialBirthYearPicker && (
+                <ScrollView
+                  style={styles.inlineYearScroll}
+                  nestedScrollEnabled
+                  showsVerticalScrollIndicator
+                >
+                  {Array.from({ length: CURRENT_YEAR - 1939 }, (_, i) => CURRENT_YEAR - i).map((year) => {
+                    const isSelected = socialBirthYear === year;
+                    return (
+                      <TouchableOpacity
+                        key={year}
+                        style={styles.inlineYearRow}
+                        onPress={() => {
+                          tap('light');
+                          handleSelectSocialBirthYear(year);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Birth year ${year}`}
+                        accessibilityState={{ selected: isSelected }}
+                      >
+                        <Text style={[styles.inlineYearText, isSelected && styles.inlineYearTextSelected]}>
+                          {year}
+                        </Text>
+                        {isSelected && <Ionicons name="checkmark" size={18} color={colors.maroon} />}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              )}
 
               {/* Terms Checkbox */}
               <TouchableOpacity
@@ -2113,20 +2146,14 @@ export default function App() {
                   I agree to the{' '}
                   <Text
                     style={styles.termsLink}
-                    onPress={() => {
-                      setActiveInfoPage('terms');
-                      navigateTo('info-page');
-                    }}
+                    onPress={() => Linking.openURL('https://mycitadel.us/terms').catch(() => {})}
                   >
                     Terms of Service
                   </Text>{' '}
                   and{' '}
                   <Text
                     style={styles.termsLink}
-                    onPress={() => {
-                      setActiveInfoPage('privacy');
-                      navigateTo('info-page');
-                    }}
+                    onPress={() => Linking.openURL('https://mycitadel.us/privacy').catch(() => {})}
                   >
                     Privacy Policy
                   </Text>
@@ -2156,6 +2183,7 @@ export default function App() {
                 onPress={async () => {
                   await signOutFromGoogle().catch(() => {});
                   await supabase.auth.signOut().catch(() => {});
+                  setShowSocialBirthYearPicker(false);
                   setSession(null);
                   setPendingSocialUser(null);
                   setCurrentScreen('onboarding');
@@ -2166,29 +2194,6 @@ export default function App() {
             </View>
           </View>
         </Modal>
-
-        {/* Birth Year Picker Sheet */}
-        <ShortSheet
-          visible={showSocialBirthYearPicker}
-          onClose={() => setShowSocialBirthYearPicker(false)}
-          title="Select Birth Year"
-          scrollableRef={socialBirthYearScrollRef}
-          maxContentHeight={420}
-        >
-          <ScrollView ref={socialBirthYearScrollRef} style={{ maxHeight: 320 }}>
-            {Array.from({ length: CURRENT_YEAR - 1939 }, (_, i) => CURRENT_YEAR - i).map((year) => (
-              <TouchableOpacity
-                key={year}
-                style={styles.pickerRow}
-                onPress={() => handleSelectSocialBirthYear(year)}
-              >
-                <Text style={[styles.pickerRowText, socialBirthYear === year && styles.pickerRowTextActive]}>
-                  {year}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
-        </ShortSheet>
       </View>
     </SafeAreaProvider>
   );
@@ -2322,38 +2327,31 @@ const styles = StyleSheet.create({
     fontFamily: fonts.medium,
     color: colors.textTertiary,
   },
-  pickerCard: {
-    backgroundColor: '#FAF5EE',
-    borderRadius: 20,
-    padding: 20,
+  inlineYearScroll: {
     width: '100%',
-    maxWidth: 320,
+    maxHeight: 240,
+    borderRadius: 14,
+    backgroundColor: colors.bgSecondary,
+    borderWidth: 1,
+    borderColor: '#E8DED2',
+    marginBottom: 16,
   },
-  pickerHeader: {
+  inlineYearRow: {
+    height: 44,
+    paddingHorizontal: 16,
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 12,
-    paddingBottom: 8,
-    borderBottomWidth: 1,
+    justifyContent: 'space-between',
+    borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#E8DED2',
   },
-  pickerTitle: {
-    fontSize: 16,
-    fontFamily: fonts.bold,
-    color: colors.textPrimary,
-  },
-  pickerRow: {
-    paddingVertical: 12,
-    alignItems: 'center',
-  },
-  pickerRowText: {
-    fontSize: 16,
+  inlineYearText: {
+    fontSize: 15,
     fontFamily: fonts.medium,
     color: colors.textPrimary,
   },
-  pickerRowTextActive: {
-    fontFamily: fonts.bold,
+  inlineYearTextSelected: {
+    fontFamily: fonts.semiBold,
     color: colors.maroon,
   },
 });

@@ -2,11 +2,13 @@ import { Alert } from 'react-native';
 import { supabase } from './supabase';
 
 let GoogleSignin: any = null;
+let statusCodes: any = null;
 
 try {
   // Safe load so missing TurboModule in Expo Go does not crash app on launch
   const googleSigninModule = require('@react-native-google-signin/google-signin');
   GoogleSignin = googleSigninModule.GoogleSignin;
+  statusCodes = googleSigninModule.statusCodes;
 
   if (GoogleSignin) {
     const iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID;
@@ -45,6 +47,10 @@ export async function signInWithGoogle() {
   try {
     await GoogleSignin.hasPlayServices();
     const res = await GoogleSignin.signIn();
+    if (res?.type === 'cancelled') {
+      return;
+    }
+
     const idToken = res.data?.idToken || (res as any)?.idToken;
     if (!idToken) throw new Error('No ID token from Google');
 
@@ -55,8 +61,15 @@ export async function signInWithGoogle() {
     if (error) throw error;
   } catch (e: any) {
     console.log('Google sign-in error', e);
-    // Ignore user cancellations
-    if (e.code === 'SIGN_IN_CANCELLED' || e.code === '12501' || e.code === -5) {
+    // Ignore user cancellations and duplicate in-progress triggers
+    if (
+      (statusCodes &&
+        (e?.code === statusCodes.SIGN_IN_CANCELLED || e?.code === statusCodes.IN_PROGRESS)) ||
+      e?.code === 'SIGN_IN_CANCELLED' ||
+      e?.code === 'IN_PROGRESS' ||
+      e?.code === '12501' ||
+      e?.code === -5
+    ) {
       return;
     }
     Alert.alert('Google Sign-In', e?.message || 'Could not complete Google sign-in.');

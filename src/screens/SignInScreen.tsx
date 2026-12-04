@@ -15,6 +15,7 @@ import {
   Modal,
   ActivityIndicator,
   Alert,
+  AppState,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -160,6 +161,56 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     }, 1000);
     return () => clearInterval(interval);
   }, [resetResendCooldown]);
+
+  const focusOtp = useCallback(() => {
+    otpInputRef.current?.blur();
+    requestAnimationFrame(() => {
+      otpInputRef.current?.focus();
+    });
+  }, []);
+
+  const focusResetCode = useCallback(() => {
+    resetCodeInputRef.current?.blur();
+    requestAnimationFrame(() => {
+      resetCodeInputRef.current?.focus();
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!showOtp && !(showReset && resetStep === 'code')) return;
+
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') return;
+      if (focusTimer) clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => {
+        if (showOtp) {
+          if (otpCode.length < 6 && !otpLoading && !verifyingRef.current) {
+            focusOtp();
+          }
+        } else if (showReset && resetStep === 'code') {
+          if (resetCode.length < 6 && !resetCodeLoading && !resetVerifyingRef.current) {
+            focusResetCode();
+          }
+        }
+      }, 300);
+    });
+
+    return () => {
+      sub.remove();
+      if (focusTimer) clearTimeout(focusTimer);
+    };
+  }, [
+    showOtp,
+    showReset,
+    resetStep,
+    otpCode.length,
+    otpLoading,
+    resetCode.length,
+    resetCodeLoading,
+    focusOtp,
+    focusResetCode,
+  ]);
 
   useEffect(() => {
     const pulseLoop = Animated.loop(
@@ -409,6 +460,8 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     if (codeToVerify === lastVerifiedCodeRef.current && otpLoading) return;
     // H-3: Block after too many failed OTP attempts
     if (otpAttempts >= 5) {
+      setOtpLoading(false);
+      verifyingRef.current = false;
       setOtpError('Too many failed attempts. Please request a new code.');
       return;
     }
@@ -447,7 +500,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         triggerShake(otpShake);
         setOtpCode('');
         lastVerifiedCodeRef.current = '';
-        setTimeout(() => otpInputRef.current?.focus(), 100);
+        setTimeout(focusOtp, 100);
         setOtpError("That code didn't work. Check your latest email or tap Resend.");
         return;
       }
@@ -557,7 +610,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           triggerShake(resetCodeShake);
           setResetCode('');
           lastResetCodeRef.current = '';
-          setTimeout(() => resetCodeInputRef.current?.focus(), 100);
+          setTimeout(focusResetCode, 100);
           setResetCodeError("That code didn't work. Check your latest email or tap Resend.");
           return;
         }
@@ -615,7 +668,23 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
         <TouchableOpacity
-          onPress={showReset ? () => { setShowReset(false); setResetStep('email'); setResetCodeError(null); } : showOtp ? () => setShowOtp(false) : onBack}
+          onPress={
+            showReset
+              ? () => {
+                  setShowReset(false);
+                  setResetStep('email');
+                  setResetCodeError(null);
+                  setResetCodeLoading(false);
+                  resetVerifyingRef.current = false;
+                }
+              : showOtp
+              ? () => {
+                  setShowOtp(false);
+                  setOtpLoading(false);
+                  verifyingRef.current = false;
+                }
+              : onBack
+          }
           style={styles.backBtn}
           accessibilityRole="button"
           accessibilityLabel={showReset ? 'Back to sign in' : showOtp ? 'Go back to sign in form' : 'Go back'}
@@ -677,7 +746,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                     <Animated.View style={[styles.otpInputContainer, { transform: [{ translateX: resetCodeShake }] }]}>
                       <TouchableOpacity
                         activeOpacity={1}
-                        onPress={() => resetCodeInputRef.current?.focus()}
+                        onPress={focusResetCode}
                         style={styles.otpBoxesRow}
                       >
                         {[0, 1, 2, 3, 4, 5].map((index) => {
@@ -708,6 +777,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                         keyboardType="number-pad"
                         maxLength={6}
                         textContentType="oneTimeCode"
+                        autoComplete="one-time-code"
                         autoFocus
                         editable={!resetCodeLoading}
                         accessibilityLabel="Enter 6-digit reset code"
@@ -836,7 +906,12 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                   {'  '}
                   <Text
                     style={{ color: colors.maroon, fontFamily: fonts.semiBold, fontSize: 13 }}
-                    onPress={() => { setShowOtp(false); setOtpError(null); }}
+                    onPress={() => {
+                      setShowOtp(false);
+                      setOtpError(null);
+                      setOtpLoading(false);
+                      verifyingRef.current = false;
+                    }}
                   >
                     Wrong email?
                   </Text>
@@ -852,7 +927,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                 <Animated.View style={[styles.otpInputContainer, { transform: [{ translateX: otpShake }] }]}>
                   <TouchableOpacity
                     activeOpacity={1}
-                    onPress={() => otpInputRef.current?.focus()}
+                    onPress={focusOtp}
                     style={styles.otpBoxesRow}
                   >
                     {[0, 1, 2, 3, 4, 5].map((index) => {
@@ -883,6 +958,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                     keyboardType="number-pad"
                     maxLength={6}
                     textContentType="oneTimeCode"
+                    autoComplete="one-time-code"
                     autoFocus={true}
                     editable={!otpLoading}
                     accessibilityLabel="Enter 6-digit verification code"
