@@ -11,10 +11,12 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
+import { SymbolView } from 'expo-symbols';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '../theme';
 import { select } from '../utils/haptics';
 import { supabase } from '../lib/supabase';
+import { askNotesWithAI, type AskNoteExcerpt } from '../lib/gemini';
 import { useTabBottomPadding } from '../lib/activeTaskStore';
 import type { ClassData, FriendData } from '../types';
 
@@ -70,12 +72,85 @@ interface Props {
   classes: ClassData[];
   friends: FriendData[];
   currentUsername?: string;
+  currentUserName?: string;
   onCourseOpen: (classId: string) => void;
   onOpenFile: (classId: string, fileId: number) => void;
   onPersonOpen: (person: FriendData) => void;
   onScanOpen?: () => void;
   onFilesOpen?: () => void;
   onFriendsOpen?: () => void;
+}
+
+interface AskSourceItem {
+  key: string;
+  index: number;
+  title: string;
+  classId: string;
+  className: string;
+  author: string;
+  fileId?: number;
+}
+
+interface AskAnswerState {
+  answer: string;
+  sources: AskSourceItem[];
+}
+
+const QUESTION_START_REGEX =
+  /^(who|what|when|where|why|how|which|explain|define|compare|summarize)\b/i;
+
+const ASK_STOP_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'between', 'but',
+  'by', 'can', 'compare', 'could', 'define', 'did', 'do', 'does', 'during',
+  'else', 'explain', 'for', 'from', 'had', 'has', 'have', 'he', 'her', 'here',
+  'his', 'how', 'i', 'if', 'in', 'into', 'is', 'it', 'its', 'like', 'may', 'me',
+  'might', 'must', 'my', 'no', 'not', 'of', 'on', 'or', 'our', 'out', 'over',
+  's', 'she', 'should', 'so', 'some', 'such', 'summarize', 't', 'than', 'that',
+  'the', 'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those',
+  'through', 'to', 'under', 'was', 'we', 'were', 'what', 'when', 'where',
+  'which', 'who', 'why', 'will', 'with', 'would', 'you', 'your',
+]);
+
+function isQuestionQuery(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  return trimmed.endsWith('?') || QUESTION_START_REGEX.test(trimmed);
+}
+
+function stripMarkdown(input: string): string {
+  if (!input) return '';
+  return input
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s{0,3}(?:[-*+]|(?:\d+\.))\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/(\*\*|__|\*|_|~~)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractQuestionKeywords(query: string): string[] {
+  const tokens = normalizeText(query)
+    .split(' ')
+    .filter((w) => w.length > 0 && !ASK_STOP_WORDS.has(w));
+  return Array.from(new Set(tokens));
+}
+
+function countKeywordMatches(normText: string, keywords: string[]): number {
+  if (!normText) return 0;
+  const words = new Set(normText.split(' ').filter(Boolean));
+  let hits = 0;
+  for (const kw of keywords) {
+    if (words.has(kw)) {
+      hits += 2;
+    } else if (normText.includes(kw)) {
+      hits += 1;
+    }
+  }
+  return hits;
 }
 
 const FILTER_OPTIONS: { key: SearchFilter; label: string }[] = [
@@ -220,6 +295,7 @@ export function SearchScreen({
   classes,
   friends,
   currentUsername,
+  currentUserName,
   onCourseOpen,
   onOpenFile,
   onPersonOpen,
@@ -235,7 +311,11 @@ export function SearchScreen({
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [remotePeople, setRemotePeople] = useState<RemotePersonResult[]>([]);
   const [remoteSearching, setRemoteSearching] = useState(false);
+  const [askLoading, setAskLoading] = useState(false);
+  const [askAnswer, setAskAnswer] = useState<AskAnswerState | null>(null);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const askCacheRef = useRef<Map<string, AskAnswerState | null>>(new Map());
+  const askRequestIdRef = useRef(0);
 
   useEffect(() => {
     AsyncStorage.getItem(RECENT_SEARCHES_KEY)
@@ -252,6 +332,249 @@ export function SearchScreen({
   useEffect(() => {
     setExpandedSections(new Set());
   }, [query, filter]);
+
+  useEffect(() => {
+    askRequestIdRef.current += 1;
+    setAskLoading(false);
+    setAskAnswer(null);
+  }, [query]);
+
+  const runAskNotes = async (submittedQuery: string) => {
+    const cleanQuery = submittedQuery.trim();
+    if (!cleanQuery || !isQuestionQuery(cleanQuery)) return;
+
+    const cacheKey = cleanQuery.toLowerCase();
+    if (askCacheRef.current.has(cacheKey)) {
+      const cached = askCacheRef.current.get(cacheKey) || null;
+      setAskLoading(false);
+      setAskAnswer(cached);
+      return;
+    }
+
+    const keywords = extractQuestionKeywords(cleanQuery);
+    if (keywords.length === 0 || classes.length === 0) {
+      setAskLoading(false);
+      setAskAnswer(null);
+      return;
+    }
+
+    const reqId = ++askRequestIdRef.current;
+    setAskLoading(true);
+    setAskAnswer(null);
+
+    try {
+      const seenKeys = new Set<string>();
+      const candidates: Array<{
+        key: string;
+        title: string;
+        classId: string;
+        className: string;
+        author: string;
+        text: string;
+        fileId?: number;
+        score: number;
+      }> = [];
+
+      const ownNameLower = (currentUserName || '').trim().toLowerCase();
+      const ownHandleLower = (currentUsername || '').trim().toLowerCase().replace(/^@/, '');
+
+      const resolveAuthor = (rawAuthor: string | undefined, isOwnRow: boolean, peerFallback?: string): string => {
+        if (isOwnRow) return 'You';
+        const trimmedAuthor = (rawAuthor || '').trim();
+        const lower = trimmedAuthor.toLowerCase();
+        if (!trimmedAuthor || lower === 'you') {
+          return peerFallback || 'You';
+        }
+        if (ownNameLower && lower === ownNameLower) return 'You';
+        if (ownHandleLower && lower.replace(/^@/, '') === ownHandleLower) return 'You';
+        return trimmedAuthor.split(/\s+/)[0];
+      };
+
+      const addCandidate = (entry: {
+        dedupeKey: string;
+        key: string;
+        title: string;
+        rawBody: string;
+        classId: string;
+        className: string;
+        author: string;
+        fileId?: number;
+      }) => {
+        if (seenKeys.has(entry.dedupeKey)) return;
+        const plainBody = stripMarkdown(entry.rawBody);
+        const cleanTitle = (entry.title || '').trim() || 'Untitled Note';
+        if (!plainBody && !cleanTitle) return;
+
+        const titleHits = countKeywordMatches(normalizeText(cleanTitle), keywords);
+        const bodyHits = countKeywordMatches(normalizeText(plainBody), keywords);
+        if (titleHits === 0 && bodyHits === 0) return;
+
+        seenKeys.add(entry.dedupeKey);
+        candidates.push({
+          key: entry.key,
+          title: cleanTitle,
+          classId: entry.classId,
+          className: entry.className,
+          author: entry.author,
+          text: plainBody.slice(0, 1500),
+          fileId: entry.fileId,
+          score: titleHits * 4 + bodyHits,
+        });
+      };
+
+      const collectClassContent = (
+        targetClassId: string,
+        targetClassName: string,
+        sourceClass: ClassData,
+        options: { isOwnRow: boolean; peerFallback?: string; allowFileOpen: boolean; rowPrefix: string }
+      ) => {
+        for (const unit of sourceClass.units || []) {
+          for (const sub of unit.subUnits || []) {
+            for (const note of sub.notes || []) {
+              const title = (note.title || '').trim() || sub.title || unit.title;
+              const plainSnippet = stripMarkdown(note.content || '').slice(0, 80).toLowerCase();
+              addCandidate({
+                dedupeKey: `${targetClassId}::note::${title.toLowerCase()}::${plainSnippet}`,
+                key: `${options.rowPrefix}-${targetClassId}-${sub.id}-${note.id}`,
+                title,
+                rawBody: note.content || '',
+                classId: targetClassId,
+                className: targetClassName,
+                author: resolveAuthor(note.author, options.isOwnRow, options.peerFallback),
+              });
+            }
+          }
+        }
+
+        for (const file of sourceClass.files || []) {
+          if (!file.previewText || !file.previewText.trim()) continue;
+          const title = (file.previewTitle || file.name || '').trim() || 'Scanned Note';
+          const plainSnippet = stripMarkdown(file.previewText).slice(0, 80).toLowerCase();
+          addCandidate({
+            dedupeKey: `${targetClassId}::file::${title.toLowerCase()}::${plainSnippet}`,
+            key: `${options.rowPrefix}-file-${targetClassId}-${file.id}`,
+            title,
+            rawBody: file.previewText,
+            classId: targetClassId,
+            className: targetClassName,
+            author: options.isOwnRow ? 'You' : options.peerFallback || 'You',
+            fileId: options.allowFileOpen ? file.id : undefined,
+          });
+        }
+      };
+
+      const classByCode = new Map<string, ClassData>();
+      for (const cls of classes) {
+        const normalizedCode = (cls.classCode || '').trim().toUpperCase();
+        if (normalizedCode && !classByCode.has(normalizedCode)) {
+          classByCode.set(normalizedCode, cls);
+        }
+        collectClassContent(cls.id, cls.title, cls, {
+          isOwnRow: false,
+          allowFileOpen: true,
+          rowPrefix: 'local',
+        });
+      }
+
+      const codes = Array.from(classByCode.keys());
+      if (codes.length > 0) {
+        try {
+          const [authRes, notesRes] = await Promise.all([
+            supabase.auth.getUser(),
+            supabase
+              .from('class_notes')
+              .select('class_code, user_id, class_data')
+              .in('class_code', codes),
+          ]);
+          if (reqId !== askRequestIdRef.current) return;
+
+          const currentUserId = authRes.data?.user?.id;
+          const rows = Array.isArray(notesRes.data) ? notesRes.data : [];
+          rows.forEach((row: any, rowIdx: number) => {
+            const code = String(row?.class_code || '').trim().toUpperCase();
+            const targetClass = classByCode.get(code);
+            if (!targetClass || !row?.class_data) return;
+
+            const isOwnRow = !!currentUserId && row.user_id === currentUserId;
+            const peerName = friends.find((f) => f.id === row.user_id)?.name;
+            const peerFallback = peerName ? peerName.trim().split(/\s+/)[0] : 'Classmate';
+
+            collectClassContent(targetClass.id, targetClass.title, row.class_data as ClassData, {
+              isOwnRow,
+              peerFallback,
+              allowFileOpen: false,
+              rowPrefix: `peer-${rowIdx}`,
+            });
+          });
+        } catch {
+          // Proceed with local class notes if remote query fails
+        }
+      }
+
+      if (reqId !== askRequestIdRef.current) return;
+
+      const topNotes = candidates
+        .sort((a, b) => b.score - a.score || b.text.length - a.text.length)
+        .slice(0, 8);
+
+      if (topNotes.length === 0) {
+        setAskLoading(false);
+        setAskAnswer(null);
+        return;
+      }
+
+      const excerpts: AskNoteExcerpt[] = topNotes.map((item, idx) => ({
+        index: idx + 1,
+        title: item.title,
+        className: item.className,
+        author: item.author,
+        text: item.text,
+      }));
+
+      const aiResult = await askNotesWithAI({
+        question: cleanQuery,
+        notes: excerpts,
+      });
+
+      if (reqId !== askRequestIdRef.current) return;
+
+      if (!aiResult) {
+        askCacheRef.current.set(cacheKey, null);
+        setAskLoading(false);
+        setAskAnswer(null);
+        return;
+      }
+
+      const sources: AskSourceItem[] = aiResult.citedIndices
+        .map((idx) => {
+          const item = topNotes[idx - 1];
+          if (!item) return null;
+          return {
+            key: `src-${idx}-${item.key}`,
+            index: idx,
+            title: item.title,
+            classId: item.classId,
+            className: item.className,
+            author: item.author,
+            fileId: item.fileId,
+          } as AskSourceItem;
+        })
+        .filter((s): s is AskSourceItem => s !== null);
+
+      const finalState: AskAnswerState = {
+        answer: aiResult.answer,
+        sources,
+      };
+      askCacheRef.current.set(cacheKey, finalState);
+      setAskLoading(false);
+      setAskAnswer(finalState);
+    } catch {
+      if (reqId === askRequestIdRef.current) {
+        setAskLoading(false);
+        setAskAnswer(null);
+      }
+    }
+  };
 
   const saveRecentSearch = (term: string) => {
     const trimmed = term.trim();
@@ -547,7 +870,12 @@ export function SearchScreen({
             autoCapitalize="none"
             autoCorrect={false}
             returnKeyType="search"
-            onSubmitEditing={() => saveRecentSearch(trimmedQuery)}
+            onSubmitEditing={() => {
+              saveRecentSearch(trimmedQuery);
+              if (isQuestionQuery(trimmedQuery)) {
+                void runAskNotes(trimmedQuery);
+              }
+            }}
             accessibilityLabel="Search people, classes, and notes"
           />
           {trimmedQuery.length > 0 && (
@@ -708,6 +1036,69 @@ export function SearchScreen({
           </>
         ) : (
           <>
+            {askLoading && (
+              <View style={styles.section}>
+                <View style={styles.loadingRow}>
+                  <ActivityIndicator size="small" color={ACCENT} />
+                </View>
+              </View>
+            )}
+
+            {!askLoading && askAnswer && (
+              <View style={styles.section}>
+                <View style={styles.askCard} accessibilityLabel={askAnswer.answer}>
+                  <View style={styles.askHeaderRow}>
+                    <SymbolView
+                      name="sparkles"
+                      size={13}
+                      weight="semibold"
+                      tintColor={ACCENT}
+                      fallback={<Ionicons name="sparkles" size={13} color={ACCENT} />}
+                    />
+                    <Text style={styles.askHeaderLabel}>From your notes</Text>
+                  </View>
+                  <Text style={styles.askAnswerText} selectable>
+                    {askAnswer.answer}
+                  </Text>
+                  {askAnswer.sources.length > 0 && (
+                    <View style={styles.askSourcesBlock}>
+                      <Text style={styles.askSourcesHeading}>Sources</Text>
+                      {askAnswer.sources.map((src) => (
+                        <TouchableOpacity
+                          key={src.key}
+                          style={styles.askSourceRow}
+                          onPress={() => {
+                            select();
+                            saveRecentSearch(trimmedQuery);
+                            if (src.fileId !== undefined) {
+                              onOpenFile(src.classId, src.fileId);
+                            } else {
+                              onCourseOpen(src.classId);
+                            }
+                          }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Open ${src.title}, ${src.className}, by ${src.author}`}
+                        >
+                          <View style={styles.askSourceBadge}>
+                            <Text style={styles.askSourceBadgeText}>{src.index}</Text>
+                          </View>
+                          <View style={styles.rowBody}>
+                            <Text style={styles.rowTitle} numberOfLines={1}>
+                              {src.title}
+                            </Text>
+                            <Text style={styles.rowSubtitle} numberOfLines={1}>
+                              {`${src.className} · ${src.author}`}
+                            </Text>
+                          </View>
+                          <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+                </View>
+              </View>
+            )}
+
             {showPeople && (
               <View style={styles.section}>
                 {renderSectionHeader('People', matchedPeople.length, 'people')}
@@ -895,7 +1286,7 @@ export function SearchScreen({
               </View>
             )}
 
-            {!hasAnyResults && !remoteSearching && (
+            {!hasAnyResults && !remoteSearching && !askLoading && !askAnswer && (
               <View style={styles.emptyCard}>
                 <Ionicons name="search-outline" size={24} color={colors.textTertiary} />
                 <Text style={styles.emptyTitle}>{`No results for "${trimmedQuery}"`}</Text>
@@ -1121,5 +1512,65 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 19,
+  },
+  askCard: {
+    padding: 16,
+    borderRadius: 20,
+    backgroundColor: colors.bgPrimary,
+    borderWidth: 1.5,
+    borderColor: colors.warmBorder,
+    gap: 10,
+  },
+  askHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  askHeaderLabel: {
+    fontSize: 12,
+    fontFamily: fonts.bold,
+    color: ACCENT,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  askAnswerText: {
+    fontSize: 15,
+    fontFamily: fonts.regular,
+    color: colors.textPrimary,
+    lineHeight: 22,
+  },
+  askSourcesBlock: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.warmBorder,
+    paddingTop: 10,
+    gap: 4,
+  },
+  askSourcesHeading: {
+    fontSize: 12,
+    fontFamily: fonts.bold,
+    color: colors.textSecondary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 4,
+  },
+  askSourceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 44,
+    paddingVertical: 6,
+  },
+  askSourceBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 8,
+    backgroundColor: '#FFF5ED',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  askSourceBadgeText: {
+    fontSize: 12,
+    fontFamily: fonts.bold,
+    color: ACCENT,
   },
 });

@@ -2023,6 +2023,7 @@ export default function App() {
                           classes={classes}
                           friends={activeFriends}
                           currentUsername={userData.username}
+                          currentUserName={userData.name}
                           onCourseOpen={handleOpenCourse}
                           onOpenFile={(classId, fileId) => openFiles(classId, fileId)}
                           onPersonOpen={(person) => openPersonProfile(person)}

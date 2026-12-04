@@ -5,9 +5,12 @@ import { supabase } from './supabase';
 // All AI calls are proxied through 'gemini-proxy' to keep the key secure.
 
 // ─── Server-side AI proxy ────────────────────────────────────────
-async function callGemini(prompt: string, contents?: any): Promise<string> {
+async function callGemini(prompt: string, contents?: any, model?: string): Promise<string> {
+  const body = contents
+    ? { contents, ...(model ? { model } : {}) }
+    : { prompt, ...(model ? { model } : {}) };
   const { data, error } = await supabase.functions.invoke('gemini-proxy', {
-    body: contents ? { contents } : { prompt },
+    body,
   });
   if (error) {
     throw new Error(error.message || 'Failed to call AI service');
@@ -839,5 +842,74 @@ Rules:
     return { success: true, summary: text };
   } catch (err) {
     return { success: false, summary: '', error: formatError(err) };
+  }
+}
+
+export interface AskNoteExcerpt {
+  index: number;
+  title: string;
+  className: string;
+  author: string;
+  text: string;
+}
+
+export interface AskNotesAnswer {
+  answer: string;
+  citedIndices: number[];
+}
+
+const ASK_NOTES_SYSTEM_INSTRUCTION =
+  'Answer ONLY from the numbered notes. Cite sources inline like [1], [2]. Keep it to 2 to 5 sentences. If the notes don\'t contain the answer, reply exactly NO_ANSWER. Never use outside knowledge.';
+
+export async function askNotesWithAI(params: {
+  question: string;
+  notes: AskNoteExcerpt[];
+}): Promise<AskNotesAnswer | null> {
+  const { question, notes } = params;
+  if (!question.trim() || notes.length === 0) {
+    return null;
+  }
+
+  try {
+    const formattedNotes = notes
+      .map(
+        (n) =>
+          `[${n.index}] Title: ${n.title}\nClass: ${n.className}\nAuthor: ${n.author}\n${n.text}`
+      )
+      .join('\n\n---\n\n');
+
+    const prompt = `${ASK_NOTES_SYSTEM_INSTRUCTION}
+
+Question: ${question.trim()}
+
+Notes:
+${formattedNotes}`;
+
+    const raw = (await callGemini(prompt, undefined, 'gemini-2.5-flash-lite'))?.trim() || '';
+    if (!raw || raw === 'NO_ANSWER' || /^NO_ANSWER\b/.test(raw)) {
+      return null;
+    }
+
+    const validIndices = new Set(notes.map((n) => n.index));
+    const citedIndices: number[] = [];
+    const seen = new Set<number>();
+    const citeRegex = /\[(\d+(?:\s*,\s*\d+)*)\]/g;
+    let match: RegExpExecArray | null;
+    while ((match = citeRegex.exec(raw)) !== null) {
+      const nums = match[1].split(',').map((s) => parseInt(s.trim(), 10));
+      for (const idx of nums) {
+        if (validIndices.has(idx) && !seen.has(idx)) {
+          seen.add(idx);
+          citedIndices.push(idx);
+        }
+      }
+    }
+
+    return {
+      answer: raw,
+      citedIndices,
+    };
+  } catch {
+    return null;
   }
 }
