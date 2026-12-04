@@ -110,11 +110,12 @@ export function SchoolScreen({
         const seen = new Set<string>();
         const mapped: SchoolMember[] = [];
         for (const p of allProfiles) {
-          if (seen.has(p.id)) continue;
+          const displayName = (p?.display_name || p?.username || '').trim();
+          if (!p?.id || !displayName || seen.has(p.id)) continue;
           seen.add(p.id);
           mapped.push({
             id: p.id,
-            name: p.display_name || p.username || 'User',
+            name: displayName,
             username: p.username || '',
             grade: p.grade || '',
             avatarUrl: p.avatar_url || null,

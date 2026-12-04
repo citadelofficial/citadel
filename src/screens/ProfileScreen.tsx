@@ -473,12 +473,14 @@ export function ProfileScreen({
                 if (data) {
                     const mySchoolsLower = userData.schools.map(s => s.toLowerCase());
                     const matching = data.filter((p: any) => {
+                        const displayName = (p?.display_name || p?.username || '').trim();
+                        if (!p?.id || !displayName) return false;
                         const personSchools: string[] = Array.isArray(p.schools) ? p.schools : (p.school ? [p.school] : []);
                         return personSchools.some(s => mySchoolsLower.includes(s.toLowerCase()));
                     });
                     setSchoolmates(matching.map((p: any) => ({
                         id: p.id,
-                        name: p.display_name || p.username || 'User',
+                        name: (p.display_name || p.username).trim(),
                         color: '#E0E7FF',
                         status: 'offline' as const,
                         schoolList: Array.isArray(p.schools) ? p.schools : (p.school ? [p.school] : []),

@@ -921,16 +921,18 @@ export default function App() {
           .in('id', uniqueIds);
 
         if (profiles) {
-          const friendData: FriendData[] = profiles.map((p: any) => ({
-            id: p.id,
-            name: p.display_name || p.username || 'User',
-            username: p.username || undefined,
-            color: '#E0E7FF',
-            status: 'offline' as const,
-            school: p.school || '',
-            grade: p.grade || '',
-            avatarUrl: p.avatar_url || null,
-          }));
+          const friendData: FriendData[] = (profiles as any[])
+            .filter((p) => p?.id && (p.display_name || p.username))
+            .map((p) => ({
+              id: p.id,
+              name: (p.display_name || p.username).trim(),
+              username: p.username || undefined,
+              color: '#E0E7FF',
+              status: 'offline' as const,
+              school: p.school || '',
+              grade: p.grade || '',
+              avatarUrl: p.avatar_url || null,
+            }));
           setFriends(friendData);
         }
       } else {
@@ -981,13 +983,15 @@ export default function App() {
           return acc;
         }, {});
         for (const r of incomingData as any[]) {
-          const profile = profileMap[r.from_user_id] || {};
+          const profile = profileMap[r.from_user_id];
+          const displayName = (profile?.display_name || profile?.username || '').trim();
+          if (!profile || !displayName) continue;
           allRequests.push({
             id: r.id,
             from_user_id: r.from_user_id,
             to_user_id: r.to_user_id,
-            from_username: profile.username || 'unknown',
-            from_display_name: profile.display_name || profile.username || 'User',
+            from_username: profile.username || '',
+            from_display_name: displayName,
             from_school: profile.school || '',
             status: r.status,
             created_at: r.created_at,
@@ -1008,16 +1012,18 @@ export default function App() {
           return acc;
         }, {});
         for (const r of outgoingData as any[]) {
-          const profile = profileMap[r.to_user_id] || {};
+          const profile = profileMap[r.to_user_id];
+          const displayName = (profile?.display_name || profile?.username || '').trim();
+          if (!profile || !displayName) continue;
           allRequests.push({
             id: r.id,
             from_user_id: r.from_user_id,
             to_user_id: r.to_user_id,
-            from_username: profile.username || 'unknown',
-            from_display_name: profile.display_name || profile.username || 'User',
+            from_username: profile.username || '',
+            from_display_name: displayName,
             from_school: profile.school || '',
-            to_username: profile.username || 'unknown',
-            to_display_name: profile.display_name || profile.username || 'User',
+            to_username: profile.username || '',
+            to_display_name: displayName,
             status: r.status,
             created_at: r.created_at,
             direction: 'outgoing',
@@ -1064,20 +1070,23 @@ export default function App() {
           return acc;
         }, {});
 
-        const invites: ClassInvite[] = data.map((r: any) => {
-          const profile = profileMap[r.from_user_id] || {};
-          return {
+        const invites: ClassInvite[] = [];
+        for (const r of data as any[]) {
+          const profile = profileMap[r.from_user_id];
+          const senderName = (profile?.display_name || profile?.username || '').trim();
+          if (!profile || !senderName) continue;
+          invites.push({
             id: r.id,
             from_user_id: r.from_user_id,
             to_user_id: r.to_user_id,
-            from_display_name: r.from_display_name || profile.display_name || profile.username || 'Someone',
+            from_display_name: senderName,
             class_title: r.class_title,
             class_code: r.class_code,
             class_data: r.class_data as ClassData,
             status: r.status,
             created_at: r.created_at,
-          };
-        });
+          });
+        }
         setClassInvites(invites);
       } else {
         setClassInvites([]);

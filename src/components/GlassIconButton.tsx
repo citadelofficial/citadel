@@ -8,6 +8,7 @@ import {
   ViewStyle,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { SymbolView, type SFSymbol } from 'expo-symbols';
 import { BlurView } from 'expo-blur';
 import {
   GlassContainer,
@@ -16,14 +17,16 @@ import {
   isLiquidGlassAvailable,
 } from 'expo-glass-effect';
 import { colors } from '../theme';
-import { select } from '../utils/haptics';
+import { select, tap } from '../utils/haptics';
 
 interface GlassIconButtonProps {
   icon: keyof typeof Ionicons.glyphMap;
+  sfSymbol?: SFSymbol;
   onPress: () => void;
   accessibilityLabel: string;
   size?: number;
   tint?: string;
+  haptic?: 'select' | 'light';
 }
 
 interface GlassGroupProps {
@@ -32,7 +35,12 @@ interface GlassGroupProps {
   style?: StyleProp<ViewStyle>;
 }
 
-function useReduceTransparency() {
+const DEFAULT_SF_SYMBOLS: Partial<Record<keyof typeof Ionicons.glyphMap, SFSymbol>> = {
+  'chevron-back': 'chevron.left',
+  pencil: 'pencil',
+};
+
+export function useReduceTransparency(): boolean {
   const [reduceTransparency, setReduceTransparency] = useState(false);
 
   useEffect(() => {
@@ -54,21 +62,24 @@ function useReduceTransparency() {
   return reduceTransparency;
 }
 
-function canUseLiquidGlass() {
+export function canUseLiquidGlass(): boolean {
   return isLiquidGlassAvailable() && isGlassEffectAPIAvailable();
 }
 
 /** Floating circular icon button using iOS 26 Liquid Glass with blur and Reduce Transparency fallbacks. */
 export function GlassIconButton({
   icon,
+  sfSymbol,
   onPress,
   accessibilityLabel,
   size = 44,
   tint,
+  haptic = 'light',
 }: GlassIconButtonProps) {
   const reduceTransparency = useReduceTransparency();
   const useGlass = !reduceTransparency && canUseLiquidGlass();
   const hitSlop = size < 44 ? Math.ceil((44 - size) / 2) : undefined;
+  const resolvedSymbol = sfSymbol ?? DEFAULT_SF_SYMBOLS[icon];
 
   const circleStyle: ViewStyle = {
     width: size,
@@ -78,12 +89,24 @@ export function GlassIconButton({
     justifyContent: 'center',
   };
 
-  const iconEl = <Ionicons name={icon} size={20} color={colors.textPrimary} />;
+  const fallbackIcon = <Ionicons name={icon} size={18} color={colors.textPrimary} />;
+  const iconEl = resolvedSymbol ? (
+    <SymbolView
+      name={resolvedSymbol}
+      size={17}
+      weight="semibold"
+      tintColor={colors.textPrimary}
+      fallback={fallbackIcon}
+    />
+  ) : (
+    fallbackIcon
+  );
 
   return (
     <Pressable
       onPress={() => {
-        select();
+        if (haptic === 'light') tap('light');
+        else select();
         onPress();
       }}
       hitSlop={hitSlop}
@@ -106,8 +129,8 @@ export function GlassIconButton({
         </GlassView>
       ) : (
         <BlurView
-          tint="systemThinMaterialLight"
-          intensity={60}
+          tint="systemChromeMaterial"
+          intensity={40}
           style={[circleStyle, styles.blurFallback]}
         >
           {iconEl}
@@ -143,12 +166,12 @@ const styles = StyleSheet.create({
   blurFallback: {
     overflow: 'hidden',
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(0,0,0,0.06)',
+    borderColor: 'rgba(255,255,255,0.35)',
   },
   solidFallback: {
-    backgroundColor: colors.bgPrimary,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(0,0,0,0.06)',
+    backgroundColor: '#fffaf5',
+    borderWidth: 1,
+    borderColor: 'rgba(0,0,0,0.08)',
   },
   groupRow: {
     flexDirection: 'row',

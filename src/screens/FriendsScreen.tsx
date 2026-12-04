@@ -164,14 +164,15 @@ function DiscoverSection({
           // Also include people whose schools array overlaps
           const allSchoolsLower = allSchools.map(s => s.toLowerCase());
           const filtered = data.filter((p: any) => {
-            if (friendIds.has(p.id)) return false;
+            const displayName = (p?.display_name || p?.username || '').trim();
+            if (!p?.id || !displayName || friendIds.has(p.id)) return false;
             // Check primary school match or schools array overlap
             const personSchools: string[] = Array.isArray(p.schools) ? p.schools : (p.school ? [p.school] : []);
             return personSchools.some((s: string) => allSchoolsLower.includes(s.toLowerCase()));
           });
           setSchoolmates(filtered.map((p: any) => ({
             id: p.id,
-            name: p.display_name || p.username || 'User',
+            name: (p.display_name || p.username).trim(),
             username: p.username || '',
             grade: p.grade || '',
             school: p.school || '',
@@ -457,19 +458,42 @@ export function FriendsScreen({
       }
       
       if (data) {
-        const filteredData = data;
-        const formattedSessions: StudySession[] = filteredData.map((session: any) => ({
-          id: session.id?.toString() || `session-${Date.now()}-${Math.random()}`,
-          title: session.title,
-          course: session.course,
-          time: session.time,
-          location: session.location || '',
-          participants: session.participants || [],
-          attendees: session.attendees || [],
-          attendee_names: session.attendee_names || session.participants || [],
-          rsvped: (session.attendees || []).includes(userId),
-          createdByMe: session.user_id === userId,
-        }));
+        const allAttendeeIds = Array.from(
+          new Set(
+            data.flatMap((session: any) => Array.isArray(session.attendees) ? session.attendees : []).filter(Boolean)
+          )
+        );
+        const liveProfileById = new Map<string, string>();
+        if (allAttendeeIds.length > 0) {
+          const { data: liveProfiles } = await supabase
+            .from('profiles')
+            .select('id, display_name, username')
+            .in('id', allAttendeeIds);
+          for (const p of (liveProfiles || []) as any[]) {
+            const name = (p.display_name || p.username || '').trim();
+            if (p.id && name) liveProfileById.set(p.id, name);
+          }
+        }
+
+        const formattedSessions: StudySession[] = data.map((session: any) => {
+          const rawAttendees: string[] = Array.isArray(session.attendees) ? session.attendees : [];
+          const verifiedAttendees = rawAttendees.filter((id) => liveProfileById.has(id));
+          const verifiedNames = verifiedAttendees
+            .map((id) => liveProfileById.get(id)!)
+            .filter(Boolean);
+          return {
+            id: session.id?.toString() || `session-${Date.now()}-${Math.random()}`,
+            title: session.title,
+            course: session.course,
+            time: session.time,
+            location: session.location || '',
+            participants: verifiedNames,
+            attendees: verifiedAttendees,
+            attendee_names: verifiedNames,
+            rsvped: verifiedAttendees.includes(userId || ''),
+            createdByMe: session.user_id === userId,
+          };
+        });
         setUpcomingSessions(formattedSessions);
       }
     } catch (e) {

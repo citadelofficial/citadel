@@ -22,6 +22,8 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { BlurView } from 'expo-blur';
+import { GlassView } from 'expo-glass-effect';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -36,7 +38,7 @@ import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
 import { EdgeSwipeBack } from '../components/EdgeSwipeBack';
 import { SwipeBackUnderlay } from '../components/SwipeBackUnderlay';
-import { GlassIconButton, GlassGroup } from '../components/GlassIconButton';
+import { GlassIconButton, canUseLiquidGlass } from '../components/GlassIconButton';
 import { tap, select, success, warning, error } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import { friendsDirectory } from '../data/friends';
@@ -84,22 +86,6 @@ const EMPTY_AP_UNITS: never[] = [];
 function formatToday() {
   const now = new Date();
   return `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}/${now.getFullYear()}`;
-}
-
-function buildClassmateList(total: number, preset: string[] | undefined, seed: string) {
-  // Only return real classmate names — no fake filler names
-  const fromPreset = (preset || []).map((name) => name.trim()).filter(Boolean);
-  // Deduplicate
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const name of fromPreset) {
-    const lower = name.toLowerCase();
-    if (!seen.has(lower)) {
-      seen.add(lower);
-      result.push(name);
-    }
-  }
-  return result;
 }
 
 export function CourseDetailScreen({
@@ -159,9 +145,47 @@ export function CourseDetailScreen({
     };
   }, []);
 
+  const heroHeight = 300 + insets.top;
+  const compactBarHeight = insets.top + 56;
+  const compactBarFadeStart = heroHeight - compactBarHeight;
+  const compactBarFadeEnd = compactBarFadeStart + 40;
+  const useLiquidGlass = !reduceTransparency && canUseLiquidGlass();
+
+  const heroTranslateY = useMemo(
+    () =>
+      scrollY.interpolate({
+        inputRange: [-heroHeight, 0, heroHeight],
+        outputRange: [-heroHeight / 2, 0, heroHeight * 0.4],
+        extrapolateLeft: 'extend',
+        extrapolateRight: 'clamp',
+      }),
+    [scrollY, heroHeight]
+  );
+
+  const heroScale = useMemo(
+    () =>
+      scrollY.interpolate({
+        inputRange: [-heroHeight, 0, 1],
+        outputRange: [2, 1, 1],
+        extrapolateLeft: 'extend',
+        extrapolateRight: 'clamp',
+      }),
+    [scrollY, heroHeight]
+  );
+
+  const compactBarOpacity = useMemo(
+    () =>
+      scrollY.interpolate({
+        inputRange: [compactBarFadeStart, compactBarFadeEnd],
+        outputRange: [0, 1],
+        extrapolate: 'clamp',
+      }),
+    [scrollY, compactBarFadeStart, compactBarFadeEnd]
+  );
+
   useEffect(() => {
     const id = scrollY.addListener(({ value }) => {
-      const shouldBeDark = value > 200;
+      const shouldBeDark = value >= compactBarFadeEnd;
       if (shouldBeDark !== darkStatusBarRef.current) {
         darkStatusBarRef.current = shouldBeDark;
         setDarkStatusBar(shouldBeDark);
@@ -170,7 +194,7 @@ export function CourseDetailScreen({
     return () => {
       scrollY.removeListener(id);
     };
-  }, [scrollY]);
+  }, [scrollY, compactBarFadeEnd]);
 
   const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
   const classAccent = classData.color || colors.maroon;
@@ -1044,10 +1068,76 @@ export function CourseDetailScreen({
   const checkRippleOpacity = useRef(new Animated.Value(0)).current;
   const [checkRippleKey, setCheckRippleKey] = useState<string | null>(null);
 
-  const isNewClass = classData.classmates === 0;
+  type LiveClassmate = { id: string; name: string; username?: string; avatarUrl?: string | null };
+  const [liveClassmates, setLiveClassmates] = useState<LiveClassmate[] | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    const normalizedCode = classData.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (!normalizedCode) {
+      setLiveClassmates([]);
+      return;
+    }
+
+    (async () => {
+      try {
+        const { data: memberRows, error: memberErr } = await supabase
+          .from('class_members')
+          .select('user_id')
+          .eq('class_code', normalizedCode);
+
+        if (memberErr) {
+          if (mounted) setLiveClassmates([]);
+          return;
+        }
+
+        const memberIds = Array.from(
+          new Set((memberRows || []).map((row: any) => row.user_id).filter(Boolean))
+        );
+        if (memberIds.length === 0) {
+          if (mounted) setLiveClassmates([]);
+          return;
+        }
+
+        const { data: profiles, error: profilesErr } = await supabase
+          .from('profiles')
+          .select('id, display_name, username, avatar_url')
+          .in('id', memberIds);
+
+        if (!mounted) return;
+        if (profilesErr || !profiles) {
+          setLiveClassmates([]);
+          return;
+        }
+
+        const verified: LiveClassmate[] = [];
+        const seen = new Set<string>();
+        for (const p of profiles as any[]) {
+          const displayName = (p.display_name || p.username || '').trim();
+          if (!p.id || !displayName || seen.has(p.id)) continue;
+          seen.add(p.id);
+          verified.push({
+            id: p.id,
+            name: displayName,
+            username: p.username || undefined,
+            avatarUrl: p.avatar_url || null,
+          });
+        }
+        setLiveClassmates(verified);
+      } catch {
+        if (mounted) setLiveClassmates([]);
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, [classData.classCode, showClassmatesModal]);
+
+  const isNewClass = liveClassmates !== null ? liveClassmates.length === 0 && classData.classmates === 0 : classData.classmates === 0;
   const classmatesList = useMemo(
-    () => buildClassmateList(classData.classmates, classData.classmateNames, classData.classCode),
-    [classData.classCode, classData.classmateNames, classData.classmates]
+    () => liveClassmates ?? [],
+    [liveClassmates]
   );
 
   const selectedUnitTotalSections = selectedUnit?.subUnits.length || 0;
@@ -3901,19 +3991,33 @@ export function CourseDetailScreen({
             <Animated.ScrollView
               style={styles.scroll}
               contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPadding }]}
-              contentInsetAdjustmentBehavior="automatic"
-              scrollIndicatorInsets={scrollIndicatorInsets}
+              contentInsetAdjustmentBehavior="never"
+              automaticallyAdjustsScrollIndicatorInsets={false}
+              scrollIndicatorInsets={{ bottom: bottomPadding }}
               showsVerticalScrollIndicator={false}
-        onScroll={Animated.event(
-          [{ nativeEvent: { contentOffset: { y: scrollY } } }],
-          { useNativeDriver: true }
-        )}
-        scrollEventThrottle={16}
-      >
-        <View style={styles.hero}>
-          <Image source={{ uri: resolveClassImage(classData.image, classData.title) }} style={styles.heroImage} />
-          <View style={styles.heroOverlay} />
-        </View>
+              onScroll={Animated.event(
+                [{ nativeEvent: { contentOffset: { y: scrollY } } }],
+                { useNativeDriver: true }
+              )}
+              scrollEventThrottle={16}
+            >
+              <View style={[styles.hero, { height: heroHeight }]}>
+                <View style={styles.heroOverscrollBack} />
+                <Animated.View
+                  style={[
+                    styles.heroMedia,
+                    {
+                      transform: [{ translateY: heroTranslateY }, { scale: heroScale }],
+                    },
+                  ]}
+                >
+                  <Image
+                    source={{ uri: resolveClassImage(classData.image, classData.title) }}
+                    style={styles.heroImage}
+                  />
+                  <View style={styles.heroOverlay} />
+                </Animated.View>
+              </View>
 
         {tutorialGuide && (
           <View style={styles.heroTutorialWrap}>
@@ -3987,7 +4091,7 @@ export function CourseDetailScreen({
               <View style={styles.stats}>
                 <TouchableOpacity style={[styles.stat, styles.statPressable]} onPress={() => setShowClassmatesModal(true)} activeOpacity={0.8}>
                   <Ionicons name="people" size={16} color={colors.textSecondary} />
-                  <Text style={styles.statText}>{classData.classmates} Classmates</Text>
+                  <Text style={styles.statText}>{liveClassmates !== null ? liveClassmates.length : classData.classmates} Classmates</Text>
                   <Ionicons name="chevron-forward" size={14} color={colors.textTertiary} />
                 </TouchableOpacity>
                 <View style={styles.stat}>
@@ -4984,20 +5088,28 @@ export function CourseDetailScreen({
             <Text style={styles.classmatesSub}>Everyone currently in this class.</Text>
 
             <View style={{ marginTop: 4 }}>
-              {classmatesList.map((name, index) => (
-                <TouchableOpacity
-                  key={`${name}-${index}`}
-                  style={styles.classmateRow}
-                  onPress={() => { setShowClassmatesModal(false); onPersonOpen?.(name); }}
-                  activeOpacity={0.7}
-                >
-                  <View style={[styles.classmateAvatar, { backgroundColor: `${classAccent}16` }]}>
-                    <Ionicons name="person" size={16} color={classAccent} />
-                  </View>
-                  <Text style={styles.classmateName}>{name}</Text>
-                  <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
-                </TouchableOpacity>
-              ))}
+              {classmatesList.length === 0 ? (
+                <Text style={[styles.classmatesSub, { marginTop: 12 }]}>No classmates found yet.</Text>
+              ) : (
+                classmatesList.map((member) => (
+                  <TouchableOpacity
+                    key={member.id}
+                    style={styles.classmateRow}
+                    onPress={() => { setShowClassmatesModal(false); onPersonOpen?.(member.name); }}
+                    activeOpacity={0.7}
+                  >
+                    {member.avatarUrl ? (
+                      <Image source={{ uri: member.avatarUrl }} style={styles.classmateAvatar} />
+                    ) : (
+                      <View style={[styles.classmateAvatar, { backgroundColor: `${classAccent}16` }]}>
+                        <Ionicons name="person" size={16} color={classAccent} />
+                      </View>
+                    )}
+                    <Text style={styles.classmateName}>{member.name}</Text>
+                    <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+                  </TouchableOpacity>
+                ))
+              )}
             </View>
           </ScrollView>
         </View>
@@ -5217,64 +5329,77 @@ export function CourseDetailScreen({
         </View>
       )}
 
-      <View style={[styles.heroBarWrap, { height: insets.top + 56 }]} pointerEvents="box-none">
+      <View style={[styles.heroBarWrap, { height: compactBarHeight }]} pointerEvents="box-none">
         <Animated.View
           style={[
             styles.heroBarBg,
             {
-              height: insets.top + 56,
-              opacity: scrollY.interpolate({
-                inputRange: [170, 220],
-                outputRange: [0, 1],
-                extrapolate: 'clamp',
-              }),
+              height: compactBarHeight,
+              opacity: compactBarOpacity,
             },
           ]}
           pointerEvents="none"
         >
+          {reduceTransparency ? (
+            <View style={styles.heroBarBlurBodySolid} />
+          ) : useLiquidGlass ? (
+            <GlassView glassEffectStyle="regular" style={styles.heroBarBlurBody} />
+          ) : (
+            <BlurView
+              tint="systemChromeMaterial"
+              intensity={45}
+              style={styles.heroBarBlurBody}
+            />
+          )}
           <LinearGradient
             colors={
               reduceTransparency
-                ? [colors.bgPrimary, colors.bgPrimary]
-                : ['rgba(255,255,255,0.85)', 'rgba(255,255,255,0)']
+                ? ['#fffaf5', 'rgba(255,250,245,0)']
+                : ['rgba(255,250,245,0.72)', 'rgba(255,250,245,0)']
             }
-            style={StyleSheet.absoluteFill}
+            style={styles.heroBarEdgeMask}
             pointerEvents="none"
           />
         </Animated.View>
 
-        <View style={[styles.heroBar, { top: insets.top + 8 }]} pointerEvents="box-none">
+        <Animated.View
+          style={[
+            styles.heroBarTitleWrap,
+            {
+              top: insets.top + 6,
+              opacity: compactBarOpacity,
+            },
+          ]}
+          pointerEvents="none"
+        >
+          <Text
+            style={styles.heroBarTitleCentered}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            maxFontSizeMultiplier={1.4}
+          >
+            {classData.title}
+          </Text>
+        </Animated.View>
+
+        <View style={[styles.heroButtonLeft, { top: insets.top + 6 }]} pointerEvents="box-none">
           <GlassIconButton
             icon="chevron-back"
+            sfSymbol="chevron.left"
+            haptic="light"
             onPress={onBack}
             accessibilityLabel="Back"
           />
+        </View>
 
-          <Animated.Text
-            style={[
-              styles.heroBarTitle,
-              {
-                opacity: scrollY.interpolate({
-                  inputRange: [200, 240],
-                  outputRange: [0, 1],
-                  extrapolate: 'clamp',
-                }),
-              },
-            ]}
-            numberOfLines={1}
-            maxFontSizeMultiplier={1.4}
-            pointerEvents="none"
-          >
-            {classData.title}
-          </Animated.Text>
-
-          <GlassGroup style={styles.heroBtns}>
-            <GlassIconButton
-              icon="pencil"
-              onPress={openEditModal}
-              accessibilityLabel="Edit Class"
-            />
-          </GlassGroup>
+        <View style={[styles.heroButtonRight, { top: insets.top + 6 }]} pointerEvents="box-none">
+          <GlassIconButton
+            icon="pencil"
+            sfSymbol="pencil"
+            haptic="light"
+            onPress={openEditModal}
+            accessibilityLabel="Edit Class"
+          />
         </View>
       </View>
           </View>
@@ -5294,7 +5419,16 @@ const styles = StyleSheet.create({
   scroll: { flex: 1 },
   scrollContent: { paddingBottom: 24 },
 
-  hero: { height: 260, width: '100%' },
+  hero: { height: 300, width: '100%', backgroundColor: '#111111', overflow: 'visible' },
+  heroOverscrollBack: {
+    position: 'absolute',
+    top: -400,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: '#111111',
+  },
+  heroMedia: { ...StyleSheet.absoluteFill },
   heroImage: { ...StyleSheet.absoluteFill },
   heroOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.28)' },
   heroBarWrap: {
@@ -5310,6 +5444,28 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
   },
+  heroBarBlurBody: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 16,
+  },
+  heroBarBlurBodySolid: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 16,
+    backgroundColor: '#fffaf5',
+  },
+  heroBarEdgeMask: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 16,
+  },
   heroBar: {
     position: 'absolute',
     top: 48,
@@ -5321,6 +5477,20 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     zIndex: 20,
   },
+  heroBarTitleWrap: {
+    position: 'absolute',
+    left: 72,
+    right: 72,
+    height: 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  heroBarTitleCentered: {
+    textAlign: 'center',
+    fontFamily: fonts.semiBold,
+    fontSize: 17,
+    color: colors.textPrimary,
+  },
   heroBarTitle: {
     flex: 1,
     textAlign: 'center',
@@ -5328,6 +5498,16 @@ const styles = StyleSheet.create({
     fontSize: 17,
     color: colors.textPrimary,
     marginHorizontal: 12,
+  },
+  heroButtonLeft: {
+    position: 'absolute',
+    left: 16,
+    zIndex: 21,
+  },
+  heroButtonRight: {
+    position: 'absolute',
+    right: 16,
+    zIndex: 21,
   },
   heroBtns: { flexDirection: 'row', gap: 8 },
   heroRightSpacer: { width: 44 },
@@ -5339,9 +5519,10 @@ const styles = StyleSheet.create({
 
   sheet: {
     backgroundColor: '#FFF8F2',
-    borderTopLeftRadius: 32,
-    borderTopRightRadius: 32,
-    marginTop: -32,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    marginTop: -28,
+    zIndex: 2,
     paddingHorizontal: 24,
     paddingTop: 32,
     paddingBottom: 24,
