@@ -21,12 +21,12 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BottomTabBarHeightContext } from 'react-native-bottom-tabs';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
 import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
+import { useTabBottomPadding } from '../lib/activeTaskStore';
 import { colors, fonts } from '../theme';
 import type { FriendData, ClassData, ClassInvite } from '../types';
 import DateTimePickerModal from "react-native-modal-datetime-picker";
@@ -381,7 +381,7 @@ export function FriendsScreen({
   onTutorialFinish = () => { },
 }: Props) {
   const insets = useSafeAreaInsets();
-  const tabBarHeight = useContext(BottomTabBarHeightContext) ?? 0;
+  const { tabBarHeight, bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
 
   useEffect(() => {
@@ -1093,7 +1093,7 @@ export function FriendsScreen({
       <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         {/* Premium Chat Header */}
         <View style={{
-          paddingTop: 56, paddingBottom: 16, paddingHorizontal: 20,
+          paddingTop: insets.top + 12, paddingBottom: 16, paddingHorizontal: 20,
           backgroundColor: '#FFF8F2', borderBottomWidth: 1, borderBottomColor: '#F0E0D0',
         }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -1331,8 +1331,14 @@ export function FriendsScreen({
   const outgoingRequests = pendingRequests.filter((r) => r.direction === 'outgoing');
 
   return (
-    <View style={styles.container}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic" showsVerticalScrollIndicator={false}>
+    <View collapsable={false} style={[styles.container, { paddingTop: insets.top }]}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPadding }]}
+        contentInsetAdjustmentBehavior="automatic"
+        scrollIndicatorInsets={scrollIndicatorInsets}
+        showsVerticalScrollIndicator={false}
+      >
         <View style={styles.header}>
           <View>
             <Text style={styles.title}>Friends</Text>
@@ -1975,8 +1981,8 @@ export function FriendsScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#FFF8F2' },
   scroll: { flex: 1 },
-  scrollContent: { paddingTop: 56, paddingHorizontal: 24, paddingBottom: 24 },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
+  scrollContent: { paddingHorizontal: 24, paddingBottom: 24 },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', paddingTop: 14 },
   title: { fontSize: 30, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.5 },
   subtitle: { fontSize: 14, color: colors.textSecondary, marginTop: 4, fontFamily: fonts.regular },
   avatarWrap: { width: 52, height: 52, borderRadius: 20, backgroundColor: 'white', overflow: 'hidden', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#F0E0D0' },
@@ -2102,7 +2108,7 @@ const styles = StyleSheet.create({
   requestAcceptText: { fontSize: 13, color: 'white', fontFamily: fonts.bold },
 
   // Chat
-  chatHeader: { paddingTop: 56, paddingHorizontal: 20, paddingBottom: 12, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: 'white' },
+  chatHeader: { paddingTop: 14, paddingHorizontal: 20, paddingBottom: 12, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: 'white' },
   backBtn: { width: 42, height: 42, borderRadius: 16, backgroundColor: '#FFF5ED', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#F0E0D0' },
   chatHeaderInfo: { flex: 1 },
   chatFriendName: { fontSize: 16, fontFamily: fonts.bold, color: colors.textPrimary },

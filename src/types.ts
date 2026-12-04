@@ -13,6 +13,7 @@ export interface UserData {
 export interface FriendData {
   id: string;
   name: string;
+  username?: string;
   color: string;
   status: 'online' | 'studying' | 'offline';
   course?: string;

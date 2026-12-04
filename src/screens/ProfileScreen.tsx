@@ -10,7 +10,6 @@ import {
     StyleSheet,
     Alert,
     Animated,
-    Easing,
     ActivityIndicator,
     Modal,
     Platform,
@@ -70,7 +69,10 @@ export function ProfileScreen({
     const [showAddSchoolModal, setShowAddSchoolModal] = useState(false);
     const [addSchoolModalKey, setAddSchoolModalKey] = useState(0);
     const [pendingSchools, setPendingSchools] = useState<string[]>([]);
-    const [editingField, setEditingField] = useState<string | null>(null);
+    type EditableField = 'name' | 'username' | 'email' | 'grade';
+    const [editingField, setEditingField] = useState<EditableField | null>(null);
+    const [editError, setEditError] = useState<string | null>(null);
+    const [savingField, setSavingField] = useState(false);
 
     const [uploadingAvatar, setUploadingAvatar] = useState(false);
     const [pickingImage, setPickingImage] = useState(false);
@@ -216,66 +218,12 @@ export function ProfileScreen({
         );
     };
 
-    // === Save field microinteraction ===
-    const saveScale = useRef(new Animated.Value(1)).current;
-    const saveRotation = useRef(new Animated.Value(0)).current;
+    // === Saved banner feedback ===
     const [savedBanner, setSavedBanner] = useState(false);
     const bannerSlide = useRef(new Animated.Value(-50)).current;
     const bannerOpacity = useRef(new Animated.Value(0)).current;
 
-    const saveField = useCallback(async (field: string) => {
-        if (field === 'username') {
-            if (editUsername.trim().length < 3 || usernameStatus === 'taken' || usernameStatus === 'checking') {
-                return; // Block saving
-            }
-        }
-
-        // For email changes, trigger Supabase Auth confirmation email
-        if (field === 'email') {
-            const newEmail = editEmail.trim().toLowerCase();
-            if (newEmail && newEmail !== userData.email) {
-                try {
-                    const { error } = await supabase.auth.updateUser({ email: newEmail });
-                    if (error) {
-                        Alert.alert('Error', error.message || 'Could not update email. Please try again.');
-                        return;
-                    }
-                    Alert.alert(
-                        'Check Your Inbox',
-                        'We sent a confirmation link to your new email address. Please confirm it to complete the change.'
-                    );
-                } catch (e) {
-                    Alert.alert('Error', 'Something went wrong. Please try again.');
-                    return;
-                }
-            }
-            setEditingField(null);
-            // Don't update local profile email yet — it will update after confirmation
-        } else {
-            const updates: Partial<UserData> = {};
-            if (field === 'name') updates.name = editName.trim();
-            if (field === 'username') updates.username = editUsername.trim().toLowerCase();
-            if (field === 'grade') updates.grade = editGrade.trim();
-
-            try {
-                await onUpdateProfile(updates);
-                setEditingField(null);
-            } catch (err: any) {
-                hapticError();
-                Alert.alert('Couldn’t Save Changes', err?.message || 'Please try again.');
-                return;
-            }
-        }
-
-        // Save button fold-in: scale pop + rotation
-        saveScale.setValue(0.3);
-        saveRotation.setValue(0);
-        Animated.parallel([
-            Animated.spring(saveScale, { toValue: 1, useNativeDriver: true, speed: 12, bounciness: 16 }),
-            Animated.timing(saveRotation, { toValue: 1, duration: 400, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
-        ]).start();
-
-        // Saved banner slide down
+    const showSavedBanner = useCallback(() => {
         setSavedBanner(true);
         bannerSlide.setValue(-40);
         bannerOpacity.setValue(0);
@@ -289,7 +237,111 @@ export function ProfileScreen({
                 Animated.timing(bannerSlide, { toValue: -30, duration: 250, useNativeDriver: true }),
             ]).start(() => setSavedBanner(false));
         }, 1600);
-    }, [editName, editUsername, editEmail, editGrade, usernameStatus, onUpdateProfile, saveScale, saveRotation, bannerSlide, bannerOpacity]);
+    }, [bannerSlide, bannerOpacity]);
+
+    const openEditField = useCallback((field: EditableField) => {
+        setEditName(userData.name || '');
+        setEditUsername(userData.username || '');
+        setEditEmail(userData.email || '');
+        setEditGrade(userData.grade || '');
+        setEditError(null);
+        setSavingField(false);
+        setEditingField(field);
+    }, [userData.name, userData.username, userData.email, userData.grade]);
+
+    const saveField = useCallback(async (field: EditableField) => {
+        if (savingField) return;
+        setEditError(null);
+
+        if (field === 'name') {
+            const trimmed = editName.trim();
+            if (!trimmed || trimmed === (userData.name || '').trim()) return;
+            setSavingField(true);
+            try {
+                await onUpdateProfile({ name: trimmed });
+                success();
+                setEditingField(null);
+                showSavedBanner();
+            } catch (err: any) {
+                hapticError();
+                setEditError(err?.message || 'Could not update name. Please try again.');
+            } finally {
+                setSavingField(false);
+            }
+            return;
+        }
+
+        if (field === 'username') {
+            const cleaned = editUsername.trim().toLowerCase();
+            if (
+                cleaned.length < 3 ||
+                cleaned === (userData.username || '').trim().toLowerCase() ||
+                usernameStatus === 'taken' ||
+                usernameStatus === 'checking'
+            ) {
+                return;
+            }
+            setSavingField(true);
+            try {
+                await onUpdateProfile({ username: cleaned });
+                success();
+                setEditingField(null);
+                showSavedBanner();
+            } catch (err: any) {
+                hapticError();
+                setEditError(err?.message || 'Could not update username. Please try again.');
+            } finally {
+                setSavingField(false);
+            }
+            return;
+        }
+
+        if (field === 'email') {
+            const newEmail = editEmail.trim().toLowerCase();
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail) || newEmail === (userData.email || '').trim().toLowerCase()) {
+                return;
+            }
+            setSavingField(true);
+            try {
+                const { error } = await supabase.auth.updateUser({ email: newEmail });
+                if (error) {
+                    hapticError();
+                    setEditError(error.message || 'Could not update email. Please try again.');
+                    return;
+                }
+                success();
+                setEditingField(null);
+                showSavedBanner();
+                Alert.alert(
+                    'Check Your Inbox',
+                    'We sent a confirmation link to your new email address. Please confirm it to complete the change.'
+                );
+            } catch (err: any) {
+                hapticError();
+                setEditError(err?.message || 'Something went wrong. Please try again.');
+            } finally {
+                setSavingField(false);
+            }
+            return;
+        }
+
+        if (field === 'grade') {
+            const trimmed = editGrade.trim();
+            if (trimmed === (userData.grade || '').trim()) return;
+            setSavingField(true);
+            try {
+                await onUpdateProfile({ grade: trimmed });
+                success();
+                setEditingField(null);
+                showSavedBanner();
+            } catch (err: any) {
+                hapticError();
+                setEditError(err?.message || 'Could not update grade. Please try again.');
+            } finally {
+                setSavingField(false);
+            }
+        }
+    }, [savingField, editName, editUsername, editEmail, editGrade, usernameStatus, userData.name, userData.username, userData.email, userData.grade, onUpdateProfile, showSavedBanner]);
 
     const openAddSchoolModal = useCallback(() => {
         setPendingSchools([]);
@@ -339,11 +391,6 @@ export function ProfileScreen({
             Alert.alert('Couldn’t Update Schools', err?.message || 'Please try again.');
         }
     }, [userData.schools, userData.primarySchool, pendingSchools, onUpdateProfile, closeAddSchoolModal]);
-
-    const saveSpinInterp = saveRotation.interpolate({
-        inputRange: [0, 1],
-        outputRange: ['0deg', '360deg'],
-    });
 
     const handleLogout = () => {
         warning();
@@ -518,113 +565,49 @@ export function ProfileScreen({
                     <View style={styles.card}>
 
                         {/* Name */}
-                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('name')} accessibilityRole="button" accessibilityLabel="Edit name">
+                        <TouchableOpacity style={styles.infoRow} onPress={() => openEditField('name')} accessibilityRole="button" accessibilityLabel="Edit name">
                             <View style={styles.infoIcon}><Ionicons name="person-outline" size={18} color={colors.maroon} /></View>
                             <View style={styles.infoContent}>
                                 <Text style={styles.infoLabel}>Name</Text>
-                                {editingField === 'name' ? (
-                                    <View style={styles.editRow}>
-                                        <TextInput style={styles.editInput} value={editName} onChangeText={setEditName} autoFocus />
-                                        <AnimatedPressable onPress={() => saveField('name')} style={styles.saveSmall} scaleDown={0.75}>
-                                            <Animated.View style={{ transform: [{ rotate: saveSpinInterp }, { scale: saveScale }] }}>
-                                                <Ionicons name="checkmark" size={16} color="white" />
-                                            </Animated.View>
-                                        </AnimatedPressable>
-                                    </View>
-                                ) : (
-                                    <Text style={styles.infoValue}>{userData.name || 'Not set'}</Text>
-                                )}
+                                <Text style={styles.infoValue}>{userData.name || 'Not set'}</Text>
                             </View>
-                            {editingField !== 'name' && <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />}
+                            <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
                         </TouchableOpacity>
 
                         <View style={styles.separator} />
 
                         {/* Username */}
-                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('username')} accessibilityRole="button" accessibilityLabel="Edit username">
+                        <TouchableOpacity style={styles.infoRow} onPress={() => openEditField('username')} accessibilityRole="button" accessibilityLabel="Edit username">
                             <View style={styles.infoIcon}><Ionicons name="at-outline" size={18} color={colors.maroon} /></View>
                             <View style={styles.infoContent}>
                                 <Text style={styles.infoLabel}>Username</Text>
-                                {editingField === 'username' ? (
-                                    <View style={styles.editRowContainer}>
-                                        <View style={styles.editRow}>
-                                            <TextInput
-                                                style={styles.editInput}
-                                                value={editUsername}
-                                                onChangeText={(t) => setEditUsername(t.replace(/[^a-zA-Z0-9_.]/g, '').toLowerCase())}
-                                                autoCapitalize="none"
-                                                autoCorrect={false}
-                                                autoFocus
-                                            />
-                                            {usernameStatus === 'checking' && (
-                                                <ActivityIndicator size="small" color={colors.maroon} style={{ marginRight: 8 }} />
-                                            )}
-                                            {usernameStatus === 'taken' && (
-                                                <Ionicons name="close-circle" size={20} color="#dc2626" style={{ marginRight: 8 }} />
-                                            )}
-                                            <AnimatedPressable
-                                                onPress={() => saveField('username')}
-                                                style={[styles.saveSmall, (usernameStatus === 'taken' || usernameStatus === 'checking' || editUsername.trim().length < 3) && { backgroundColor: '#ccc' }]}
-                                                scaleDown={0.75}
-                                            >
-                                                <Animated.View style={{ transform: [{ rotate: saveSpinInterp }, { scale: saveScale }] }}>
-                                                    <Ionicons name="checkmark" size={16} color="white" />
-                                                </Animated.View>
-                                            </AnimatedPressable>
-                                        </View>
-                                        {usernameStatus === 'taken' && <Text style={styles.editErrorHint}>Username is taken.</Text>}
-                                    </View>
-                                ) : (
-                                    <Text style={styles.infoValue}>{userData.username ? `@${userData.username}` : 'Not set'}</Text>
-                                )}
+                                <Text style={styles.infoValue}>{userData.username ? `@${userData.username}` : 'Not set'}</Text>
                             </View>
-                            {editingField !== 'username' && <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />}
+                            <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
                         </TouchableOpacity>
 
                         <View style={styles.separator} />
 
                         {/* Email */}
-                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('email')} accessibilityRole="button" accessibilityLabel="Edit email">
+                        <TouchableOpacity style={styles.infoRow} onPress={() => openEditField('email')} accessibilityRole="button" accessibilityLabel="Edit email">
                             <View style={styles.infoIcon}><Ionicons name="mail-outline" size={18} color={colors.maroon} /></View>
                             <View style={styles.infoContent}>
                                 <Text style={styles.infoLabel}>Email</Text>
-                                {editingField === 'email' ? (
-                                    <View style={styles.editRow}>
-                                        <TextInput style={styles.editInput} value={editEmail} onChangeText={setEditEmail} autoCapitalize="none" keyboardType="email-address" autoFocus />
-                                        <AnimatedPressable onPress={() => saveField('email')} style={styles.saveSmall} scaleDown={0.75}>
-                                            <Animated.View style={{ transform: [{ rotate: saveSpinInterp }, { scale: saveScale }] }}>
-                                                <Ionicons name="checkmark" size={16} color="white" />
-                                            </Animated.View>
-                                        </AnimatedPressable>
-                                    </View>
-                                ) : (
-                                    <Text style={styles.infoValue}>{userData.email || 'Not set'}</Text>
-                                )}
+                                <Text style={styles.infoValue}>{userData.email || 'Not set'}</Text>
                             </View>
-                            {editingField !== 'email' && <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />}
+                            <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
                         </TouchableOpacity>
 
                         <View style={styles.separator} />
 
                         {/* Grade */}
-                        <TouchableOpacity style={styles.infoRow} onPress={() => setEditingField('grade')} accessibilityRole="button" accessibilityLabel="Edit grade">
+                        <TouchableOpacity style={styles.infoRow} onPress={() => openEditField('grade')} accessibilityRole="button" accessibilityLabel="Edit grade">
                             <View style={styles.infoIcon}><Ionicons name="school-outline" size={18} color={colors.maroon} /></View>
                             <View style={styles.infoContent}>
                                 <Text style={styles.infoLabel}>Grade / Year</Text>
-                                {editingField === 'grade' ? (
-                                    <View style={styles.editRow}>
-                                        <TextInput style={styles.editInput} value={editGrade} onChangeText={setEditGrade} autoFocus />
-                                        <AnimatedPressable onPress={() => saveField('grade')} style={styles.saveSmall} scaleDown={0.75}>
-                                            <Animated.View style={{ transform: [{ rotate: saveSpinInterp }, { scale: saveScale }] }}>
-                                                <Ionicons name="checkmark" size={16} color="white" />
-                                            </Animated.View>
-                                        </AnimatedPressable>
-                                    </View>
-                                ) : (
-                                    <Text style={styles.infoValue}>{userData.grade || 'Not set'}</Text>
-                                )}
+                                <Text style={styles.infoValue}>{userData.grade || 'Not set'}</Text>
                             </View>
-                            {editingField !== 'grade' && <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />}
+                            <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
                         </TouchableOpacity>
 
                         <View style={styles.separator} />
@@ -1030,6 +1013,179 @@ export function ProfileScreen({
                 </View>
             )}
 
+            {/* Edit Personal Info Sheet */}
+            <Modal
+                visible={editingField !== null}
+                animationType="slide"
+                presentationStyle="pageSheet"
+                onRequestClose={() => {
+                    if (!savingField) setEditingField(null);
+                }}
+            >
+                {(() => {
+                    const fieldTitle =
+                        editingField === 'name'
+                            ? 'Name'
+                            : editingField === 'username'
+                                ? 'Username'
+                                : editingField === 'email'
+                                    ? 'Email'
+                                    : 'Grade / Year';
+                    const cleanedUsername = editUsername.trim().toLowerCase();
+                    const cleanedEmail = editEmail.trim().toLowerCase();
+                    const isSaveDisabled =
+                        savingField ||
+                        !editingField ||
+                        (editingField === 'name' &&
+                            (editName.trim().length === 0 || editName.trim() === (userData.name || '').trim())) ||
+                        (editingField === 'username' &&
+                            (cleanedUsername.length < 3 ||
+                                cleanedUsername === (userData.username || '').trim().toLowerCase() ||
+                                usernameStatus === 'taken' ||
+                                usernameStatus === 'checking')) ||
+                        (editingField === 'email' &&
+                            (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail) ||
+                                cleanedEmail === (userData.email || '').trim().toLowerCase())) ||
+                        (editingField === 'grade' &&
+                            editGrade.trim() === (userData.grade || '').trim());
+
+                    return (
+                        <View style={styles.sheetRoot}>
+                            <View style={styles.sheetNavBar}>
+                                <TouchableOpacity
+                                    style={styles.sheetNavBtn}
+                                    onPress={() => {
+                                        if (!savingField) setEditingField(null);
+                                    }}
+                                    disabled={savingField}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Cancel"
+                                >
+                                    <Text style={styles.sheetCancelText}>Cancel</Text>
+                                </TouchableOpacity>
+                                <Text style={styles.sheetTitle} numberOfLines={1}>
+                                    {fieldTitle}
+                                </Text>
+                                <TouchableOpacity
+                                    style={[styles.sheetNavBtn, styles.sheetNavBtnRight]}
+                                    onPress={() => editingField && saveField(editingField)}
+                                    disabled={isSaveDisabled}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Save"
+                                    accessibilityState={{ disabled: isSaveDisabled }}
+                                >
+                                    {savingField ? (
+                                        <ActivityIndicator size="small" color="#730A0A" />
+                                    ) : (
+                                        <Text
+                                            style={[
+                                                styles.sheetSaveText,
+                                                isSaveDisabled && styles.sheetSaveDisabled,
+                                            ]}
+                                        >
+                                            Save
+                                        </Text>
+                                    )}
+                                </TouchableOpacity>
+                            </View>
+
+                            <View style={styles.sheetBody}>
+                                {editingField === 'username' ? (
+                                    <View style={[styles.sheetInputRow, editError && styles.sheetInputError]}>
+                                        <Text style={styles.sheetPrefix}>@</Text>
+                                        <TextInput
+                                            style={styles.sheetPrefixInput}
+                                            value={editUsername}
+                                            onChangeText={(t) => {
+                                                setEditUsername(t.replace(/[^a-zA-Z0-9_.]/g, '').toLowerCase());
+                                                if (editError) setEditError(null);
+                                            }}
+                                            placeholder="username"
+                                            placeholderTextColor={colors.textTertiary}
+                                            autoCapitalize="none"
+                                            autoCorrect={false}
+                                            autoFocus
+                                            accessibilityLabel="Username"
+                                        />
+                                    </View>
+                                ) : (
+                                    <TextInput
+                                        style={[styles.sheetInput, editError && styles.sheetInputError]}
+                                        value={
+                                            editingField === 'name'
+                                                ? editName
+                                                : editingField === 'email'
+                                                    ? editEmail
+                                                    : editGrade
+                                        }
+                                        onChangeText={(t) => {
+                                            if (editingField === 'name') setEditName(t);
+                                            else if (editingField === 'email') setEditEmail(t);
+                                            else setEditGrade(t);
+                                            if (editError) setEditError(null);
+                                        }}
+                                        placeholder={
+                                            editingField === 'name'
+                                                ? 'Full name'
+                                                : editingField === 'email'
+                                                    ? 'name@example.com'
+                                                    : 'e.g., 11th Grade'
+                                        }
+                                        placeholderTextColor={colors.textTertiary}
+                                        autoCapitalize={editingField === 'email' ? 'none' : 'words'}
+                                        autoCorrect={editingField !== 'email'}
+                                        keyboardType={editingField === 'email' ? 'email-address' : 'default'}
+                                        autoFocus
+                                        accessibilityLabel={fieldTitle}
+                                    />
+                                )}
+
+                                {editingField === 'username' ? (
+                                    <View style={styles.sheetStatusRow}>
+                                        {usernameStatus === 'checking' ? (
+                                            <>
+                                                <ActivityIndicator size="small" color={colors.textSecondary} />
+                                                <Text style={styles.sheetHelperText}>Checking…</Text>
+                                            </>
+                                        ) : usernameStatus === 'available' ? (
+                                            <>
+                                                <Ionicons name="checkmark-circle" size={16} color="#059669" />
+                                                <Text style={[styles.sheetHelperText, { color: '#059669' }]}>Available</Text>
+                                            </>
+                                        ) : usernameStatus === 'taken' ? (
+                                            <>
+                                                <Ionicons name="close-circle" size={16} color="#dc2626" />
+                                                <Text style={[styles.sheetHelperText, { color: '#dc2626' }]}>Taken</Text>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Ionicons name="information-circle-outline" size={16} color={colors.textSecondary} />
+                                                <Text style={styles.sheetHelperText}>3+ characters, letters, numbers, _ and .</Text>
+                                            </>
+                                        )}
+                                    </View>
+                                ) : (
+                                    <Text style={styles.sheetHelperTextStandalone}>
+                                        {editingField === 'name'
+                                            ? 'Shown to classmates and friends on your profile.'
+                                            : editingField === 'email'
+                                                ? "We'll send a confirmation link to your new email address."
+                                                : 'Shown on your profile card (e.g., 11th Grade, Junior).'}
+                                    </Text>
+                                )}
+
+                                {editError && (
+                                    <View style={styles.sheetErrorRow}>
+                                        <Ionicons name="alert-circle" size={16} color="#dc2626" />
+                                        <Text style={styles.sheetErrorText}>{editError}</Text>
+                                    </View>
+                                )}
+                            </View>
+                        </View>
+                    );
+                })()}
+            </Modal>
+
             {/* Add School Sheet */}
             <Modal
                 visible={showAddSchoolModal}
@@ -1203,34 +1359,124 @@ const styles = StyleSheet.create({
     infoLabel: { fontSize: 11, fontFamily: fonts.medium, color: colors.textTertiary },
     infoValue: { fontSize: 15, fontFamily: fonts.semiBold, color: colors.textPrimary, marginTop: 2 },
 
-    editRowContainer: {
-        flexDirection: 'column',
-    },
-    editRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
-    editInput: {
+    sheetRoot: {
         flex: 1,
-        height: 38,
-        borderRadius: 14,
-        backgroundColor: '#FFF5ED',
-        paddingHorizontal: 12,
-        fontSize: 14,
-        fontFamily: fonts.medium,
-        color: colors.textPrimary,
-        borderWidth: 2,
-        borderColor: '#F0E0D0',
+        backgroundColor: colors.bgSecondary,
     },
-    editErrorHint: {
-        fontSize: 11,
-        color: '#dc2626',
-        marginTop: 4,
-    },
-    saveSmall: {
-        width: 32,
-        height: 32,
-        borderRadius: 12,
-        backgroundColor: colors.maroon,
+    sheetNavBar: {
+        flexDirection: 'row',
         alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 16,
+        paddingTop: 14,
+        paddingBottom: 10,
+        borderBottomWidth: 1,
+        borderBottomColor: colors.warmBorder,
+        backgroundColor: colors.bgSecondary,
+    },
+    sheetNavBtn: {
+        minWidth: 44,
+        minHeight: 44,
         justifyContent: 'center',
+        alignItems: 'flex-start',
+        paddingHorizontal: 4,
+    },
+    sheetNavBtnRight: {
+        alignItems: 'flex-end',
+    },
+    sheetCancelText: {
+        fontSize: 17,
+        fontFamily: fonts.regular,
+        color: colors.textSecondary,
+    },
+    sheetTitle: {
+        flex: 1,
+        textAlign: 'center',
+        fontSize: 17,
+        fontFamily: fonts.semiBold,
+        color: colors.textPrimary,
+        marginHorizontal: 8,
+    },
+    sheetSaveText: {
+        fontSize: 17,
+        fontFamily: fonts.semiBold,
+        color: '#730A0A',
+    },
+    sheetSaveDisabled: {
+        color: '#9CA3AF',
+    },
+    sheetBody: {
+        padding: 20,
+    },
+    sheetInput: {
+        height: 52,
+        borderRadius: 12,
+        backgroundColor: '#FFFFFF',
+        borderWidth: 1.5,
+        borderColor: colors.warmBorder,
+        paddingHorizontal: 16,
+        fontSize: 17,
+        fontFamily: fonts.regular,
+        color: colors.textPrimary,
+    },
+    sheetInputRow: {
+        height: 52,
+        borderRadius: 12,
+        backgroundColor: '#FFFFFF',
+        borderWidth: 1.5,
+        borderColor: colors.warmBorder,
+        paddingHorizontal: 16,
+        flexDirection: 'row',
+        alignItems: 'center',
+    },
+    sheetInputError: {
+        borderColor: '#dc2626',
+        backgroundColor: '#fef2f2',
+    },
+    sheetPrefix: {
+        fontSize: 17,
+        fontFamily: fonts.semiBold,
+        color: colors.textSecondary,
+        marginRight: 2,
+    },
+    sheetPrefixInput: {
+        flex: 1,
+        fontSize: 17,
+        fontFamily: fonts.regular,
+        color: colors.textPrimary,
+        paddingVertical: 10,
+    },
+    sheetStatusRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 10,
+        paddingHorizontal: 2,
+    },
+    sheetHelperText: {
+        fontSize: 13,
+        fontFamily: fonts.medium,
+        color: colors.textSecondary,
+    },
+    sheetHelperTextStandalone: {
+        fontSize: 13,
+        fontFamily: fonts.regular,
+        color: colors.textSecondary,
+        marginTop: 10,
+        paddingHorizontal: 2,
+    },
+    sheetErrorRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 10,
+        paddingHorizontal: 2,
+    },
+    sheetErrorText: {
+        flex: 1,
+        fontSize: 13,
+        fontFamily: fonts.medium,
+        color: '#dc2626',
     },
 
     separator: { height: 1, backgroundColor: '#F0E0D0', marginLeft: 64 },

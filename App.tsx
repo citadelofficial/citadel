@@ -49,6 +49,7 @@ import { signOutFromGoogle } from './src/lib/googleAuth';
 import { Session } from '@supabase/supabase-js';
 import { sortClassesByBlock, resolveClassImage } from './src/data/classImages';
 import { appendUserSchools } from './src/lib/schoolUtils';
+import { isRecoveryInProgress, setRecoveryInProgress } from './src/lib/passwordRecovery';
 import { success, tap, warning, error as hapticError } from './src/utils/haptics';
 
 const SUPPORT_EMAIL = 'my.citadel.official@gmail.com';
@@ -86,6 +87,10 @@ export default function App() {
   });
 
   const [currentScreen, setCurrentScreen] = useState<Screen>('splash');
+  const currentScreenRef = useRef<Screen>('splash');
+  useEffect(() => {
+    currentScreenRef.current = currentScreen;
+  }, [currentScreen]);
   const [signInOnly, setSignInOnly] = useState(false);
   const [navigationHistory, setNavigationHistory] = useState<Screen[]>([]);
   const [userData, setUserData] = useState<UserData>({ name: '', username: '', email: '', grade: '', schools: [], primarySchool: '', profilePicture: null });
@@ -168,7 +173,11 @@ export default function App() {
       }
       setSession(currentSession);
       if (currentSession?.user) {
-        fetchProfile(currentSession.user.id);
+        if (isRecoveryInProgress()) {
+          setAuthInitialized(true);
+        } else {
+          fetchProfile(currentSession.user.id);
+        }
       } else {
         setAuthInitialized(true);
       }
@@ -182,6 +191,7 @@ export default function App() {
       if (event === 'TOKEN_REFRESHED' && !currentSession) {
         // Refresh token was invalid — sign out cleanly
         console.warn('Token refresh failed, signing out');
+        setRecoveryInProgress(false);
         supabase.auth.signOut().catch(() => {});
         setSession(null);
         setCurrentScreen('onboarding');
@@ -189,7 +199,9 @@ export default function App() {
       }
       setSession(currentSession);
       if (currentSession?.user) {
-        fetchProfile(currentSession.user.id);
+        if (!isRecoveryInProgress()) {
+          fetchProfile(currentSession.user.id);
+        }
       } else {
         setUserData({ name: '', username: '', email: '', grade: '', schools: [], primarySchool: '', profilePicture: null });
         setClasses([]);
@@ -201,7 +213,9 @@ export default function App() {
         setPendingSocialUser(null);
         aiDeclinedThisSessionRef.current = false;
         dataLoadedRef.current = false;
-        setCurrentScreen('onboarding');
+        if (currentScreenRef.current !== 'signin') {
+          setCurrentScreen('onboarding');
+        }
       }
     });
 
@@ -910,6 +924,7 @@ export default function App() {
           const friendData: FriendData[] = profiles.map((p: any) => ({
             id: p.id,
             name: p.display_name || p.username || 'User',
+            username: p.username || undefined,
             color: '#E0E7FF',
             status: 'offline' as const,
             school: p.school || '',
@@ -1390,18 +1405,20 @@ export default function App() {
   };
 
   const handleSignIn = async (profilePicture: string | null, displayName?: string) => {
+    const sessionData = await supabase.auth.getSession();
+    const userId = sessionData.data.session?.user.id;
 
-    if (profilePicture) {
-      const sessionData = await supabase.auth.getSession();
-      const userId = sessionData.data.session?.user.id;
-      if (userId) {
-        const publicUrl = await uploadAvatar(userId, profilePicture);
-        if (publicUrl) {
-          setUserData(prev => ({ ...prev, profilePicture: publicUrl }));
-          const { error } = await supabase.from('profiles').update({ avatar_url: publicUrl }).eq('id', userId);
-          if (error) console.error('Error saving avatar URL to profile:', error.message);
-        }
+    if (profilePicture && userId) {
+      const publicUrl = await uploadAvatar(userId, profilePicture);
+      if (publicUrl) {
+        setUserData(prev => ({ ...prev, profilePicture: publicUrl }));
+        const { error } = await supabase.from('profiles').update({ avatar_url: publicUrl }).eq('id', userId);
+        if (error) console.error('Error saving avatar URL to profile:', error.message);
       }
+    }
+
+    if (userId && !isRecoveryInProgress() && !dataLoadedRef.current) {
+      await fetchProfile(userId);
     }
   };
 
@@ -1853,12 +1870,12 @@ export default function App() {
           />
         )}
         {!isAuthOrSplash && (
-          <View style={{ flex: 1 }}>
+          <View collapsable={false} style={{ flex: 1 }}>
             <SwipeBackUnderlay
               progress={pageBackX}
               active={isPushed && !previousPushedScreen}
             >
-              <View style={{ flex: 1 }} pointerEvents={isPushed ? 'none' : 'auto'}>
+              <View collapsable={false} style={{ flex: 1 }} pointerEvents={isPushed ? 'none' : 'auto'}>
                 <NativeTabs
                   currentScreen={baseTab}
                   unreadMessageCount={unreadMessageCount}
@@ -1888,9 +1905,9 @@ export default function App() {
                     if (key === 'home') {
                       const courseOpen = currentScreen === 'course-detail' && !!selectedClass;
                       return (
-                        <View style={{ flex: 1 }}>
+                        <View collapsable={false} style={{ flex: 1 }}>
                           <SwipeBackUnderlay progress={classBackX} active={courseOpen}>
-                            <View style={{ flex: 1 }} pointerEvents={courseOpen ? 'none' : 'auto'}>
+                            <View collapsable={false} style={{ flex: 1 }} pointerEvents={courseOpen ? 'none' : 'auto'}>
                               <HomeScreen
                                 onCourseOpen={handleOpenCourse}
                                 onFilesOpen={openFiles}
@@ -1922,7 +1939,7 @@ export default function App() {
                             </View>
                           </SwipeBackUnderlay>
                           {courseOpen && selectedClass && (
-                            <View style={StyleSheet.absoluteFill}>
+                            <View collapsable={false} style={StyleSheet.absoluteFill}>
                               <CourseDetailScreen
                                 classData={selectedClass}
                                 onBack={goBack}
@@ -2000,6 +2017,9 @@ export default function App() {
                           onCourseOpen={handleOpenCourse}
                           onOpenFile={(classId, fileId) => openFiles(classId, fileId)}
                           onPersonOpen={(person) => openPersonProfile(person)}
+                          onScanOpen={openScan}
+                          onFilesOpen={() => openFiles()}
+                          onFriendsOpen={openFriends}
                         />
                       );
                     }

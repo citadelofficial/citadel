@@ -1,0 +1,92 @@
+diff --git a/node_modules/react-native-bottom-tabs/ios/RepresentableView.swift b/node_modules/react-native-bottom-tabs/ios/RepresentableView.swift
+index 032a896..f180074 100644
+--- a/node_modules/react-native-bottom-tabs/ios/RepresentableView.swift
++++ b/node_modules/react-native-bottom-tabs/ios/RepresentableView.swift
+@@ -1,4 +1,7 @@
+ import SwiftUI
++#if !os(macOS)
++import UIKit
++#endif
+ 
+ #if os(tvOS)
+ 
+@@ -70,3 +73,65 @@ struct RepresentableView: PlatformViewRepresentable {
+ 
+ #endif
+ }
++
++#if !os(macOS)
++extension UIView {
++  func findContentScrollView() -> UIScrollView? {
++    #if os(visionOS)
++    let windowHeight = window?.bounds.height ?? 0
++    #else
++    let windowHeight = window?.bounds.height ?? UIScreen.main.bounds.height
++    #endif
++    let minHeight = windowHeight * 0.5
++    var queue: [UIView] = [self]
++    var index = 0
++
++    while index < queue.count {
++      let current = queue[index]
++      index += 1
++
++      if let scrollView = current as? UIScrollView {
++        let scrollsHorizontally = scrollView.contentSize.width > scrollView.bounds.width + 1
++        let isShort = windowHeight > 0 && scrollView.bounds.height < minHeight
++        if !scrollsHorizontally && !isShort {
++          return scrollView
++        }
++      }
++
++      queue.append(contentsOf: current.subviews)
++    }
++
++    return nil
++  }
++}
++
++@available(iOS 15.0, tvOS 15.0, *)
++extension UIViewController {
++  private static var contentScrollViewSwizzled = false
++
++  static func installContentScrollViewSwizzle() {
++    guard !contentScrollViewSwizzled else { return }
++    contentScrollViewSwizzled = true
++
++    let selector = #selector(UIViewController.contentScrollView(for:))
++    let swizzledSelector = #selector(UIViewController.rnbtt_contentScrollView(for:))
++
++    guard
++      let originalMethod = class_getInstanceMethod(UIViewController.self, selector),
++      let swizzledMethod = class_getInstanceMethod(UIViewController.self, swizzledSelector)
++    else {
++      return
++    }
++
++    method_exchangeImplementations(originalMethod, swizzledMethod)
++  }
++
++  @objc private func rnbtt_contentScrollView(for edge: NSDirectionalRectEdge) -> UIScrollView? {
++    if let original = rnbtt_contentScrollView(for: edge) {
++      return original
++    }
++    guard isViewLoaded else { return nil }
++    return view.findContentScrollView()
++  }
++}
++#endif
+diff --git a/node_modules/react-native-bottom-tabs/ios/TabViewImpl.swift b/node_modules/react-native-bottom-tabs/ios/TabViewImpl.swift
+index 21ec259..348fef8 100644
+--- a/node_modules/react-native-bottom-tabs/ios/TabViewImpl.swift
++++ b/node_modules/react-native-bottom-tabs/ios/TabViewImpl.swift
+@@ -66,6 +66,9 @@ struct TabViewImpl: View {
+         #if !os(macOS)
+           tabController.view.backgroundColor = .clear
+           tabController.viewControllers?.forEach { $0.view.backgroundColor = .clear }
++          if #available(iOS 15.0, *) {
++            UIViewController.installContentScrollViewSwizzle()
++          }
+         #endif
+         #if os(macOS)
+           tabBar = tabController

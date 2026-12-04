@@ -28,6 +28,7 @@ import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
 import { select, error as hapticError } from '../utils/haptics';
 import { getPrivacyPolicy, getTermsOfService, DEFAULT_SUPPORT_EMAIL } from '../content/legal';
+import { setRecoveryInProgress } from '../lib/passwordRecovery';
 
 const CURRENT_YEAR = new Date().getFullYear();
 const MIN_AGE = 13;
@@ -95,11 +96,14 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   const [otpAttempts, setOtpAttempts] = useState(0);
 
   // Bug 2: Password reset by code
-  const [resetStep, setResetStep] = useState<'email' | 'code' | 'done'>('email');
+  const [resetStep, setResetStep] = useState<'email' | 'code' | 'password' | 'done'>('email');
   const [showReset, setShowReset] = useState(false);
   const [resetCode, setResetCode] = useState('');
   const [resetCodeLoading, setResetCodeLoading] = useState(false);
   const [resetCodeError, setResetCodeError] = useState<string | null>(null);
+  const [resetPasswordLoading, setResetPasswordLoading] = useState(false);
+  const [resetPasswordError, setResetPasswordError] = useState<string | null>(null);
+  const [resetPasswordFieldError, setResetPasswordFieldError] = useState(false);
   const [resetCodeShake] = useState(new Animated.Value(0));
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
@@ -107,6 +111,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   const [resetResendCooldown, setResetResendCooldown] = useState(0);
   const [resetResendLoading, setResetResendLoading] = useState(false);
   const resetCodeInputRef = useRef<any>(null);
+  const newPasswordInputRef = useRef<any>(null);
   // Bug 3: double-submit race prevention (reset OTP)
   const resetVerifyingRef = useRef(false);
   const lastResetCodeRef = useRef('');
@@ -144,7 +149,16 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         useNativeDriver: true,
       }),
     ]).start();
-  }, [mode, showOtp, showReset, introOpacity, introTranslate]);
+  }, [mode, showOtp, showReset, resetStep, introOpacity, introTranslate]);
+
+  useEffect(() => {
+    if (showReset && resetStep === 'password') {
+      const timer = setTimeout(() => {
+        newPasswordInputRef.current?.focus();
+      }, 150);
+      return () => clearTimeout(timer);
+    }
+  }, [showReset, resetStep]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -556,6 +570,8 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         setShowReset(true);
         setResetCode('');
         setResetCodeError(null);
+        setResetPasswordError(null);
+        setResetPasswordFieldError(false);
         setNewPassword('');
         setConfirmNewPassword('');
         setResetResendCooldown(60);
@@ -577,25 +593,13 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   };
 
   const verifyResetCode = async (codeToVerify: string) => {
-    // Bug 3: synchronous lock for reset OTP
     if (resetVerifyingRef.current) return;
     if (codeToVerify === lastResetCodeRef.current && resetCodeLoading) return;
-    if (!newPassword) {
-      setResetCodeError('Please enter a new password.');
-      return;
-    }
-    if (newPassword.length < 6) {
-      setResetCodeError('Password must be at least 6 characters.');
-      return;
-    }
-    if (newPassword !== confirmNewPassword) {
-      setResetCodeError("Passwords don't match.");
-      return;
-    }
     resetVerifyingRef.current = true;
     lastResetCodeRef.current = codeToVerify;
     setResetCodeLoading(true);
     setResetCodeError(null);
+    setRecoveryInProgress(true);
     try {
       const { error: verifyError } = await supabase.auth.verifyOtp({
         email: email.trim(),
@@ -604,31 +608,73 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
       });
 
       if (verifyError) {
-        // Check if session already exists before surfacing error
-        const { data: sessionData } = await supabase.auth.getSession();
-        if (!sessionData?.session) {
-          triggerShake(resetCodeShake);
-          setResetCode('');
-          lastResetCodeRef.current = '';
-          setTimeout(focusResetCode, 100);
-          setResetCodeError("That code didn't work. Check your latest email or tap Resend.");
-          return;
-        }
-      }
-
-      // Code verified — now update the password
-      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
-      if (updateError) {
-        setResetCodeError(updateError.message);
+        setRecoveryInProgress(false);
+        hapticError();
+        triggerShake(resetCodeShake);
+        setResetCode('');
+        lastResetCodeRef.current = '';
+        setTimeout(focusResetCode, 100);
+        setResetCodeError("That code didn't work.");
         return;
       }
 
-      setResetStep('done');
+      setResetCodeError(null);
+      setResetPasswordError(null);
+      setResetPasswordFieldError(false);
+      setResetStep('password');
     } catch (err: any) {
-      setResetCodeError(err?.message || 'Verification failed. Please try again.');
+      setRecoveryInProgress(false);
+      hapticError();
+      triggerShake(resetCodeShake);
+      setResetCode('');
+      lastResetCodeRef.current = '';
+      setTimeout(focusResetCode, 100);
+      setResetCodeError("That code didn't work.");
     } finally {
       setResetCodeLoading(false);
       resetVerifyingRef.current = false;
+    }
+  };
+
+  const handleSaveResetPassword = async () => {
+    if (resetPasswordLoading) return;
+    setResetPasswordError(null);
+    setResetPasswordFieldError(false);
+
+    if (newPassword.length < 6) {
+      setResetPasswordFieldError(true);
+      setResetPasswordError('Password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setResetPasswordFieldError(true);
+      setResetPasswordError("Passwords don't match.");
+      return;
+    }
+
+    setResetPasswordLoading(true);
+    try {
+      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateError) {
+        const errorCode = (updateError as { code?: string })?.code;
+        const message = updateError.message || '';
+        setResetPasswordFieldError(true);
+        if (errorCode === 'same_password' || message.toLowerCase().includes('different')) {
+          setResetPasswordError("Use a password you haven't used before.");
+        } else {
+          setResetPasswordError(message || 'Could not update password. Please try again.');
+        }
+        return;
+      }
+
+      setResetPasswordError(null);
+      setResetPasswordFieldError(false);
+      setResetStep('done');
+    } catch (err: any) {
+      setResetPasswordFieldError(true);
+      setResetPasswordError(err?.message || 'Could not update password. Please try again.');
+    } finally {
+      setResetPasswordLoading(false);
     }
   };
 
@@ -671,10 +717,17 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           onPress={
             showReset
               ? () => {
+                  if (resetStep === 'password') {
+                    setRecoveryInProgress(false);
+                    supabase.auth.signOut().catch(() => {});
+                  }
                   setShowReset(false);
                   setResetStep('email');
                   setResetCodeError(null);
+                  setResetPasswordError(null);
+                  setResetPasswordFieldError(false);
                   setResetCodeLoading(false);
+                  setResetPasswordLoading(false);
                   resetVerifyingRef.current = false;
                 }
               : showOtp
@@ -730,7 +783,12 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                       {'  '}
                       <Text
                         style={{ color: colors.maroon, fontFamily: fonts.semiBold }}
-                        onPress={() => { setShowReset(false); setResetStep('email'); setResetCodeError(null); }}
+                        onPress={() => {
+                          setRecoveryInProgress(false);
+                          setShowReset(false);
+                          setResetStep('email');
+                          setResetCodeError(null);
+                        }}
                       >
                         Wrong email?
                       </Text>
@@ -739,7 +797,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
 
                   <View style={styles.otpCard}>
                     <Text style={styles.otpInstructions}>
-                      Enter the 6-digit code, then choose a new password.
+                      Enter the 6-digit code sent to your email.
                     </Text>
 
                     {/* Bug 4 UX: shake-able OTP boxes for reset */}
@@ -784,41 +842,11 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                       />
                     </Animated.View>
 
-                    <View style={styles.field}>
-                      <Text style={styles.label}>New Password</Text>
-                      <View style={styles.passwordWrap}>
-                        <TextInput
-                          style={[styles.input, styles.inputPassword]}
-                          placeholder="New password (min 6 characters)"
-                          placeholderTextColor={colors.textTertiary}
-                          value={newPassword}
-                          onChangeText={(t) => { setNewPassword(t); setResetCodeError(null); }}
-                          secureTextEntry={!showNewPassword}
-                          accessibilityLabel="New password"
-                        />
-                        <TouchableOpacity
-                          onPress={() => setShowNewPassword(!showNewPassword)}
-                          style={styles.eyeBtn}
-                          accessibilityRole="button"
-                          accessibilityLabel={showNewPassword ? 'Hide password' : 'Show password'}
-                        >
-                          <Ionicons name={showNewPassword ? 'eye-off' : 'eye'} size={18} color={colors.textTertiary} />
-                        </TouchableOpacity>
+                    {resetCodeLoading && (
+                      <View style={{ alignItems: 'center', marginBottom: 12 }}>
+                        <ActivityIndicator size="small" color={colors.maroon} />
                       </View>
-                    </View>
-
-                    <View style={styles.field}>
-                      <Text style={styles.label}>Confirm New Password</Text>
-                      <TextInput
-                        style={styles.input}
-                        placeholder="Repeat new password"
-                        placeholderTextColor={colors.textTertiary}
-                        value={confirmNewPassword}
-                        onChangeText={(t) => { setConfirmNewPassword(t); setResetCodeError(null); }}
-                        secureTextEntry
-                        accessibilityLabel="Confirm new password"
-                      />
-                    </View>
+                    )}
 
                     {resetCodeError && (
                       <View style={styles.errorBox}>
@@ -826,27 +854,6 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                         <Text style={styles.errorText}>{resetCodeError}</Text>
                       </View>
                     )}
-
-                    <TouchableOpacity
-                      style={[
-                        styles.submitBtn,
-                        (resetCodeLoading || resetCode.length < 6 || !newPassword || !confirmNewPassword) && { opacity: 0.6 },
-                      ]}
-                      onPress={() => verifyResetCode(resetCode)}
-                      activeOpacity={0.88}
-                      disabled={resetCodeLoading || resetCode.length < 6 || !newPassword || !confirmNewPassword}
-                      accessibilityRole="button"
-                      accessibilityLabel="Set new password"
-                    >
-                      {resetCodeLoading ? (
-                        <ActivityIndicator size="small" color="white" />
-                      ) : (
-                        <>
-                          <Text style={styles.submitText}>Set New Password</Text>
-                          <Ionicons name="arrow-forward" size={18} color="white" />
-                        </>
-                      )}
-                    </TouchableOpacity>
 
                     <View style={{ alignItems: 'center', marginTop: 18 }}>
                       <TouchableOpacity
@@ -870,6 +877,92 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                     </View>
                   </View>
                 </>
+              ) : resetStep === 'password' ? (
+                <>
+                  <View style={styles.otpHeaderCard}>
+                    <View style={styles.otpIconBadge}>
+                      <Ionicons name="key" size={30} color={colors.maroon} />
+                    </View>
+                    <Text style={styles.h1}>Choose a new password</Text>
+                    <Text style={styles.subtitle}>
+                      Create a strong password for{' '}
+                      <Text style={{ fontFamily: fonts.bold, color: colors.textPrimary }}>{email.trim()}</Text>
+                    </Text>
+                  </View>
+
+                  <View style={styles.otpCard}>
+                    <View style={styles.field}>
+                      <Text style={styles.label}>New Password</Text>
+                      <View style={styles.passwordWrap}>
+                        <TextInput
+                          ref={newPasswordInputRef}
+                          style={[styles.input, styles.inputPassword, resetPasswordFieldError && styles.inputError]}
+                          placeholder="New password (min 6 characters)"
+                          placeholderTextColor={colors.textTertiary}
+                          value={newPassword}
+                          onChangeText={(t) => {
+                            setNewPassword(t);
+                            setResetPasswordError(null);
+                            setResetPasswordFieldError(false);
+                          }}
+                          secureTextEntry={!showNewPassword}
+                          autoFocus
+                          accessibilityLabel="New password"
+                        />
+                        <TouchableOpacity
+                          onPress={() => setShowNewPassword(!showNewPassword)}
+                          style={styles.eyeBtn}
+                          accessibilityRole="button"
+                          accessibilityLabel={showNewPassword ? 'Hide password' : 'Show password'}
+                        >
+                          <Ionicons name={showNewPassword ? 'eye-off' : 'eye'} size={18} color={colors.textTertiary} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    <View style={styles.field}>
+                      <Text style={styles.label}>Confirm New Password</Text>
+                      <TextInput
+                        style={[styles.input, resetPasswordFieldError && styles.inputError]}
+                        placeholder="Repeat new password"
+                        placeholderTextColor={colors.textTertiary}
+                        value={confirmNewPassword}
+                        onChangeText={(t) => {
+                          setConfirmNewPassword(t);
+                          setResetPasswordError(null);
+                          setResetPasswordFieldError(false);
+                        }}
+                        secureTextEntry
+                        accessibilityLabel="Confirm new password"
+                      />
+                    </View>
+
+                    {resetPasswordError && (
+                      <View style={styles.errorBox}>
+                        <Ionicons name="alert-circle" size={16} color="#dc2626" />
+                        <Text style={styles.errorText}>{resetPasswordError}</Text>
+                      </View>
+                    )}
+
+                    <TouchableOpacity
+                      style={[styles.submitBtn, resetPasswordLoading && { opacity: 0.6 }]}
+                      onPress={handleSaveResetPassword}
+                      activeOpacity={0.88}
+                      disabled={resetPasswordLoading}
+                      accessibilityRole="button"
+                      accessibilityLabel="Set new password"
+                    >
+                      {resetPasswordLoading ? (
+                        <ActivityIndicator size="small" color="white" />
+                      ) : (
+                        <>
+                          <Text style={styles.submitText}>Set New Password</Text>
+                          <Ionicons name="arrow-forward" size={18} color="white" />
+                        </>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                </>
               ) : resetStep === 'done' ? (
                 <View style={{ alignItems: 'center', paddingTop: 40 }}>
                   <View style={[styles.otpIconBadge, { width: 72, height: 72, borderRadius: 24, marginBottom: 20 }]}>
@@ -881,7 +974,10 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
                   </Text>
                   <TouchableOpacity
                     style={styles.submitBtn}
-                    onPress={() => onSignIn(profilePicture, undefined, false)}
+                    onPress={() => {
+                      setRecoveryInProgress(false);
+                      onSignIn(profilePicture, undefined, false);
+                    }}
                     activeOpacity={0.88}
                     accessibilityRole="button"
                     accessibilityLabel="Continue to Citadel"
@@ -1609,6 +1705,10 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
     borderWidth: 2,
     borderColor: '#F0E0D0',
+  },
+  inputError: {
+    borderColor: '#dc2626',
+    backgroundColor: '#fef2f2',
   },
   passwordWrap: { position: 'relative' },
   inputPassword: { paddingRight: 46 },

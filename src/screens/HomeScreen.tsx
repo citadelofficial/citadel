@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -23,16 +23,15 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BottomTabBarHeightContext } from 'react-native-bottom-tabs';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { SATDailyPractice } from '../components/SATDailyPractice';
 import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
 import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
+import { useTabBottomPadding } from '../lib/activeTaskStore';
 import { colors, fonts } from '../theme';
 import type { ClassData, FriendData, UserData, UnitData, ClassInvite } from '../types';
-import { friendsDirectory } from '../data/friends';
 import { supabase } from '../lib/supabase';
 import {
   claimNewClassCode,
@@ -71,15 +70,8 @@ interface TaskItem {
   supaId?: string;
 }
 
-type SearchFilter = 'all' | 'classes' | 'files' | 'friends' | 'actions';
 type ShortcutType = 'class' | 'school';
 type ClassTemplate = 'Standard' | 'AP Class';
-
-type SearchResult =
-  | { id: string; type: 'class'; title: string; subtitle: string; classId: string; matchContext?: string }
-  | { id: string; type: 'file'; title: string; subtitle: string; classId: string; matchContext?: string; noteId?: number }
-  | { id: string; type: 'friend'; title: string; subtitle: string; matchContext?: string }
-  | { id: string; type: 'action'; title: string; subtitle: string; actionId: 'scan' | 'files' | 'friends'; matchContext?: string };
 
 interface ShortcutItem {
   id: string;
@@ -370,11 +362,8 @@ export function HomeScreen({
   friendsCount = 0,
 }: Props) {
   const insets = useSafeAreaInsets();
-  const tabBarHeight = useContext(BottomTabBarHeightContext) ?? 0;
+  const { tabBarHeight, bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
   const bottomOverlayOffset = Math.max(tabBarHeight, insets.bottom + 56) + 12;
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchFilter, setSearchFilter] = useState<SearchFilter>('all');
-  const [showFilterMenu, setShowFilterMenu] = useState(false);
   const [currentCardIndex, setCurrentCardIndex] = useState(0);
   const [likedCards, setLikedCards] = useState<Set<string>>(new Set());
 
@@ -713,100 +702,6 @@ export function HomeScreen({
   }, [toastSlide, toastOpacity, toastScale]);
 
   const sortedClasses = useMemo(() => sortClassesByBlock(classes), [classes]);
-
-  const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-
-    const classResults: SearchResult[] = classes.map((cls) => ({
-      id: `class-${cls.id}`,
-      type: 'class',
-      title: cls.title,
-      subtitle: `${cls.block} • ${cls.description}`,
-      classId: cls.id,
-    }));
-
-    // Search within subunit notes (the real notes inside units)
-    const noteResults: SearchResult[] = classes.flatMap((cls) =>
-      cls.units.flatMap((unit) =>
-        unit.subUnits.flatMap((sub) =>
-          sub.notes.map((note) => {
-            let matchContext: string | undefined;
-            if (q && note.content) {
-              const idx = note.content.toLowerCase().indexOf(q);
-              if (idx >= 0) {
-                const start = Math.max(0, idx - 30);
-                const end = Math.min(note.content.length, idx + q.length + 30);
-                matchContext = (start > 0 ? '…' : '') + note.content.slice(start, end).trim() + (end < note.content.length ? '…' : '');
-              }
-            }
-            return {
-              id: `note-${cls.id}-${note.id}`,
-              type: 'file' as const,
-              title: note.title,
-              subtitle: `${cls.title} • ${sub.title} • ${note.pages} page${note.pages !== 1 ? 's' : ''}`,
-              classId: cls.id,
-              matchContext,
-              noteId: note.id,
-            };
-          })
-        )
-      )
-    );
-
-    // Use real friends from friendsDirectory for now, but search includes note content matches
-    const friendResults: SearchResult[] = friendsDirectory.map((friend) => ({
-      id: `friend-${friend.id}`,
-      type: 'friend',
-      title: friend.name,
-      subtitle: friend.course ? `${friend.status} • ${friend.course}` : friend.status,
-    }));
-
-    const actionResults: SearchResult[] = [
-      { id: 'action-scan', type: 'action', title: 'Scan Notes', subtitle: 'Camera, gallery, or document import', actionId: 'scan' },
-      { id: 'action-files', type: 'action', title: 'Browse Files', subtitle: 'View all class files & notes', actionId: 'files' },
-      { id: 'action-friends', type: 'action', title: 'People & Chat', subtitle: 'Friends, requests, and messaging', actionId: 'friends' },
-    ];
-
-    let merged = [...classResults, ...noteResults, ...friendResults, ...actionResults];
-
-    if (searchFilter !== 'all') {
-      merged = merged.filter((item) => {
-        if (searchFilter === 'classes') return item.type === 'class';
-        if (searchFilter === 'files') return item.type === 'file';
-        if (searchFilter === 'friends') return item.type === 'friend';
-        return item.type === 'action';
-      });
-    }
-
-    if (!q) return merged.slice(0, 8);
-
-    // Fuzzy matching with scoring
-    return merged
-      .map((item) => {
-        const titleLower = item.title.toLowerCase();
-        const subtitleLower = item.subtitle.toLowerCase();
-        const contextLower = item.matchContext?.toLowerCase() || '';
-        let score = 0;
-
-        if (titleLower === q) score = 100;
-        else if (titleLower.startsWith(q)) score = 80;
-        else if (titleLower.includes(q)) score = 60;
-        else if (subtitleLower.includes(q)) score = 40;
-        else if (contextLower.includes(q)) score = 30;
-        else {
-          // Fuzzy: check if all words in query appear somewhere
-          const words = q.split(/\s+/);
-          const allText = `${titleLower} ${subtitleLower} ${contextLower}`;
-          const allMatch = words.every(w => allText.includes(w));
-          if (allMatch) score = 20;
-        }
-
-        return { ...item, _score: score };
-      })
-      .filter((item) => item._score > 0)
-      .sort((a, b) => b._score - a._score)
-      .slice(0, 12);
-  }, [classes, searchFilter, searchQuery]);
 
   const tutorialGuide = useMemo<GuideContent | null>(() => {
     if (tutorialStep === 1) {
@@ -1159,23 +1054,6 @@ export function HomeScreen({
     await commitCreateClass(draftMeta);
   };
 
-  const handleSearchSelect = (item: SearchResult) => {
-    if (item.type === 'class') {
-      openCourse(item.classId);
-    } else if (item.type === 'file') {
-      openCourse(item.classId, item.noteId);
-    } else if (item.type === 'friend') {
-      onFriendsOpen();
-    } else {
-      if (item.actionId === 'scan') onScanOpen();
-      if (item.actionId === 'files') onFilesOpen();
-      if (item.actionId === 'friends') onFriendsOpen();
-    }
-
-    setSearchQuery('');
-    setShowFilterMenu(false);
-  };
-
   const openJoinClassModal = () => {
     setJoinClassCode('');
     setJoinClassStatus('');
@@ -1338,8 +1216,14 @@ export function HomeScreen({
   };
 
   return (
-    <View style={styles.container}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic" showsVerticalScrollIndicator={false}>
+    <View collapsable={false} style={[styles.container, { paddingTop: insets.top }]}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPadding }]}
+        contentInsetAdjustmentBehavior="automatic"
+        scrollIndicatorInsets={scrollIndicatorInsets}
+        showsVerticalScrollIndicator={false}
+      >
         <View style={styles.header}>
           <View>
             <Text style={styles.greeting}>{userName ? `Hello, ${userName}` : 'Welcome Back'}</Text>
@@ -1360,39 +1244,6 @@ export function HomeScreen({
               }}>
                 <Text style={{ fontSize: 10, fontFamily: fonts.bold, color: 'white' }}>{classInvites.length}</Text>
               </View>
-            )}
-          </TouchableOpacity>
-        </View>
-
-        <View style={styles.searchRow}>
-          <View style={styles.searchBox}>
-            <Ionicons name="search" size={18} color={colors.textTertiary} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Smart Search"
-              placeholderTextColor={colors.textTertiary}
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              accessibilityLabel="Search classes, files, and friends"
-            />
-            {searchQuery.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchQuery('')} accessibilityRole="button" accessibilityLabel="Clear search">
-                <Ionicons name="close" size={16} color={colors.textTertiary} />
-              </TouchableOpacity>
-            )}
-          </View>
-          <TouchableOpacity
-            style={[
-              styles.filterBtn,
-              searchFilter !== 'all' && styles.filterBtnActive,
-            ]}
-            onPress={() => setShowFilterMenu((v) => !v)}
-            accessibilityRole="button"
-            accessibilityLabel="Search filter options"
-          >
-            <Ionicons name="options" size={18} color="white" />
-            {searchFilter !== 'all' && (
-              <View style={{ position: 'absolute', top: 4, right: 4, width: 8, height: 8, borderRadius: 4, backgroundColor: '#F59E0B', borderWidth: 1.5, borderColor: 'white' }} />
             )}
           </TouchableOpacity>
         </View>
@@ -1424,89 +1275,6 @@ export function HomeScreen({
             </View>
             <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
           </TouchableOpacity>
-        )}
-
-        {showFilterMenu && (
-          <View style={styles.filterMenu}>
-            {(['all', 'classes', 'files', 'friends', 'actions'] as SearchFilter[]).map((filter) => (
-              <TouchableOpacity
-                key={filter}
-                style={[styles.filterChip, searchFilter === filter && styles.filterChipActive]}
-                onPress={() => {
-                  setSearchFilter(filter);
-                  setShowFilterMenu(false);
-                }}
-              >
-                <Text style={[styles.filterChipText, searchFilter === filter && styles.filterChipTextActive]}>
-                  {filter[0].toUpperCase() + filter.slice(1)}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        )}
-
-        {searchQuery.trim().length > 0 && (
-          <View style={styles.searchResultsBox}>
-            {searchResults.length === 0 ? (
-              <View style={{ padding: 24, alignItems: 'center' }}>
-                <View style={{ width: 48, height: 48, borderRadius: 16, backgroundColor: '#FFF5ED', alignItems: 'center', justifyContent: 'center', marginBottom: 10 }}>
-                  <Ionicons name="search-outline" size={24} color={colors.textTertiary} />
-                </View>
-                <Text style={{ fontSize: 15, fontFamily: fonts.bold, color: colors.textPrimary, marginBottom: 4 }}>No results for "{searchQuery.trim()}"</Text>
-                <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textTertiary, textAlign: 'center' }}>Try a different keyword or check your filter</Text>
-              </View>
-            ) : (
-              <>
-                {/* Results header */}
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6 }}>
-                  <Text style={{ fontSize: 12, fontFamily: fonts.semiBold, color: colors.textTertiary, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                    {searchResults.length} result{searchResults.length !== 1 ? 's' : ''}
-                  </Text>
-                  <View style={{ flexDirection: 'row', gap: 4 }}>
-                    {['class', 'file', 'friend', 'action'].map(t => {
-                      const count = searchResults.filter(r => r.type === t).length;
-                      if (count === 0) return null;
-                      const color = t === 'class' ? '#7C3AED' : t === 'file' ? '#2563EB' : t === 'friend' ? '#059669' : '#F59E0B';
-                      return (
-                        <View key={t} style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: `${color}12`, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 }}>
-                          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color }} />
-                          <Text style={{ fontSize: 10, fontFamily: fonts.semiBold, color }}>{count}</Text>
-                        </View>
-                      );
-                    })}
-                  </View>
-                </View>
-
-                {searchResults.map((item, index) => {
-                  const iconName = item.type === 'class' ? 'book' : item.type === 'file' ? 'document-text' : item.type === 'friend' ? 'person' : 'flash';
-                  const accentColor = item.type === 'class' ? '#7C3AED' : item.type === 'file' ? '#2563EB' : item.type === 'friend' ? '#059669' : '#F59E0B';
-                  const typeBadge = item.type === 'class' ? 'Class' : item.type === 'file' ? 'Note' : item.type === 'friend' ? 'Person' : 'Action';
-                  return (
-                    <TouchableOpacity key={`${item.type}-${item.id}`} style={styles.searchResultRow} onPress={() => handleSearchSelect(item)} activeOpacity={0.6}>
-                      <View style={[styles.searchResultIcon, { backgroundColor: `${accentColor}12` }]}>
-                        <Ionicons name={iconName} size={16} color={accentColor} />
-                      </View>
-                      <View style={styles.searchResultInfo}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                          <Text style={styles.searchResultTitle} numberOfLines={1}>{item.title}</Text>
-                          <View style={{ backgroundColor: `${accentColor}15`, paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5 }}>
-                            <Text style={{ fontSize: 9, fontFamily: fonts.bold, color: accentColor, textTransform: 'uppercase', letterSpacing: 0.3 }}>{typeBadge}</Text>
-                          </View>
-                        </View>
-                        <Text style={styles.searchResultSub} numberOfLines={1}>{item.subtitle}</Text>
-                        {item.matchContext && (
-                          <Text style={{ fontSize: 11, fontFamily: fonts.regular, color: '#6366F1', marginTop: 3 }} numberOfLines={1}>
-                            "{item.matchContext}"
-                          </Text>
-                        )}
-                      </View>
-                      <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
-                    </TouchableOpacity>
-                  );
-                })}
-              </>
-            )}
-          </View>
         )}
 
         <Animated.View style={{ opacity: sectionFade1, transform: [{ translateY: sectionSlide1 }] }}>
@@ -2969,8 +2737,8 @@ export function HomeScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#FFF8F2' },
   scroll: { flex: 1 },
-  scrollContent: { paddingTop: 56, paddingHorizontal: 24, paddingBottom: 24 },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
+  scrollContent: { paddingHorizontal: 24, paddingBottom: 24 },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', paddingTop: 14 },
   greeting: { fontSize: 30, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.5 },
   subtitle: { fontSize: 14, color: colors.textSecondary, marginTop: 4, fontFamily: fonts.regular },
   avatarWrap: {
@@ -2985,53 +2753,6 @@ const styles = StyleSheet.create({
     borderColor: '#F0E0D0',
   },
   avatar: { width: '100%', height: '100%' },
-  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 14 },
-  searchBox: { flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: 'white', borderRadius: 18, paddingHorizontal: 18, height: 48, gap: 10, borderWidth: 2, borderColor: '#F0E0D0' },
-  searchInput: { flex: 1, fontSize: 14, color: colors.textPrimary, paddingVertical: 0, fontFamily: fonts.medium },
-  filterBtn: { width: 48, height: 48, borderRadius: 16, backgroundColor: colors.maroon, alignItems: 'center', justifyContent: 'center' },
-  filterBtnActive: { backgroundColor: colors.maroon },
-  filterMenu: {
-    marginTop: 10,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    backgroundColor: 'white',
-    borderRadius: 20,
-    padding: 14,
-    borderWidth: 2,
-    borderColor: '#F0E0D0',
-  },
-  filterChip: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 14, backgroundColor: '#FFF5ED' },
-  filterChipActive: { backgroundColor: colors.maroon },
-  filterChipText: { fontSize: 12, color: colors.textSecondary, fontFamily: fonts.semiBold },
-  filterChipTextActive: { color: 'white' },
-  searchResultsBox: {
-    marginTop: 10,
-    backgroundColor: 'white',
-    borderRadius: 22,
-    borderWidth: 2,
-    borderColor: '#F0E0D0',
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.06,
-    shadowRadius: 12,
-    elevation: 4,
-  },
-  searchResultRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F9F0E7',
-  },
-  searchResultIcon: { width: 38, height: 38, borderRadius: 12, backgroundColor: '#FFF5ED', alignItems: 'center', justifyContent: 'center' },
-  searchResultInfo: { flex: 1 },
-  searchResultTitle: { fontSize: 14, fontFamily: fonts.bold, color: colors.textPrimary },
-  searchResultSub: { fontSize: 11, color: colors.textSecondary, marginTop: 2, fontFamily: fonts.regular },
-  searchEmpty: { padding: 14, textAlign: 'center', color: colors.textSecondary, fontFamily: fonts.medium },
   sectionTitle: { fontSize: 22, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.3 },
   tutorialCard: {
     marginTop: 16,

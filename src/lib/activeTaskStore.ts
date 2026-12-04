@@ -1,5 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import { AccessibilityInfo } from 'react-native';
+import { BottomTabBarHeightContext } from 'react-native-bottom-tabs';
 
 export type ActiveTaskType = 'merge' | 'autosort' | 'quiz';
 
@@ -91,4 +92,16 @@ export function useReduceTransparency(): boolean {
   }, []);
 
   return reduceTransparency;
+}
+
+export function useTabBottomPadding() {
+  const tabBarHeight = useContext(BottomTabBarHeightContext) ?? 0;
+  const activeTask = useActiveTask();
+  const extraTaskHeight = activeTask ? 56 : 0;
+  const bottomPadding = tabBarHeight + 24 + extraTaskHeight;
+  return {
+    tabBarHeight,
+    bottomPadding,
+    scrollIndicatorInsets: { bottom: bottomPadding },
+  };
 }

@@ -30,7 +30,7 @@ import { colors, fonts } from '../theme';
 import type { ClassData, FileData, UnitData, UserData } from '../types';
 import { extractTextFromImage, extractTextFromMultipleImages, classifyNotesIntoUnits } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
-import { setActiveTask, updateActiveTask, clearActiveTask } from '../lib/activeTaskStore';
+import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding } from '../lib/activeTaskStore';
 import {
   claimNewClassCode,
   findExistingClasses,
@@ -139,6 +139,7 @@ export function ScanScreen({
 }: Props) {
   const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
   const insets = useSafeAreaInsets();
+  const { bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
   const [scanMode, setScanMode] = useState<ScanMode>('notes');
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<PendingScan | null>(null);
@@ -627,6 +628,7 @@ export function ScanScreen({
       const classification = await classifyNotesIntoUnits(ocrResults, existingUnits);
       
       if (!classification.success) {
+        clearActiveTask();
         hapticError();
         Alert.alert('Sort Failed', classification.error || 'Could not classify notes. Try again.');
         return;
@@ -726,10 +728,13 @@ export function ScanScreen({
         results.push({ noteTitle, unitTitle: cls.unitTitle, isNew: cls.isNewUnit });
       }
 
+      let succeeded = false;
       if (Date.now() - startedAt >= 300) {
-        updateActiveTask({ subtitle: 'Done!', progress: 1 });
+        updateActiveTask({ subtitle: 'Done!', progress: 1, onPress: undefined });
         setAutoSortFinished(true);
         await new Promise((r) => setTimeout(r, 350));
+      } else {
+        updateActiveTask({ subtitle: 'Done!', progress: 1, onPress: undefined });
       }
 
       // Save and show results
@@ -737,11 +742,15 @@ export function ScanScreen({
       onAutoSort(destinationClassId, updatedUnits, newFiles);
       success();
       setScannedPages([]);
+      succeeded = true;
+      setTimeout(() => {
+        clearActiveTask();
+      }, 500);
     } catch (err) {
+      clearActiveTask();
       hapticError();
       Alert.alert('Error', 'An error occurred during auto-sort. Please try again.');
     } finally {
-      clearActiveTask();
       setAutoSortProcessing(false);
       setAutoSortFinished(false);
     }
@@ -754,8 +763,14 @@ export function ScanScreen({
   };
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.content} contentInsetAdjustmentBehavior="automatic" showsVerticalScrollIndicator={false}>
+    <View collapsable={false} style={[styles.container, { paddingTop: insets.top }]}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.content, { paddingBottom: bottomPadding }]}
+        contentInsetAdjustmentBehavior="automatic"
+        scrollIndicatorInsets={scrollIndicatorInsets}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Header */}
         <View style={styles.topBar}>
           <AnimatedPressable onPress={onHome} style={styles.backBtn} scaleDown={0.88} accessibilityRole="button" accessibilityLabel="Go back">

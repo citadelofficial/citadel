@@ -28,7 +28,7 @@ export function SwipeBackUnderlay({ progress, children }: SwipeBackUnderlayProps
   }, [progress, width]);
 
   return (
-    <Animated.View style={[styles.container, { transform: [{ translateX }] }]}>
+    <Animated.View collapsable={false} style={[styles.container, { transform: [{ translateX }] }]}>
       {children}
       <Animated.View
         pointerEvents="none"

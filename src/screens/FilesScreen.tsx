@@ -15,6 +15,7 @@ import {
   FlatList,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
@@ -23,6 +24,7 @@ import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
 import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
 import { colors, fonts } from '../theme';
+import { useTabBottomPadding } from '../lib/activeTaskStore';
 import { mergeNotesWithAI, generateNoteSummary } from '../lib/gemini';
 import { getNoteSignedUrls, deleteNoteFiles } from '../lib/storage';
 import { supabase } from '../lib/supabase';
@@ -107,6 +109,8 @@ export function FilesScreen({
   const [mergedResult, setMergedResult] = useState<{ title: string; content: string } | null>(null);
   const [showMergedViewer, setShowMergedViewer] = useState(false);
 
+  const insets = useSafeAreaInsets();
+  const { bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
   const currentClass = classes[activeTab] || classes[0];
   const classAccent = currentClass?.color || colors.maroon;
   const files = useMemo(() => currentClass?.files ?? EMPTY_FILES, [currentClass?.files]);
@@ -668,8 +672,13 @@ export function FilesScreen({
     const mergeSubUnits = currentClass?.units.flatMap((unit) => unit.subUnits.map((sub) => ({ unit, sub }))) || [];
 
     return (
-      <View style={styles.container}>
-        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic">
+      <View collapsable={false} style={[styles.container, { paddingTop: insets.top }]}>
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPadding }]}
+          contentInsetAdjustmentBehavior="automatic"
+          scrollIndicatorInsets={scrollIndicatorInsets}
+        >
           <View style={styles.header}>
             <TouchableOpacity onPress={() => setSelectedFile(null)} style={styles.backBtn} accessibilityRole="button" accessibilityLabel="Go back">
               <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
@@ -1273,7 +1282,7 @@ export function FilesScreen({
         {/* Pages Gallery Modal */}
         <Modal visible={showPagesGallery} transparent animationType="slide" onRequestClose={() => setShowPagesGallery(false)}>
           <View style={{ flex: 1, backgroundColor: '#FFF8F2' }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: 60, paddingBottom: 16 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: Math.max(insets.top + 12, 20), paddingBottom: 16 }}>
               <Text style={{ fontSize: 22, fontFamily: fonts.bold, color: colors.textPrimary }}>All Pages</Text>
               <TouchableOpacity
                 style={{ width: 40, height: 40, borderRadius: 14, backgroundColor: 'white', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#F0E0D0' }}
@@ -1311,8 +1320,13 @@ export function FilesScreen({
   }
 
   return (
-    <View style={styles.container}>
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} contentInsetAdjustmentBehavior="automatic">
+    <View collapsable={false} style={[styles.container, { paddingTop: insets.top }]}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPadding }]}
+        contentInsetAdjustmentBehavior="automatic"
+        scrollIndicatorInsets={scrollIndicatorInsets}
+      >
         <View style={styles.topBar}>
           <TouchableOpacity onPress={onBack} style={styles.backBtn}>
             <Ionicons name="arrow-back" size={22} color={colors.textPrimary} />
@@ -1606,8 +1620,8 @@ export function FilesScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#FFF8F2' },
   scroll: { flex: 1 },
-  scrollContent: { paddingTop: 56, paddingHorizontal: 24, paddingBottom: 24 },
-  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  scrollContent: { paddingHorizontal: 24, paddingBottom: 24 },
+  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, marginBottom: 8 },
   backBtn: { width: 42, height: 42, borderRadius: 16, backgroundColor: 'white', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#F0E0D0' },
   titleCenter: { alignItems: 'center' },
   pageTitle: { fontSize: 20, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.3 },
@@ -1703,7 +1717,7 @@ const styles = StyleSheet.create({
   storageBar: { height: 7, backgroundColor: '#F0E0D0', borderRadius: 4, overflow: 'hidden' },
   storageFill: { height: '100%', backgroundColor: colors.maroon, borderRadius: 4 },
 
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, marginBottom: 16 },
   headerRight: { flexDirection: 'row', gap: 8 },
   iconBtn: { width: 42, height: 42, borderRadius: 16, backgroundColor: 'white', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#F0E0D0' },
   actionStatus: { marginBottom: 8, color: '#047857', fontFamily: fonts.bold, fontSize: 12 },

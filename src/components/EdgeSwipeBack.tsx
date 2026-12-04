@@ -143,7 +143,7 @@ export function EdgeSwipeBack({
   ).current;
 
   return (
-    <View style={styles.root}>
+    <View collapsable={false} style={styles.root}>
       {underlay ? (
         <View style={StyleSheet.absoluteFill} pointerEvents="none">
           <SwipeBackUnderlay progress={value} active>
@@ -152,6 +152,7 @@ export function EdgeSwipeBack({
         </View>
       ) : null}
       <Animated.View
+        collapsable={false}
         style={[styles.page, { transform: [{ translateX: value }] }]}
         {...(enabled ? panResponder.panHandlers : {})}
       >

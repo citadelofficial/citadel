@@ -44,7 +44,7 @@ import { getAPCourseFramework } from '../data/apCourseFrameworks';
 import { resolveClassImage } from '../data/classImages';
 import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, generateClassSummary } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
-import { setActiveTask, updateActiveTask, clearActiveTask } from '../lib/activeTaskStore';
+import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding } from '../lib/activeTaskStore';
 import * as FileSystemLegacy from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import type { ClassData, FileData, SubUnitNote, UnitData, Quiz, QuizQuestion, QuizAttempt } from '../types';
@@ -123,6 +123,7 @@ export function CourseDetailScreen({
   onTutorialSkip = () => { },
 }: Props) {
   const insets = useSafeAreaInsets();
+  const { bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
   const { width: windowWidth } = useWindowDimensions();
   const screenWidth = windowWidth > 0 ? windowWidth : Dimensions.get('window').width;
   const scrollY = useRef(new Animated.Value(0)).current;
@@ -373,6 +374,14 @@ export function CourseDetailScreen({
   const [finishingQuizIds, setFinishingQuizIds] = useState<number[]>([]);
   const [mergedResult, setMergedResult] = useState<{ title: string; content: string } | null>(null);
   const [showMergedViewer, setShowMergedViewer] = useState(false);
+  const pendingMergedResultRef = useRef<{ title: string; content: string } | null>(null);
+  const mergeDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingAutoSortResultsRef = useRef<{ noteTitle: string; unitTitle: string; isNew: boolean }[] | null>(null);
+  const autoSortDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearTaskTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMergingRef = useRef(false);
+  const autoSortProcessingRef = useRef(false);
+  const showAutoSortCaptureRef = useRef(false);
   const [activeNote, setActiveNote] = useState<{ note: SubUnitNote; sectionTitle: string } | null>(null);
   const [noteActionStatus, setNoteActionStatus] = useState('');
   // Edit note state
@@ -602,7 +611,7 @@ export function CourseDetailScreen({
       }
 
       if (result.success) {
-        updateActiveTask({ subtitle: 'Quiz ready!', progress: 1 });
+        updateActiveTask({ subtitle: 'Quiz ready!', progress: 1, onPress: undefined });
         if (Date.now() - startedAt >= 300) {
           setFinishingQuizIds((prev) => [...prev, quizId]);
           await new Promise((r) => setTimeout(r, 350));
@@ -630,7 +639,11 @@ export function CourseDetailScreen({
             ),
           })),
         }));
+        clearTaskTimerRef.current = setTimeout(() => {
+          clearActiveTask();
+        }, 500);
       } else {
+        clearActiveTask();
         error();
         Alert.alert(
           'Quiz Generation Failed',
@@ -647,9 +660,10 @@ export function CourseDetailScreen({
           })),
         }));
       }
+    } catch {
+      clearActiveTask();
     } finally {
       clearInterval(quizStageTimer);
-      clearActiveTask();
     }
   };
 
@@ -1194,17 +1208,28 @@ export function CourseDetailScreen({
     }
 
     const totalPages = autoSortPages.length;
+    showAutoSortCaptureRef.current = false;
     setShowAutoSortCapture(false);
     setAutoSortTotal(totalPages);
     setAutoSortFinished(false);
     setAutoSortProgress({ current: 1, total: totalPages, phase: `Scanning note 1 of ${totalPages}...`, step: 0 });
+    autoSortProcessingRef.current = true;
     setAutoSortProcessing(true);
+    if (clearTaskTimerRef.current) {
+      clearTimeout(clearTaskTimerRef.current);
+      clearTaskTimerRef.current = null;
+    }
     setActiveTask({
       type: 'autosort',
       title: `Sorting ${totalPages} ${totalPages === 1 ? 'note' : 'notes'}`,
       subtitle: `Scanning note 1 of ${totalPages}...`,
       progress: 0.08,
-      onPress: () => setShowAutoSortCapture(true),
+      onPress: () => {
+        if (autoSortProcessingRef.current) {
+          showAutoSortCaptureRef.current = true;
+          setShowAutoSortCapture(true);
+        }
+      },
     });
     const startedAt = Date.now();
     const ocrResults: { title: string; content: string }[] = [];
@@ -1326,30 +1351,63 @@ export function CourseDetailScreen({
       onUpdateClass(updatedClass);
 
       if (Date.now() - startedAt >= 300) {
-        updateActiveTask({ subtitle: 'Done!', progress: 1 });
+        updateActiveTask({ subtitle: 'Done!', progress: 1, onPress: undefined });
         setAutoSortFinished(true);
         await new Promise((r) => setTimeout(r, 350));
+      } else {
+        updateActiveTask({ subtitle: 'Done!', progress: 1, onPress: undefined });
       }
 
-      setAutoSortResults(results);
       setAutoSortPages([]);
       succeeded = true;
+      autoSortProcessingRef.current = false;
+      setAutoSortProcessing(false);
+      setAutoSortFinished(false);
+
+      if (showAutoSortCaptureRef.current) {
+        pendingAutoSortResultsRef.current = results;
+        showAutoSortCaptureRef.current = false;
+        setShowAutoSortCapture(false);
+        autoSortDismissTimerRef.current = setTimeout(() => {
+          flushPendingAutoSortResults();
+        }, 400);
+      } else {
+        setAutoSortResults(results);
+        clearTaskTimerRef.current = setTimeout(() => {
+          clearActiveTask();
+        }, 500);
+      }
     } catch (err) {
+      clearActiveTask();
       error();
       Alert.alert(
         'Error',
         'An error occurred during auto-sort. Please try again.',
-        [{ text: 'OK', onPress: () => setShowAutoSortCapture(true) }]
+        [{ text: 'OK', onPress: () => { showAutoSortCaptureRef.current = true; setShowAutoSortCapture(true); } }]
       );
     } finally {
-      clearActiveTask();
+      if (!succeeded) {
+        clearActiveTask();
+      }
+      autoSortProcessingRef.current = false;
       setAutoSortProcessing(false);
       setAutoSortFinished(false);
-      if (!succeeded) {
-        // Pages are preserved in autoSortPages; capture sheet reopens via the Alert OK handler
-      }
     }
   };
+
+  const flushPendingAutoSortResults = useCallback(() => {
+    if (autoSortDismissTimerRef.current) {
+      clearTimeout(autoSortDismissTimerRef.current);
+      autoSortDismissTimerRef.current = null;
+    }
+    const pending = pendingAutoSortResultsRef.current;
+    if (!pending) return;
+    pendingAutoSortResultsRef.current = null;
+    setAutoSortResults(pending);
+    clearTaskTimerRef.current = setTimeout(() => {
+      clearActiveTask();
+    }, 500);
+  }, []);
 
   const openUnitEditor = (unit: UnitData) => {
     setEditingUnitId(unit.id);
@@ -1986,6 +2044,29 @@ export function CourseDetailScreen({
     setSelectedMergeNoteIds((prev) => (prev.includes(id) ? prev.filter((noteId) => noteId !== id) : [...prev, id]));
   };
 
+  const flushPendingMergeViewer = useCallback(() => {
+    if (mergeDismissTimerRef.current) {
+      clearTimeout(mergeDismissTimerRef.current);
+      mergeDismissTimerRef.current = null;
+    }
+    const pending = pendingMergedResultRef.current;
+    if (!pending) return;
+    pendingMergedResultRef.current = null;
+    setMergedResult(pending);
+    setShowMergedViewer(true);
+    clearTaskTimerRef.current = setTimeout(() => {
+      clearActiveTask();
+    }, 500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (mergeDismissTimerRef.current) clearTimeout(mergeDismissTimerRef.current);
+      if (autoSortDismissTimerRef.current) clearTimeout(autoSortDismissTimerRef.current);
+      if (clearTaskTimerRef.current) clearTimeout(clearTaskTimerRef.current);
+    };
+  }, []);
+
   const mergeSelectedNotes = async () => {
     if (!selectedUnit || !activeSubUnitId || selectedMergeNoteIds.length < 2) return;
 
@@ -2001,8 +2082,13 @@ export function CourseDetailScreen({
     if (!sub) return;
     const chosen = sub.notes.filter((note) => selectedMergeNoteIds.includes(note.id));
 
+    if (clearTaskTimerRef.current) {
+      clearTimeout(clearTaskTimerRef.current);
+      clearTaskTimerRef.current = null;
+    }
     setMergingNoteCount(chosen.length);
     setMergeFinished(false);
+    isMergingRef.current = true;
     setIsMerging(true);
     const startedAt = Date.now();
     setActiveTask({
@@ -2010,7 +2096,11 @@ export function CourseDetailScreen({
       title: `Merging ${chosen.length} notes`,
       subtitle: `Reading ${chosen.length} notes...`,
       progress: 0.15,
-      onPress: () => setShowMergeModal(true),
+      onPress: () => {
+        if (isMergingRef.current) {
+          setShowMergeModal(true);
+        }
+      },
     });
     const mergeStageTimer = setInterval(() => {
       const elapsed = Date.now() - startedAt;
@@ -2028,7 +2118,7 @@ export function CourseDetailScreen({
         chosen.map((n) => ({ title: n.title, content: n.content, author: n.author }))
       );
       if (result.success) {
-        updateActiveTask({ subtitle: 'Done!', progress: 1 });
+        updateActiveTask({ subtitle: 'Done!', progress: 1, onPress: undefined });
         if (Date.now() - startedAt >= 300) {
           setMergeFinished(true);
           await new Promise((r) => setTimeout(r, 350));
@@ -2038,12 +2128,14 @@ export function CourseDetailScreen({
       result = { success: false, title: 'Merged Study Guide', content: 'Merge failed. Try again.' };
     } finally {
       clearInterval(mergeStageTimer);
-      clearActiveTask();
+      isMergingRef.current = false;
       setIsMerging(false);
       setMergeFinished(false);
     }
 
     if (!result.success) {
+      pendingMergedResultRef.current = null;
+      clearActiveTask();
       setShowMergeModal(false);
       setNoteActionStatus(result.content);
       setTimeout(() => setNoteActionStatus(''), 2500);
@@ -2072,9 +2164,12 @@ export function CourseDetailScreen({
     }));
 
     success();
+    pendingMergedResultRef.current = { title: result.title, content: result.content };
     setShowMergeModal(false);
-    setMergedResult({ title: result.title, content: result.content });
-    setShowMergedViewer(true);
+    if (mergeDismissTimerRef.current) clearTimeout(mergeDismissTimerRef.current);
+    mergeDismissTimerRef.current = setTimeout(() => {
+      flushPendingMergeViewer();
+    }, 400);
   };
 
   const downloadMergedToDevice = async () => {
@@ -2322,11 +2417,12 @@ export function CourseDetailScreen({
         progress={unitBackX}
         enabled={edgeSwipeEnabled}
       >
-        <View style={styles.container}>
-        <StatusBar style="dark" />
+        <View collapsable={false} style={styles.container}>
         <Animated.ScrollView
           style={styles.scroll}
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPadding }]}
+          contentInsetAdjustmentBehavior="automatic"
+          scrollIndicatorInsets={scrollIndicatorInsets}
           onScroll={Animated.event(
             [{ nativeEvent: { contentOffset: { y: unitScrollY } } }],
             { useNativeDriver: true }
@@ -2656,6 +2752,7 @@ export function CourseDetailScreen({
 
 
         </Animated.ScrollView>
+        <StatusBar style="dark" />
 
         {/* Add / Edit Quiz Modal */}
         <Modal
@@ -3434,7 +3531,13 @@ export function CourseDetailScreen({
           </View>
         </Modal>
 
-        <Modal visible={showMergeModal} transparent animationType="fade" onRequestClose={() => { if (!isMerging) setShowMergeModal(false); }}>
+        <Modal
+          visible={showMergeModal}
+          transparent
+          animationType="fade"
+          onDismiss={flushPendingMergeViewer}
+          onRequestClose={() => { if (!isMerging) setShowMergeModal(false); }}
+        >
           <View style={styles.modalBackdropCentered}>
             <View style={styles.noteModalCard}>
               <View style={styles.modalHeader}>
@@ -3787,18 +3890,19 @@ export function CourseDetailScreen({
   };
 
   return (
-    <View style={{ flex: 1 }}>
+    <View collapsable={false} style={{ flex: 1 }}>
       <SwipeBackUnderlay progress={unitBackX} active={!!selectedUnit}>
         <EdgeSwipeBack
           onBack={onBack}
           progress={backSwipeProgress}
           enabled={edgeSwipeEnabled && !selectedUnit}
         >
-          <View style={styles.container} pointerEvents={selectedUnit ? 'none' : 'auto'}>
-            {!selectedUnit && <StatusBar style={darkStatusBar ? 'dark' : 'light'} />}
+          <View collapsable={false} style={styles.container} pointerEvents={selectedUnit ? 'none' : 'auto'}>
             <Animated.ScrollView
               style={styles.scroll}
-              contentContainerStyle={[styles.scrollContent, { paddingBottom: 100 }]}
+              contentContainerStyle={[styles.scrollContent, { paddingBottom: bottomPadding }]}
+              contentInsetAdjustmentBehavior="automatic"
+              scrollIndicatorInsets={scrollIndicatorInsets}
               showsVerticalScrollIndicator={false}
         onScroll={Animated.event(
           [{ nativeEvent: { contentOffset: { y: scrollY } } }],
@@ -4266,6 +4370,7 @@ export function CourseDetailScreen({
           )}
         </View>
       </Animated.ScrollView>
+      {!selectedUnit && <StatusBar style={darkStatusBar ? 'dark' : 'light'} />}
 
       <Modal
         visible={showAPPracticeSetup}
@@ -4965,7 +5070,13 @@ export function CourseDetailScreen({
       </ShortSheet>
 
       {/* Auto-Sort Capture Modal */}
-      <Modal visible={showAutoSortCapture} transparent animationType="slide" onRequestClose={() => { setShowAutoSortCapture(false); setAutoSortPages([]); }}>
+      <Modal
+        visible={showAutoSortCapture}
+        transparent
+        animationType="slide"
+        onDismiss={flushPendingAutoSortResults}
+        onRequestClose={() => { showAutoSortCaptureRef.current = false; setShowAutoSortCapture(false); setAutoSortPages([]); }}
+      >
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' }}>
           <View style={{ backgroundColor: 'white', borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 24, maxHeight: '80%' }}>
             <View style={{ width: 36, height: 4, backgroundColor: '#E0D0C8', borderRadius: 2, alignSelf: 'center', marginBottom: 16 }} />
