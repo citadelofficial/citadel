@@ -232,9 +232,11 @@ export function CourseDetailScreen({
     };
   }, []);
 
+  const [headerButtonSize, setHeaderButtonSize] = useState(44);
   const heroHeight = 300 + insets.top;
-  const compactBarHeight = insets.top + 56;
-  const compactBarFadeStart = heroHeight - compactBarHeight;
+  const effectiveButtonSize = Math.max(44, headerButtonSize);
+  const barHeight = insets.top + 6 + effectiveButtonSize + 10;
+  const compactBarFadeStart = heroHeight - barHeight;
   const compactBarFadeEnd = compactBarFadeStart + 40;
   const useLiquidGlass = !reduceTransparency && canUseLiquidGlass();
 
@@ -6023,26 +6025,26 @@ export function CourseDetailScreen({
         </View>
       )}
 
-      <View style={[styles.heroBarWrap, { height: compactBarHeight }]} pointerEvents="box-none">
+      <View style={[styles.heroBarWrap, { height: barHeight + 16 }]} pointerEvents="box-none">
         <Animated.View
           style={[
             styles.heroBarBg,
             {
-              height: compactBarHeight,
+              height: barHeight + 16,
               opacity: compactBarOpacity,
             },
           ]}
           pointerEvents="none"
         >
           {reduceTransparency ? (
-            <View style={styles.heroBarBlurBodySolid} />
+            <View style={[styles.heroBarBlurBodySolid, { height: barHeight }]} />
           ) : useLiquidGlass ? (
-            <GlassView glassEffectStyle="regular" style={styles.heroBarBlurBody} />
+            <GlassView glassEffectStyle="regular" style={[styles.heroBarBlurBody, { height: barHeight }]} />
           ) : (
             <BlurView
               tint="systemChromeMaterial"
               intensity={45}
-              style={styles.heroBarBlurBody}
+              style={[styles.heroBarBlurBody, { height: barHeight }]}
             />
           )}
           <LinearGradient
@@ -6051,7 +6053,7 @@ export function CourseDetailScreen({
                 ? ['#fffaf5', 'rgba(255,250,245,0)']
                 : ['rgba(255,250,245,0.72)', 'rgba(255,250,245,0)']
             }
-            style={styles.heroBarEdgeMask}
+            style={[styles.heroBarEdgeMask, { top: barHeight }]}
             pointerEvents="none"
           />
         </Animated.View>
@@ -6061,6 +6063,7 @@ export function CourseDetailScreen({
             styles.heroBarTitleWrap,
             {
               top: insets.top + 6,
+              height: effectiveButtonSize,
               opacity: compactBarOpacity,
             },
           ]}
@@ -6076,7 +6079,14 @@ export function CourseDetailScreen({
           </Text>
         </Animated.View>
 
-        <View style={[styles.heroButtonLeft, { top: insets.top + 6 }]} pointerEvents="box-none">
+        <View
+          style={[styles.heroButtonLeft, { top: insets.top + 6 }]}
+          pointerEvents="box-none"
+          onLayout={(e) => {
+            const h = Math.ceil(e.nativeEvent.layout.height);
+            if (h > headerButtonSize) setHeaderButtonSize(h);
+          }}
+        >
           <GlassIconButton
             icon="chevron-back"
             sfSymbol="chevron.left"
@@ -6086,7 +6096,14 @@ export function CourseDetailScreen({
           />
         </View>
 
-        <View style={[styles.heroButtonRight, { top: insets.top + 6 }]} pointerEvents="box-none">
+        <View
+          style={[styles.heroButtonRight, { top: insets.top + 6 }]}
+          pointerEvents="box-none"
+          onLayout={(e) => {
+            const h = Math.ceil(e.nativeEvent.layout.height);
+            if (h > headerButtonSize) setHeaderButtonSize(h);
+          }}
+        >
           <GlassIconButton
             icon="pencil"
             sfSymbol="pencil"
@@ -6143,21 +6160,18 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    bottom: 16,
   },
   heroBarBlurBodySolid: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
-    bottom: 16,
     backgroundColor: '#fffaf5',
   },
   heroBarEdgeMask: {
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: 0,
     height: 16,
   },
   heroBar: {
