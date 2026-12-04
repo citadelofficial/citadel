@@ -21,6 +21,7 @@ import {
   AccessibilityInfo,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { SymbolView } from 'expo-symbols';
 import * as ImagePicker from 'expo-image-picker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AnimatedPressable } from '../components/AnimatedPressable';
@@ -1788,36 +1789,77 @@ export function HomeScreen({
 
         <Animated.View style={{ opacity: sectionFade3, transform: [{ translateY: sectionSlide3 }] }}>
           <Text style={[styles.sectionTitle, { marginTop: 24 }]}>Overview</Text>
-          <View style={styles.statsRow}>
-            <Animated.View style={[styles.statCard, styles.statCardClasses, { transform: [{ scale: statScale1 }] }]}>
-              <View style={[styles.statIcon, styles.statIconClasses]}>
-                <Ionicons name="book" size={20} color={colors.maroon} />
+          {(() => {
+            const notesCount = classes.reduce(
+              (a, c) =>
+                a +
+                (c.units || []).reduce(
+                  (b, u) => b + (u.subUnits || []).reduce((d, s) => d + (s.notes || []).length, 0),
+                  0
+                ),
+              0
+            );
+            return (
+              <View style={styles.statsCard}>
+                <View
+                  style={styles.statCol}
+                  accessible
+                  accessibilityLabel={`${classes.length} ${classes.length === 1 ? 'class' : 'classes'}`}
+                >
+                  <SymbolView
+                    name="book.closed.fill"
+                    size={18}
+                    tintColor="#730A0A"
+                    fallback={<Ionicons name="book" size={18} color="#730A0A" />}
+                  />
+                  <Text style={styles.statValue}>{classes.length}</Text>
+                  <Text style={styles.statLabel}>Classes</Text>
+                </View>
+                <View style={styles.statDivider} />
+                <View
+                  style={styles.statCol}
+                  accessible
+                  accessibilityLabel={`${notesCount} ${notesCount === 1 ? 'note' : 'notes'}`}
+                >
+                  <SymbolView
+                    name="doc.text.fill"
+                    size={18}
+                    tintColor="#730A0A"
+                    fallback={<Ionicons name="document-text" size={18} color="#730A0A" />}
+                  />
+                  <Text style={styles.statValue}>{notesCount}</Text>
+                  <Text style={styles.statLabel}>Notes</Text>
+                </View>
+                <View style={styles.statDivider} />
+                <View
+                  style={styles.statCol}
+                  accessible
+                  accessibilityLabel={`${friendsCount} ${friendsCount === 1 ? 'friend' : 'friends'}`}
+                >
+                  <SymbolView
+                    name="person.2.fill"
+                    size={18}
+                    tintColor="#730A0A"
+                    fallback={<Ionicons name="people" size={18} color="#730A0A" />}
+                  />
+                  <Text style={styles.statValue}>{friendsCount}</Text>
+                  <Text style={styles.statLabel}>Friends</Text>
+                </View>
               </View>
-              <Text style={styles.statValue}>{classes.length}</Text>
-              <Text style={styles.statLabel}>Classes</Text>
-            </Animated.View>
-            <Animated.View style={[styles.statCard, styles.statCardDocs, { transform: [{ scale: statScale2 }] }]}>
-              <View style={[styles.statIcon, styles.statIconDocs]}>
-                <Ionicons name="document-text" size={20} color="#2563eb" />
-              </View>
-              <Text style={styles.statValue}>{classes.reduce((a, c) => a + (c.units || []).reduce((b, u) => b + (u.subUnits || []).reduce((d, s) => d + (s.notes || []).length, 0), 0), 0)}</Text>
-              <Text style={styles.statLabel}>Notes</Text>
-            </Animated.View>
-            <Animated.View style={[styles.statCard, styles.statCardFriends, { transform: [{ scale: statScale3 }] }]}>
-              <View style={[styles.statIcon, styles.statIconFriends]}>
-                <Ionicons name="people" size={20} color="#059669" />
-              </View>
-              <Text style={styles.statValue}>{friendsCount}</Text>
-              <Text style={styles.statLabel}>Friends</Text>
-            </Animated.View>
-          </View>
+            );
+          })()}
           {school ? (
             <View style={styles.schoolBanner}>
               <View style={styles.schoolBannerIcon}>
-                <Ionicons name="school" size={18} color={colors.maroon} />
+                <SymbolView
+                  name="graduationcap.fill"
+                  size={17}
+                  tintColor="#FFFFFF"
+                  fallback={<Ionicons name="school" size={17} color="#FFFFFF" />}
+                />
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.schoolBannerLabel}>Your School</Text>
+              <View style={styles.schoolBannerMiddle}>
+                <Text style={styles.schoolBannerLabel}>School</Text>
                 <Text style={styles.schoolBannerName} numberOfLines={1}>{school}</Text>
               </View>
             </View>
@@ -2938,69 +2980,75 @@ const styles = StyleSheet.create({
   dots: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginTop: 20 },
   dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#E8D8C8' },
   dotActive: { width: 28, backgroundColor: colors.maroon, borderRadius: 5 },
-  statsRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
-  statCard: {
-    flex: 1,
+  statsCard: {
+    flexDirection: 'row',
+    marginTop: 12,
+    backgroundColor: '#FFFFFF',
     borderRadius: 22,
-    padding: 16,
-    alignItems: 'center',
-    borderWidth: 1.5,
+    paddingVertical: 18,
+    shadowColor: '#3D0C11',
     shadowOpacity: 0.06,
-    shadowRadius: 10,
+    shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
     elevation: 3,
   },
-  statCardClasses: {
-    backgroundColor: '#FFF5ED',
-    borderColor: '#F0D2B6',
-    shadowColor: colors.maroon,
+  statCol: {
+    flex: 1,
+    alignItems: 'center',
   },
-  statCardDocs: {
-    backgroundColor: '#EFF6FF',
-    borderColor: '#BFDBFE',
-    shadowColor: '#2563eb',
+  statDivider: {
+    width: StyleSheet.hairlineWidth,
+    backgroundColor: 'rgba(60,60,67,0.18)',
+    marginVertical: 6,
   },
-  statCardFriends: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#A7F3D0',
-    shadowColor: '#059669',
+  statValue: {
+    fontSize: 30,
+    fontFamily: fonts.bold,
+    color: '#121111',
+    marginTop: 6,
+    fontVariant: ['tabular-nums'],
   },
-  statIcon: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
-  statIconClasses: { backgroundColor: `${colors.maroon}18` },
-  statIconDocs: { backgroundColor: '#DBEAFE' },
-  statIconFriends: { backgroundColor: '#D1FAE5' },
-  statValue: { fontSize: 24, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.5 },
-  statLabel: { fontSize: 11, color: colors.textSecondary, marginTop: 2, fontFamily: fonts.semiBold, letterSpacing: 0.3 },
+  statLabel: {
+    fontSize: 13,
+    fontFamily: fonts.medium,
+    color: 'rgba(60,60,67,0.6)',
+    marginTop: 2,
+  },
   schoolBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    marginTop: 14,
-    backgroundColor: '#FFF5ED',
-    borderRadius: 18,
-    padding: 14,
-    borderWidth: 1.5,
-    borderColor: '#F0D2B6',
+    marginTop: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    minHeight: 60,
+    shadowColor: '#3D0C11',
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 3,
   },
   schoolBannerIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: `${colors.maroon}14`,
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: '#730A0A',
     alignItems: 'center',
     justifyContent: 'center',
   },
+  schoolBannerMiddle: {
+    marginLeft: 12,
+    flex: 1,
+  },
   schoolBannerLabel: {
-    fontSize: 10,
-    fontFamily: fonts.semiBold,
-    color: colors.textTertiary,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    fontSize: 12,
+    fontFamily: fonts.regular,
+    color: 'rgba(60,60,67,0.6)',
   },
   schoolBannerName: {
-    fontSize: 14,
-    fontFamily: fonts.bold,
-    color: colors.textPrimary,
+    fontSize: 17,
+    fontFamily: fonts.semiBold,
+    color: '#121111',
     marginTop: 1,
   },
   modalKeyboard: { flex: 1 },
