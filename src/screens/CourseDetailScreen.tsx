@@ -2391,6 +2391,14 @@ export function CourseDetailScreen({
     setIsEditingNote(false);
   };
 
+  const closeActiveNote = () => {
+    if (activeNote && isEditingNote) {
+      saveEditNote();
+    }
+    setActiveNote(null);
+    setIsEditingNote(false);
+  };
+
   const shareSingleNote = async (note: SubUnitNote) => {
     await Share.share({
       title: note.title,
@@ -2519,31 +2527,45 @@ export function CourseDetailScreen({
   const openNoteContextMenu = (note: SubUnitNote, subUnit: SubUnit) => {
     if (!selectedUnit) return;
     tap('medium');
+    const isOwn = isCurrentUserAuthor(note.author, userName);
     if (Platform.OS === 'ios') {
+      const options = isOwn
+        ? ['Open', 'Rename', 'Share', 'Delete', 'Cancel']
+        : ['Open', 'Share', 'Cancel'];
       ActionSheetIOS.showActionSheetWithOptions(
         {
           title: note.title,
-          options: ['Open', 'Rename', 'Move to Unit', 'Share', 'Delete', 'Cancel'],
-          destructiveButtonIndex: 4,
-          cancelButtonIndex: 5,
+          options,
+          destructiveButtonIndex: isOwn ? 3 : undefined,
+          cancelButtonIndex: isOwn ? 4 : 2,
         },
         (idx) => {
-          if (idx === 0) openNoteModal(note, subUnit.title, subUnit.id);
-          else if (idx === 1) openRenameNote(note, subUnit.id);
-          else if (idx === 2) openMoveNote(note, subUnit.id, selectedUnit.id);
-          else if (idx === 3) shareSingleNote(note);
-          else if (idx === 4) confirmDeleteSingleNote(note);
+          if (isOwn) {
+            if (idx === 0) openNoteModal(note, subUnit.title, subUnit.id);
+            else if (idx === 1) openRenameNote(note, subUnit.id);
+            else if (idx === 2) shareSingleNote(note);
+            else if (idx === 3) confirmDeleteSingleNote(note);
+          } else {
+            if (idx === 0) openNoteModal(note, subUnit.title, subUnit.id);
+            else if (idx === 1) shareSingleNote(note);
+          }
         }
       );
     } else {
-      Alert.alert(note.title, 'Note actions', [
-        { text: 'Open', onPress: () => openNoteModal(note, subUnit.title, subUnit.id) },
-        { text: 'Rename', onPress: () => openRenameNote(note, subUnit.id) },
-        { text: 'Move to Unit', onPress: () => openMoveNote(note, subUnit.id, selectedUnit.id) },
-        { text: 'Share', onPress: () => shareSingleNote(note) },
-        { text: 'Delete', style: 'destructive', onPress: () => confirmDeleteSingleNote(note) },
-        { text: 'Cancel', style: 'cancel' },
-      ]);
+      const buttons = isOwn
+        ? [
+            { text: 'Open', onPress: () => openNoteModal(note, subUnit.title, subUnit.id) },
+            { text: 'Rename', onPress: () => openRenameNote(note, subUnit.id) },
+            { text: 'Share', onPress: () => shareSingleNote(note) },
+            { text: 'Delete', style: 'destructive' as const, onPress: () => confirmDeleteSingleNote(note) },
+            { text: 'Cancel', style: 'cancel' as const },
+          ]
+        : [
+            { text: 'Open', onPress: () => openNoteModal(note, subUnit.title, subUnit.id) },
+            { text: 'Share', onPress: () => shareSingleNote(note) },
+            { text: 'Cancel', style: 'cancel' as const },
+          ];
+      Alert.alert(note.title, undefined, buttons);
     }
   };
 
@@ -3152,7 +3174,7 @@ export function CourseDetailScreen({
                                       openNoteContextMenu(note, subUnit);
                                     }
                                   }}
-                                  delayLongPress={320}
+                                  delayLongPress={350}
                                   accessibilityRole="button"
                                   accessibilityLabel={rowA11yLabel}
                                   accessibilityHint={selectMode ? 'Toggles note selection' : 'Opens note'}
@@ -4318,9 +4340,15 @@ export function CourseDetailScreen({
           </View>
         </Modal>
 
-        <Modal visible={!!activeNote} transparent animationType="slide" onRequestClose={() => { setActiveNote(null); setIsEditingNote(false); }}>
-          <View style={styles.viewerBackdrop}>
-            <View style={styles.viewerCard}>
+        <Modal
+          visible={!!activeNote}
+          animationType="slide"
+          presentationStyle="pageSheet"
+          onRequestClose={closeActiveNote}
+          onDismiss={closeActiveNote}
+        >
+          <View style={{ flex: 1, backgroundColor: '#FFF8F2' }}>
+            <View style={{ flex: 1, padding: 22, paddingBottom: 40 }}>
               <View style={styles.viewerHeader}>
                 <View style={styles.viewerHeaderLeft}>
                   <View style={[styles.viewerBadge, { backgroundColor: classAccent }]}>
@@ -4332,7 +4360,7 @@ export function CourseDetailScreen({
                   <TouchableOpacity onPress={handleReportActiveNote} style={styles.viewerCloseBtn} accessibilityRole="button" accessibilityLabel="Report note">
                     <Ionicons name="flag-outline" size={16} color={colors.textSecondary} />
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={() => { setActiveNote(null); setIsEditingNote(false); }} style={styles.viewerCloseBtn} accessibilityRole="button" accessibilityLabel="Close note">
+                  <TouchableOpacity onPress={closeActiveNote} style={styles.viewerCloseBtn} accessibilityRole="button" accessibilityLabel="Close note">
                     <Ionicons name="close" size={22} color={colors.textPrimary} />
                   </TouchableOpacity>
                 </View>
@@ -4386,7 +4414,7 @@ export function CourseDetailScreen({
                         </Text>
                       </View>
 
-                      <ScrollView style={styles.viewerScroll} showsVerticalScrollIndicator={false}>
+                      <ScrollView style={[styles.viewerScroll, { maxHeight: undefined, flexShrink: 1 }]} showsVerticalScrollIndicator={false}>
                         <FormattedText accentColor={classAccent}>{activeNote.note.content}</FormattedText>
                       </ScrollView>
 
