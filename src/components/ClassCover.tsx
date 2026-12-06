@@ -4,8 +4,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { SymbolView } from 'expo-symbols';
 import { Ionicons } from '@expo/vector-icons';
 import {
-  CLASS_COVER_META,
-  getClassCoverFamily,
+  getCourseCoverMeta,
   isCustomClassPhoto,
   parseClassCoverFamily,
 } from '../data/classImages';
@@ -21,14 +20,16 @@ const COVER_SYMBOL_COLOR = '#fffaf5';
 
 /**
  * Renders either a user-uploaded custom class photo or a subject-family
- * colored cover with a top-to-bottom lighten gradient and two SF Symbols.
+ * colored cover with a top-to-bottom lighten gradient and one course-specific SF Symbol.
  */
 export function ClassCover({ image, title, style, iconSize = 'large' }: Props) {
   const flatStyle = StyleSheet.flatten(style);
+  const explicitWidth = typeof flatStyle?.width === 'number' ? flatStyle.width : undefined;
   const explicitHeight = typeof flatStyle?.height === 'number' ? flatStyle.height : undefined;
-  const [measuredHeight, setMeasuredHeight] = useState<number>(
-    explicitHeight ?? (iconSize === 'large' ? 320 : 140)
-  );
+  const [measured, setMeasured] = useState<{ width: number; height: number }>({
+    width: explicitWidth ?? 320,
+    height: explicitHeight ?? (iconSize === 'large' ? 320 : 140),
+  });
 
   if (isCustomClassPhoto(image)) {
     return (
@@ -41,31 +42,30 @@ export function ClassCover({ image, title, style, iconSize = 'large' }: Props) {
     );
   }
 
-  const family = parseClassCoverFamily(image) ?? getClassCoverFamily(title);
-  const meta = CLASS_COVER_META[family];
-  const height = explicitHeight ?? measuredHeight;
+  const overrideFamily = parseClassCoverFamily(image);
+  const meta = getCourseCoverMeta(title, overrideFamily);
+  const width = explicitWidth ?? measured.width;
+  const height = explicitHeight ?? measured.height;
+  const shorterSide = Math.min(width, height);
 
-  const largeSymbolSize = Math.max(80, Math.round(height * 1.15));
-  const largeRight = -Math.round(height * 0.15);
-  const largeTop = -Math.round(height * 0.08);
-
-  const smallSymbolSize =
-    iconSize === 'large'
-      ? 46
-      : Math.max(24, Math.min(46, Math.round(height * 0.26)));
-  const smallInset =
-    iconSize === 'large' || height >= 240
-      ? 18
-      : Math.max(10, Math.round(height * 0.12));
+  const symbolSize = Math.max(40, Math.round(shorterSide * 0.62));
+  const symbolTop = Math.round(height * 0.10);
+  const symbolRight = -Math.round(width * 0.08);
 
   return (
     <View
       accessible={false}
       importantForAccessibility="no-hide-descendants"
       onLayout={(event) => {
+        const nextWidth = event.nativeEvent.layout.width;
         const nextHeight = event.nativeEvent.layout.height;
-        if (nextHeight > 0 && Math.abs(nextHeight - measuredHeight) > 1) {
-          setMeasuredHeight(nextHeight);
+        if (
+          nextWidth > 0 &&
+          nextHeight > 0 &&
+          (Math.abs(nextWidth - measured.width) > 1 ||
+            Math.abs(nextHeight - measured.height) > 1)
+        ) {
+          setMeasured({ width: nextWidth, height: nextHeight });
         }
       }}
       style={[
@@ -85,47 +85,24 @@ export function ClassCover({ image, title, style, iconSize = 'large' }: Props) {
       <View
         pointerEvents="none"
         style={[
-          styles.largeSymbolWrap,
+          styles.symbolWrap,
           {
-            right: largeRight,
-            top: largeTop,
-            width: largeSymbolSize,
-            height: largeSymbolSize,
+            top: symbolTop,
+            right: symbolRight,
+            width: symbolSize,
+            height: symbolSize,
           },
         ]}
       >
         <SymbolView
           name={meta.symbol}
-          size={largeSymbolSize}
+          size={symbolSize}
+          weight="regular"
           tintColor={COVER_SYMBOL_COLOR}
           fallback={
             <Ionicons
               name={meta.fallbackIcon}
-              size={largeSymbolSize}
-              color={COVER_SYMBOL_COLOR}
-            />
-          }
-        />
-      </View>
-
-      <View
-        pointerEvents="none"
-        style={[
-          styles.smallSymbolWrap,
-          {
-            left: smallInset,
-            bottom: smallInset,
-          },
-        ]}
-      >
-        <SymbolView
-          name={meta.symbol}
-          size={smallSymbolSize}
-          tintColor={COVER_SYMBOL_COLOR}
-          fallback={
-            <Ionicons
-              name={meta.fallbackIcon}
-              size={smallSymbolSize}
+              size={symbolSize}
               color={COVER_SYMBOL_COLOR}
             />
           }
@@ -139,14 +116,9 @@ const styles = StyleSheet.create({
   container: {
     overflow: 'hidden',
   },
-  largeSymbolWrap: {
+  symbolWrap: {
     position: 'absolute',
-    opacity: 0.16,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  smallSymbolWrap: {
-    position: 'absolute',
+    opacity: 0.18,
     alignItems: 'center',
     justifyContent: 'center',
   },

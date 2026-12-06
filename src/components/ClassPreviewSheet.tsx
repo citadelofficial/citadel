@@ -32,7 +32,6 @@ export interface ClassPreviewTarget {
 interface PreviewUnit {
   title: string;
   noteCount: number;
-  fileCount: number;
 }
 
 interface PreviewData {
@@ -41,6 +40,7 @@ interface PreviewData {
   block: string;
   school: string;
   memberCount: number;
+  fileCount: number;
   units: PreviewUnit[];
 }
 
@@ -115,7 +115,6 @@ export function ClassPreviewSheet({
         .map((item) => ({
           title: String(item.title || '').trim() || 'Untitled Unit',
           noteCount: Number(item.note_count) || 0,
-          fileCount: Number(item.file_count) || 0,
         }));
 
       setPreview({
@@ -124,6 +123,12 @@ export function ClassPreviewSheet({
         block: String(raw.block || '').trim(),
         school: String(raw.school || '').trim(),
         memberCount: typeof raw.member_count === 'number' ? raw.member_count : 0,
+        fileCount:
+          typeof raw.file_count === 'number'
+            ? raw.file_count
+            : typeof raw.files_count === 'number'
+              ? raw.files_count
+              : 0,
         units,
       });
     } catch {
@@ -179,6 +184,9 @@ export function ClassPreviewSheet({
   const subtitleParts = [teacher, block].filter(Boolean);
   const subtitleText = subtitleParts.join(' · ');
   const memberText = `${memberCount} ${memberCount === 1 ? 'classmate' : 'classmates'}`;
+  const headerStatsText = preview
+    ? `${memberText} · ${preview.fileCount} ${preview.fileCount === 1 ? 'file' : 'files'}`
+    : memberText;
 
   const ctaLabel = isAlreadyAdded ? 'Open Class' : 'Join Class';
   const ctaContent = (
@@ -247,7 +255,7 @@ export function ClassPreviewSheet({
           <View style={styles.metaBlock}>
             <Text style={styles.title}>{title}</Text>
             {subtitleText ? <Text style={styles.subtitle}>{subtitleText}</Text> : null}
-            <Text style={styles.members}>{memberText}</Text>
+            <Text style={styles.members}>{headerStatsText}</Text>
           </View>
 
           {!rpcMissing && (
@@ -286,8 +294,7 @@ export function ClassPreviewSheet({
                           {unit.title}
                         </Text>
                         <Text style={styles.unitCounts}>
-                          {unit.noteCount} {unit.noteCount === 1 ? 'note' : 'notes'} · {unit.fileCount}{' '}
-                          {unit.fileCount === 1 ? 'file' : 'files'}
+                          {unit.noteCount} {unit.noteCount === 1 ? 'note' : 'notes'}
                         </Text>
                       </View>
                     </View>

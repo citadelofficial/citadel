@@ -20,6 +20,13 @@ export interface ClassCoverMeta {
   fallbackIcon: keyof typeof Ionicons.glyphMap;
 }
 
+export interface CourseSymbolRule {
+  match: RegExp;
+  symbol: SFSymbol;
+  family: ClassCoverFamily;
+  fallbackIcon?: keyof typeof Ionicons.glyphMap;
+}
+
 export const CLASS_COVER_META: Record<ClassCoverFamily, ClassCoverMeta> = {
   science: {
     family: 'science',
@@ -30,7 +37,7 @@ export const CLASS_COVER_META: Record<ClassCoverFamily, ClassCoverMeta> = {
   math: {
     family: 'math',
     color: '#2E4258',
-    symbol: 'sum',
+    symbol: 'function',
     fallbackIcon: 'calculator-outline',
   },
   english: {
@@ -77,70 +84,258 @@ export const CLASS_COVER_META: Record<ClassCoverFamily, ClassCoverMeta> = {
   },
 };
 
-const FAMILY_KEYWORDS: { family: ClassCoverFamily; keywords: string[] }[] = [
+/**
+ * Ordered list of course-specific SF Symbols (first match wins).
+ * Evaluated against lowercase title after stripping leading program prefixes.
+ */
+export const COURSE_SYMBOLS: CourseSymbolRule[] = [
+  // ── History / social studies (#8A6326) ───────────────────────────
+  {
+    match: /art hist/,
+    symbol: 'photo.artframe',
+    family: 'history',
+    fallbackIcon: 'images-outline',
+  },
+  {
+    match: /u\.?\s*s\.?\s*hist|apush|united states hist|american hist/,
+    symbol: 'flag',
+    family: 'history',
+    fallbackIcon: 'flag-outline',
+  },
+  {
+    match: /world hist|ap world|world civ/,
+    symbol: 'globe.americas',
+    family: 'history',
+    fallbackIcon: 'globe-outline',
+  },
+  {
+    match: /euro/,
+    symbol: 'globe.europe.africa',
+    family: 'history',
+    fallbackIcon: 'globe-outline',
+  },
+  {
+    match: /gov|politic|civics/,
+    symbol: 'building.columns',
+    family: 'history',
+    fallbackIcon: 'library-outline',
+  },
+  {
+    match: /(?:^|[^a-z])macro|micro(?!bio)|econ/,
+    symbol: 'chart.line.uptrend.xyaxis',
+    family: 'history',
+    fallbackIcon: 'trending-up-outline',
+  },
+  {
+    match: /psych/,
+    symbol: 'brain.head.profile',
+    family: 'history',
+    fallbackIcon: 'bulb-outline',
+  },
+  {
+    match: /human geo|geograph/,
+    symbol: 'map',
+    family: 'history',
+    fallbackIcon: 'map-outline',
+  },
+  {
+    match: /sociol/,
+    symbol: 'person.3',
+    family: 'history',
+    fallbackIcon: 'people-outline',
+  },
+
+  // ── Science (#3F5E4B) ────────────────────────────────────────────
+  {
+    match: /environ|apes|earth|geolog/,
+    symbol: 'globe.americas.fill',
+    family: 'science',
+    fallbackIcon: 'earth-outline',
+  },
+  {
+    match: /physics/,
+    symbol: 'atom',
+    family: 'science',
+    fallbackIcon: 'planet-outline',
+  },
+  {
+    match: /chem/,
+    symbol: 'flask',
+    family: 'science',
+    fallbackIcon: 'flask-outline',
+  },
+  {
+    match: /bio|anatomy|physiol/,
+    symbol: 'leaf',
+    family: 'science',
+    fallbackIcon: 'leaf-outline',
+  },
+  {
+    match: /astro/,
+    symbol: 'moon.stars',
+    family: 'science',
+    fallbackIcon: 'moon-outline',
+  },
+
+  // ── Math (#2E4258) ───────────────────────────────────────────────
+  {
+    match: /trig|pre-?calc/,
+    symbol: 'waveform.path',
+    family: 'math',
+    fallbackIcon: 'pulse-outline',
+  },
+  {
+    match: /calc/,
+    symbol: 'function',
+    family: 'math',
+    fallbackIcon: 'calculator-outline',
+  },
+  {
+    match: /stat|probab/,
+    symbol: 'chart.bar',
+    family: 'math',
+    fallbackIcon: 'bar-chart-outline',
+  },
+  {
+    match: /geometry/,
+    symbol: 'triangle',
+    family: 'math',
+    fallbackIcon: 'shapes-outline',
+  },
+  {
+    match: /algebra|math/,
+    symbol: 'x.squareroot',
+    family: 'math',
+    fallbackIcon: 'calculator-outline',
+  },
+
+  // ── English (#730A0A) ── before World Languages ──────────────────
+  {
+    match: /lang(uage)? (and|&) comp|eng(lish)? lang|ap lang/,
+    symbol: 'text.quote',
+    family: 'english',
+    fallbackIcon: 'chatbox-ellipses-outline',
+  },
+  {
+    match: /\blit\b|literature/,
+    symbol: 'book',
+    family: 'english',
+    fallbackIcon: 'book-outline',
+  },
+  {
+    match: /writing|journal/,
+    symbol: 'pencil.and.outline',
+    family: 'english',
+    fallbackIcon: 'create-outline',
+  },
+  {
+    match: /english|\beng\b/,
+    symbol: 'book.closed',
+    family: 'english',
+    fallbackIcon: 'book-outline',
+  },
+
+  // ── World languages (#5A2C4C) ────────────────────────────────────
+  {
+    match: /spanish|french|german|latin|chinese|japanese|arabic|italian|korean|russian|\basl\b/,
+    symbol: 'character.bubble',
+    family: 'languages',
+    fallbackIcon: 'chatbubble-ellipses-outline',
+  },
+
+  // ── CS / engineering / tech (#1F1D1D) ────────────────────────────
+  {
+    match: /cyber/,
+    symbol: 'lock.shield',
+    family: 'tech',
+    fallbackIcon: 'shield-checkmark-outline',
+  },
+  {
+    match: /engineer|robot/,
+    symbol: 'gearshape.2',
+    family: 'tech',
+    fallbackIcon: 'cog-outline',
+  },
+  {
+    match: /\bai\b|machine learn|data sci/,
+    symbol: 'cpu',
+    family: 'tech',
+    fallbackIcon: 'hardware-chip-outline',
+  },
+  {
+    match: /\bcs\b|comput|program|software|coding/,
+    symbol: 'chevron.left.forwardslash.chevron.right',
+    family: 'tech',
+    fallbackIcon: 'code-slash-outline',
+  },
+
+  // ── Arts / music / theater (#A0533A) ─────────────────────────────
+  {
+    match: /music|band|orchestra|choir|chorus/,
+    symbol: 'music.note',
+    family: 'arts',
+    fallbackIcon: 'musical-notes-outline',
+  },
+  {
+    match: /theat|drama/,
+    symbol: 'theatermasks',
+    family: 'arts',
+    fallbackIcon: 'happy-outline',
+  },
+  {
+    match: /photo/,
+    symbol: 'camera',
+    family: 'arts',
+    fallbackIcon: 'camera-outline',
+  },
+  {
+    match: /\bart\b|arts|draw|paint|design/,
+    symbol: 'paintpalette',
+    family: 'arts',
+    fallbackIcon: 'color-palette-outline',
+  },
+
+  // ── PE / health (#55606B) ────────────────────────────────────────
+  {
+    match: /\bpe\b|physical ed|gym|fitness|weight/,
+    symbol: 'figure.run',
+    family: 'pe',
+    fallbackIcon: 'walk-outline',
+  },
+  {
+    match: /health/,
+    symbol: 'heart.text.square',
+    family: 'pe',
+    fallbackIcon: 'heart-outline',
+  },
+
+  // ── Other (#55606B) ──────────────────────────────────────────────
+  {
+    match: /debate|speech/,
+    symbol: 'megaphone',
+    family: 'other',
+    fallbackIcon: 'megaphone-outline',
+  },
+  {
+    match: /research|seminar|capstone/,
+    symbol: 'magnifyingglass',
+    family: 'other',
+    fallbackIcon: 'search-outline',
+  },
+];
+
+const FALLBACK_FAMILY_KEYWORDS: { family: ClassCoverFamily; keywords: string[] }[] = [
   {
     family: 'science',
-    keywords: [
-      'biology', 'bio', 'anatomy', 'life science', 'zoology', 'botany', 'ecology',
-      'chemistry', 'chem', 'physics', 'mechanics', 'kinematics', 'electromagnetism',
-      'environmental science', 'apes', 'environmental', 'earth science', 'geology',
-      'geoscience', 'astronomy', 'astrophysics', 'space', 'science', 'biochem', 'neuroscience',
-    ],
-  },
-  {
-    family: 'math',
-    keywords: [
-      'calculus', 'calc', 'statistics', 'stats', 'data science', 'algebra',
-      'pre-calc', 'precalculus', 'precalc', 'trigonometry', 'trig', 'math',
-      'geometry', 'discrete', 'mathematics',
-    ],
-  },
-  {
-    family: 'tech',
-    keywords: [
-      'computer science', 'cs', 'programming', 'coding', 'software', 'csp', 'csa', 'java',
-      'engineering', 'robotics', 'stem', 'cybersecurity', 'cyber', 'python', 'technology', 'tech',
-    ],
-  },
-  {
-    family: 'english',
-    keywords: [
-      'english language', 'english lang', 'rhetoric', 'composition', 'writing', 'lang and comp',
-      'english literature', 'english lit', 'literature', 'lit and comp', 'lit',
-      'english', 'ela', 'language arts', 'reading',
-    ],
+    keywords: ['science', 'anatomy', 'life science', 'zoology', 'botany', 'ecology', 'biochem'],
   },
   {
     family: 'history',
-    keywords: [
-      'us history', 'united states history', 'apush', 'american history', 'u.s. history',
-      'ap u.s. history', 'ap us history', 'u.s. hist', 'us hist', 'u.s.a. history',
-      'world history', 'whap', 'global history', 'european history', 'euro', 'europe',
-      'history', 'social studies', 'government', 'politics', 'civics', 'political science',
-      'gov', 'economics', 'macroeconomics', 'microeconomics', 'econ', 'macro', 'micro',
-      'psychology', 'psych', 'behavioral', 'geography', 'human geography', 'human geo', 'aphug',
-      'sociology', 'philosophy', 'ethics', 'logic', 'religion', 'theology', 'bible', 'divinity',
-    ],
+    keywords: ['history', 'social studies', 'philosophy', 'ethics', 'logic', 'religion', 'theology'],
   },
   {
     family: 'languages',
-    keywords: [
-      'spanish', 'español', 'french', 'français', 'german', 'deutsch', 'latin', 'classics',
-      'chinese', 'mandarin', '中文', 'japanese', '日本語', 'language', 'foreign language',
-      'linguistics', 'italian', 'arabic', 'korean', 'asl',
-    ],
-  },
-  {
-    family: 'arts',
-    keywords: [
-      'art history', 'art', 'music', 'band', 'orchestra', 'choir', 'chorus',
-      'theater', 'theatre', 'drama', 'acting', 'photography', 'film', 'cinema', 'media',
-      'design', 'graphic design', 'ceramics', 'drawing', 'painting', 'sculpture',
-    ],
-  },
-  {
-    family: 'pe',
-    keywords: ['health', 'pe', 'physical education', 'fitness', 'wellness', 'nutrition', 'gym'],
+    keywords: ['language', 'foreign language', 'linguistics', 'español', 'français', 'deutsch', '中文', '日本語'],
   },
 ];
 
@@ -196,37 +391,53 @@ const LEGACY_DEFAULT_UNSPLASH_IDS = new Set<string>(
     .filter(Boolean)
 );
 
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * Strips leading program prefixes (AET, AOS, ACL, DE, Honors, H, IB) while
+ * preserving AP for course-specific symbol matching.
+ */
+export function normalizeCourseTitleForCover(title: string): string {
+  return (title || '')
+    .trim()
+    .replace(/^(?:(?:aet|aos|acl|de|honors|h|ib)\b[\s:.-]*)+/i, '')
+    .toLowerCase()
+    .trim();
 }
 
-function matchesKeyword(normalizedTitle: string, keyword: string): boolean {
-  if (!keyword) return false;
-  if (keyword.length <= 3 && /^[a-z0-9]+$/i.test(keyword)) {
-    const pattern = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(keyword)}(?:$|[^a-z0-9])`, 'i');
-    return pattern.test(normalizedTitle);
-  }
-  return normalizedTitle.includes(keyword);
-}
+/** Resolves the course-specific symbol and subject family metadata for a class title. */
+export function getCourseCoverMeta(
+  title: string,
+  overrideFamily?: ClassCoverFamily | null
+): ClassCoverMeta {
+  const cleaned = normalizeCourseTitleForCover(title);
+  if (cleaned) {
+    for (const rule of COURSE_SYMBOLS) {
+      if (rule.match.test(cleaned)) {
+        const family = overrideFamily ?? rule.family;
+        const familyMeta = CLASS_COVER_META[family];
+        return {
+          family,
+          color: familyMeta.color,
+          symbol: rule.symbol,
+          fallbackIcon: rule.fallbackIcon ?? familyMeta.fallbackIcon,
+        };
+      }
+    }
 
-/** Resolves the subject cover family for a class title by longest matching keyword. */
-export function getClassCoverFamily(title: string): ClassCoverFamily {
-  const normalized = (title || '').toLowerCase().trim();
-  if (!normalized) return 'other';
-
-  let bestFamily: ClassCoverFamily = 'other';
-  let bestScore = 0;
-
-  for (const group of FAMILY_KEYWORDS) {
-    for (const keyword of group.keywords) {
-      if (matchesKeyword(normalized, keyword) && keyword.length > bestScore) {
-        bestScore = keyword.length;
-        bestFamily = group.family;
+    for (const group of FALLBACK_FAMILY_KEYWORDS) {
+      if (group.keywords.some((kw) => cleaned.includes(kw))) {
+        const family = overrideFamily ?? group.family;
+        const familyMeta = CLASS_COVER_META[family];
+        return familyMeta;
       }
     }
   }
 
-  return bestFamily;
+  return CLASS_COVER_META[overrideFamily ?? 'other'];
+}
+
+/** Resolves the subject cover family for a class title. */
+export function getClassCoverFamily(title: string): ClassCoverFamily {
+  return getCourseCoverMeta(title).family;
 }
 
 /** Returns `cover:<family>` for a given class title. */

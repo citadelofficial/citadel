@@ -8,8 +8,8 @@
 -- Allowed only when the registry row's school matches one of the caller's
 -- schools via public.citadel_school_key(profiles.school / profiles.schools),
 -- OR the caller is already in class_members for that class.
--- Returns ONLY: title, teacher, block, school, member_count, and
--- units: [{ title, note_count, file_count }] from the most recently updated
+-- Returns ONLY: title, teacher, block, school, member_count, file_count, and
+-- units: [{ title, note_count }] from the most recently updated
 -- class_notes row. Never returns note text, file URLs, member names, or user ids.
 
 CREATE OR REPLACE FUNCTION public.get_class_preview(p_code text)
@@ -25,6 +25,7 @@ DECLARE
   v_row_school_key text;
   v_allowed boolean := false;
   v_member_count integer := 0;
+  v_file_count integer := 0;
   v_notes_data jsonb;
   v_units jsonb := '[]'::jsonb;
 BEGIN
@@ -91,6 +92,10 @@ BEGIN
   ORDER BY cn.updated_at DESC
   LIMIT 1;
 
+  IF v_notes_data IS NOT NULL AND jsonb_typeof(v_notes_data->'files') = 'array' THEN
+    v_file_count := jsonb_array_length(v_notes_data->'files');
+  END IF;
+
   IF v_notes_data IS NOT NULL AND jsonb_typeof(v_notes_data->'units') = 'array' THEN
     SELECT COALESCE(
       jsonb_agg(
@@ -101,17 +106,6 @@ BEGIN
             + COALESCE((
               SELECT SUM(
                 CASE WHEN jsonb_typeof(su->'notes') = 'array' THEN jsonb_array_length(su->'notes') ELSE 0 END
-              )::integer
-              FROM jsonb_array_elements(
-                CASE WHEN jsonb_typeof(u.unit->'subUnits') = 'array' THEN u.unit->'subUnits' ELSE '[]'::jsonb END
-              ) AS su
-            ), 0)
-          ),
-          'file_count', (
-            (CASE WHEN jsonb_typeof(u.unit->'files') = 'array' THEN jsonb_array_length(u.unit->'files') ELSE 0 END)
-            + COALESCE((
-              SELECT SUM(
-                CASE WHEN jsonb_typeof(su->'files') = 'array' THEN jsonb_array_length(su->'files') ELSE 0 END
               )::integer
               FROM jsonb_array_elements(
                 CASE WHEN jsonb_typeof(u.unit->'subUnits') = 'array' THEN u.unit->'subUnits' ELSE '[]'::jsonb END
@@ -133,6 +127,7 @@ BEGIN
     'block', COALESCE(v_class_data->>'block', ''),
     'school', COALESCE(v_class_data->>'school', ''),
     'member_count', COALESCE(v_member_count, 0),
+    'file_count', COALESCE(v_file_count, 0),
     'units', COALESCE(v_units, '[]'::jsonb)
   );
 END;
