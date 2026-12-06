@@ -5,18 +5,24 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+function failResponse(status: number, step: string, error: string) {
+  return new Response(
+    JSON.stringify({ success: false, step, error }),
+    { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+  );
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
 
+  let currentStep = 'auth';
+
   try {
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) {
-      return new Response(
-        JSON.stringify({ error: 'Missing authorization header' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+      return failResponse(401, 'auth', 'Missing authorization header');
     }
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
@@ -34,9 +40,10 @@ Deno.serve(async (req) => {
     } = await callerClient.auth.getUser();
 
     if (userError || !user) {
-      return new Response(
-        JSON.stringify({ error: 'Unauthorized: Invalid token or user not found' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      return failResponse(
+        401,
+        'auth',
+        userError?.message || 'Unauthorized: Invalid token or user not found'
       );
     }
 
@@ -47,25 +54,37 @@ Deno.serve(async (req) => {
     const adminClient = createClient(supabaseUrl, supabaseServiceKey);
 
     // 1. Reassign or delete classes owned by user to preserve classes for other members
-    const { error: rpcError } = await adminClient.rpc('reassign_or_delete_user_classes', {
-      p_user_id: userId,
-    });
-    if (rpcError) {
-      console.warn('RPC reassign_or_delete_user_classes warning:', rpcError.message);
+    currentStep = 'reassign_classes';
+    try {
+      const { error: rpcError } = await adminClient.rpc('reassign_or_delete_user_classes', {
+        p_user_id: userId,
+      });
+      if (rpcError) {
+        console.warn('reassign_or_delete_user_classes warning:', rpcError.message);
+      }
+    } catch (rpcErr: any) {
+      console.warn('reassign_or_delete_user_classes exception:', rpcErr?.message || rpcErr);
     }
 
-    // 2. Remove user files recursively across all storage buckets
+    // 2. Remove user files recursively across all storage buckets (non-fatal warnings only)
+    currentStep = 'storage';
     const defaultBuckets = ['notes', 'avatars', 'user-files', 'scan-images', 'school-images'];
-    const { data: listedBuckets, error: listBucketsError } = await adminClient.storage.listBuckets();
-    if (listBucketsError) {
-      console.warn('Storage listBuckets warning:', listBucketsError.message);
+    let buckets = [...defaultBuckets];
+    try {
+      const { data: listedBuckets, error: listBucketsError } = await adminClient.storage.listBuckets();
+      if (listBucketsError) {
+        console.warn('Storage listBuckets warning:', listBucketsError.message);
+      } else if (listedBuckets) {
+        buckets = Array.from(
+          new Set([
+            ...defaultBuckets,
+            ...listedBuckets.map((b) => b.name).filter(Boolean),
+          ])
+        );
+      }
+    } catch (listBucketsErr: any) {
+      console.warn('Storage listBuckets exception:', listBucketsErr?.message || listBucketsErr);
     }
-    const buckets = Array.from(
-      new Set([
-        ...defaultBuckets,
-        ...(listedBuckets || []).map((b) => b.name).filter(Boolean),
-      ])
-    );
 
     const listAllUserPaths = async (bucket: string, prefix: string): Promise<string[]> => {
       const paths: string[] = [];
@@ -103,55 +122,26 @@ Deno.serve(async (req) => {
             .from(bucket)
             .remove(pathsToDelete);
           if (deleteStorageError) {
-            console.warn(`Storage delete error in ${bucket}:`, deleteStorageError.message);
+            console.warn(`Storage delete warning in ${bucket}:`, deleteStorageError.message);
           }
         }
-      } catch (bucketErr) {
-        console.warn(`Error cleaning bucket ${bucket}:`, bucketErr);
+      } catch (storageErr: any) {
+        console.warn(`Storage cleanup exception in ${bucket}:`, storageErr?.message || storageErr);
       }
     }
 
-    // 2b. Query storage.objects for any remaining rows where owner_id = userId across any bucket
-    try {
-      const { data: ownedObjects, error: ownedError } = await adminClient
-        .schema('storage')
-        .from('objects')
-        .select('bucket_id, name')
-        .eq('owner_id', userId);
-
-      if (ownedError) {
-        console.warn('Storage objects owner_id query warning:', ownedError.message);
-      } else if (ownedObjects && ownedObjects.length > 0) {
-        const pathsByBucket: Record<string, string[]> = {};
-        for (const obj of ownedObjects) {
-          if (!obj.bucket_id || !obj.name) continue;
-          if (!pathsByBucket[obj.bucket_id]) pathsByBucket[obj.bucket_id] = [];
-          pathsByBucket[obj.bucket_id].push(obj.name);
-        }
-        for (const [bucket, paths] of Object.entries(pathsByBucket)) {
-          const { error: removeOwnedError } = await adminClient.storage
-            .from(bucket)
-            .remove(paths);
-          if (removeOwnedError) {
-            console.warn(`Storage remove error for owned objects in ${bucket}:`, removeOwnedError.message);
-          }
-        }
-      }
-    } catch (ownedErr) {
-      console.warn('Error querying owned storage.objects:', ownedErr);
-    }
-
-    // 3. Explicitly delete user rows in non-cascading or related tables
+    // 3. Explicitly delete user rows in related tables (non-fatal warnings; FK cascades handle remaining rows)
     const tableCleanups: { table: string; run: () => PromiseLike<{ error: { message: string } | null }> }[] = [
       { table: 'messages', run: () => adminClient.from('messages').delete().or(`sender_id.eq.${userId},receiver_id.eq.${userId}`) },
       { table: 'friend_requests', run: () => adminClient.from('friend_requests').delete().or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`) },
       { table: 'friends', run: () => adminClient.from('friends').delete().or(`user_id.eq.${userId},friend_id.eq.${userId}`) },
       { table: 'class_invites', run: () => adminClient.from('class_invites').delete().or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`) },
       { table: 'study_sessions', run: () => adminClient.from('study_sessions').delete().eq('user_id', userId) },
-      { table: 'message_reports', run: () => adminClient.from('message_reports').delete().eq('reporter_id', userId) },
-      { table: 'reports', run: () => adminClient.from('reports').delete().or(`reporter_id.eq.${userId},reported_id.eq.${userId}`) },
+      { table: 'message_reports', run: () => adminClient.from('message_reports').delete().or(`reporter_id.eq.${userId},reported_user_id.eq.${userId}`) },
+      { table: 'reports', run: () => adminClient.from('reports').delete().eq('reporter_id', userId) },
       { table: 'blocked_users', run: () => adminClient.from('blocked_users').delete().or(`blocker_id.eq.${userId},blocked_id.eq.${userId}`) },
       { table: 'nudges', run: () => adminClient.from('nudges').delete().or(`from_user_id.eq.${userId},to_user_id.eq.${userId}`) },
+      { table: 'class_notes', run: () => adminClient.from('class_notes').delete().eq('user_id', userId) },
       { table: 'class_members', run: () => adminClient.from('class_members').delete().eq('user_id', userId) },
       { table: 'user_classes', run: () => adminClient.from('user_classes').delete().eq('user_id', userId) },
       { table: 'user_progress', run: () => adminClient.from('user_progress').delete().eq('user_id', userId) },
@@ -161,13 +151,14 @@ Deno.serve(async (req) => {
     ];
 
     for (const { table, run } of tableCleanups) {
+      currentStep = `table:${table}`;
       try {
         const { error: cleanupError } = await run();
         if (cleanupError) {
           console.warn(`Table cleanup warning (${table}):`, cleanupError.message);
         }
-      } catch (err) {
-        console.warn(`Table cleanup warning (${table}):`, err);
+      } catch (tableErr: any) {
+        console.warn(`Table cleanup exception (${table}):`, tableErr?.message || tableErr);
       }
     }
 
@@ -177,19 +168,16 @@ Deno.serve(async (req) => {
     const appleTeamId = Deno.env.get('APPLE_TEAM_ID') || '4894P92QAX';
     if (appleKey) {
       console.log(`Apple private key configured for client ${appleClientId} / team ${appleTeamId}; token revocation flow supported.`);
-      // When user token is passed or stored, Apple revoke endpoint can be contacted
     } else {
       console.log('Apple credentials not configured in secrets; skipping token revocation.');
     }
 
     // 5. Delete the auth user from auth.users
+    currentStep = 'delete_auth_user';
     const { error: deleteUserError } = await adminClient.auth.admin.deleteUser(userId);
     if (deleteUserError) {
       console.error('Failed to delete auth user:', deleteUserError.message);
-      return new Response(
-        JSON.stringify({ success: false, error: deleteUserError.message }),
-        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+      return failResponse(500, 'delete_auth_user', deleteUserError.message);
     }
 
     console.log(`Successfully deleted user ${userId}`);
@@ -198,10 +186,7 @@ Deno.serve(async (req) => {
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   } catch (err: any) {
-    console.error('Delete account unhandled error:', err);
-    return new Response(
-      JSON.stringify({ error: err.message || 'Internal server error' }),
-      { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-    );
+    console.error(`Delete account unhandled error (${currentStep}):`, err);
+    return failResponse(500, currentStep, err?.message || 'Internal server error');
   }
 });

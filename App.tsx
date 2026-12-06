@@ -48,6 +48,7 @@ import { supabase } from './src/lib/supabase';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts } from './src/theme';
 import { uploadAvatar } from './src/lib/storage';
+import { invokeDeleteAccount } from './src/lib/deleteAccount';
 import { signOutFromGoogle } from './src/lib/googleAuth';
 import { Session } from '@supabase/supabase-js';
 import { sortClassesByBlock, resolveClassImage } from './src/data/classImages';
@@ -55,6 +56,15 @@ import { getClassMemberCount, normalizeClassCode } from './src/lib/classCodes';
 import { appendUserSchools } from './src/lib/schoolUtils';
 import { isRecoveryInProgress, setRecoveryInProgress } from './src/lib/passwordRecovery';
 import { success, tap, warning, error as hapticError } from './src/utils/haptics';
+import {
+  CITADEL_TIPS_MIGRATED_KEY,
+  CITADEL_TIPS_SEEN_KEY,
+  clearSeenTips,
+  loadSeenTips,
+  markTipSeenInStorage,
+  migrateTipsForExistingUsers,
+  type TipId,
+} from './src/lib/tips';
 
 const SUPPORT_EMAIL = 'my.citadel.official@gmail.com';
 
@@ -79,8 +89,6 @@ type FriendRequest = {
   to_display_name?: string;
 };
 
-const TUTORIAL_TOTAL_STEPS = 7;
-
 export default function App() {
   const [fontsLoaded] = useFonts({
     SpaceGrotesk_400Regular,
@@ -96,6 +104,8 @@ export default function App() {
     currentScreenRef.current = currentScreen;
   }, [currentScreen]);
   const [signInOnly, setSignInOnly] = useState(false);
+  const [signInSubStep, setSignInSubStep] = useState<'terms' | 'account' | 'verify'>('terms');
+  const [signInSubStepKey, setSignInSubStepKey] = useState(0);
   const [onboardingKey, setOnboardingKey] = useState(0);
   const [onboardingInitialStep, setOnboardingInitialStep] = useState(0);
   const [onboardingDraft, setOnboardingDraft] = useState<Partial<OnboardingResultData>>({});
@@ -120,6 +130,10 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authInitialized, setAuthInitialized] = useState(false);
   const [tutorialStep, setTutorialStep] = useState(0);
+  const [seenTips, setSeenTips] = useState<TipId[]>([]);
+  const [tipsLoaded, setTipsLoaded] = useState(false);
+  const [tipsMigrated, setTipsMigrated] = useState(false);
+  const [tipsResetVersion, setTipsResetVersion] = useState(0);
   const pendingTutorialRef = useRef(false);
   const pendingWelcomeDoneRef = useRef(false);
   const { width: windowWidth } = useWindowDimensions();
@@ -137,6 +151,12 @@ export default function App() {
       .catch(() => {});
     const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', (enabledSetting) => {
       reduceMotionRef.current = enabledSetting;
+    });
+    loadSeenTips().then((tips) => {
+      if (mounted) {
+        setSeenTips(tips);
+        setTipsLoaded(true);
+      }
     });
     return () => {
       mounted = false;
@@ -160,10 +180,14 @@ export default function App() {
   const [showSocialBirthYearPicker, setShowSocialBirthYearPicker] = useState(false);
   const [socialAgreedTerms, setSocialAgreedTerms] = useState(false);
   const [socialSubmitting, setSocialSubmitting] = useState(false);
+  const [socialDeleteError, setSocialDeleteError] = useState<string | null>(null);
+  const [signInInitialError, setSignInInitialError] = useState<string | null>(null);
   const [personModalOpen, setPersonModalOpen] = useState(false);
 
   // Prevent saving to Supabase until initial data is loaded
   const dataLoadedRef = useRef(false);
+  const accountDeletionInProgressRef = useRef(false);
+  const authEpochRef = useRef(0);
   // Guards for auto-save: skip saves after load, debounce rapid updates, prevent overlapping saves
   const skipClassesSaveRef = useRef(false);
   const classesSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -232,22 +256,37 @@ export default function App() {
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, currentSession) => {
+      if (accountDeletionInProgressRef.current) {
+        return;
+      }
       if (event === 'TOKEN_REFRESHED' && !currentSession) {
         // Refresh token was invalid — sign out cleanly
         console.warn('Token refresh failed, signing out');
+        authEpochRef.current += 1;
         setRecoveryInProgress(false);
-        supabase.auth.signOut().catch(() => {});
+        supabase.auth.signOut({ scope: 'local' }).catch(() => {});
         setSession(null);
+        setNavigationHistory([]);
         resetOnboardingState(true);
         setCurrentScreen('onboarding');
         return;
       }
       setSession(currentSession);
       if (currentSession?.user) {
+        const sameLoadedUser =
+          sessionRef.current?.user?.id === currentSession.user.id && dataLoadedRef.current;
+        if (
+          event === 'TOKEN_REFRESHED' ||
+          event === 'USER_UPDATED' ||
+          sameLoadedUser
+        ) {
+          return;
+        }
         if (!isRecoveryInProgress()) {
           fetchProfile(currentSession.user.id);
         }
       } else {
+        authEpochRef.current += 1;
         setClasses([]);
         setShortcuts([]);
         setFriends([]);
@@ -255,11 +294,13 @@ export default function App() {
         setClassInvites([]);
         setBlockedUserIds(new Set());
         setPendingSocialUser(null);
+        setNavigationHistory([]);
+        setTipsMigrated(false);
         aiDeclinedThisSessionRef.current = false;
         dataLoadedRef.current = false;
         removedCodesRef.current.clear();
         pendingClassesSaveRef.current = false;
-        if (currentScreenRef.current !== 'signin') {
+        if (currentScreenRef.current !== 'signin' && currentScreenRef.current !== 'onboarding') {
           resetOnboardingState(true);
           setCurrentScreen('onboarding');
         }
@@ -564,21 +605,35 @@ export default function App() {
           {
             text: 'OK',
             onPress: async () => {
+              setSocialDeleteError(null);
               setSocialSubmitting(true);
+              handleDeleteAccountStart();
               try {
-                await supabase.functions.invoke('delete-account');
-              } catch (e) {
-                console.warn('Error deleting under-13 user:', e);
+                const res = await invokeDeleteAccount();
+                if (!res.success) {
+                  handleDeleteAccountEnd();
+                  setSocialSubmitting(false);
+                  if (res.requiresSignIn) {
+                    const msg = res.error || 'Please sign in again to delete your account.';
+                    setSocialDeleteError(msg);
+                    await handleRequireSignIn(msg);
+                    return;
+                  }
+                  console.log('Under-13 account deletion failed:', {
+                    status: res.status,
+                    step: res.step,
+                    error: res.error,
+                  });
+                  setSocialDeleteError("We couldn't delete your account. Please try again.");
+                  return;
+                }
+                await handleAccountDeleted();
+              } catch (e: any) {
+                handleDeleteAccountEnd();
+                console.log('Error deleting under-13 user:', e);
+                setSocialSubmitting(false);
+                setSocialDeleteError("We couldn't delete your account. Please try again.");
               }
-              await signOutFromGoogle().catch(() => {});
-              await supabase.auth.signOut().catch(() => {});
-              setSession(null);
-              setPendingSocialUser(null);
-              setSocialBirthYear(null);
-              setSocialAgreedTerms(false);
-              setSocialSubmitting(false);
-              resetOnboardingState(true);
-              setCurrentScreen('onboarding');
             },
           },
         ]
@@ -609,7 +664,37 @@ export default function App() {
     }
   }, []);
 
+  const runTipsMigrationForUser = useCallback(async (userId: string, hasClasses: boolean | null) => {
+    const oldFlag = await AsyncStorage.getItem(`tutorial_seen_${userId}`).catch(() => null);
+    if (hasClasses === null && !oldFlag) {
+      return;
+    }
+    const migrated = await migrateTipsForExistingUsers({
+      userId,
+      hasClasses: hasClasses === true,
+    });
+    setSeenTips(migrated);
+    setTipsMigrated(true);
+  }, []);
+
   const createProfileForUser = async (userId: string, userEmail: string, metadata: any) => {
+    const epoch = authEpochRef.current;
+    // Re-check session server-side before creating a profile row
+    const { data: authCheck, error: authCheckErr } = await supabase.auth.getUser();
+    if (accountDeletionInProgressRef.current || authEpochRef.current !== epoch) return;
+    const verifiedUser = authCheck?.user;
+    const verifiedEmail = verifiedUser?.email?.trim() || '';
+    if (authCheckErr || !verifiedUser || !verifiedEmail) {
+      console.warn('Blocking profile write: missing authenticated user or email.');
+      pendingWelcomeDoneRef.current = false;
+      pendingTutorialRef.current = false;
+      setSignInOnly(false);
+      setSignInSubStep('account');
+      setSignInSubStepKey((k) => k + 1);
+      setCurrentScreen('signin');
+      return;
+    }
+
     const savedOnboardingStr = await AsyncStorage.getItem('citadel_pending_onboarding').catch(() => null);
     const savedOnboarding = savedOnboardingStr ? JSON.parse(savedOnboardingStr) : null;
     const cachedAppleName = await AsyncStorage.getItem('citadel_apple_name').catch(() => null);
@@ -651,11 +736,12 @@ export default function App() {
 
     await applyPendingAIConsent(userId);
     await AsyncStorage.removeItem('citadel_pending_onboarding').catch(() => {});
+    if (accountDeletionInProgressRef.current || authEpochRef.current !== epoch) return;
 
     setAuthInitialized(true);
     setCurrentScreen(pendingWelcomeDoneRef.current ? 'welcome-done' : 'home');
 
-    await Promise.all([
+    const [hasClasses] = await Promise.all([
       loadClasses(userId),
       loadShortcuts(userId),
       loadFriends(userId),
@@ -665,6 +751,9 @@ export default function App() {
       loadBlockedUsers(userId),
     ]);
 
+    if (accountDeletionInProgressRef.current || authEpochRef.current !== epoch) return;
+
+    await runTipsMigrationForUser(userId, hasClasses);
     dataLoadedRef.current = true;
   };
 
@@ -769,6 +858,7 @@ export default function App() {
   // FETCH PROFILE + ALL DATA
   // ═══════════════════════════════════════════
   const fetchProfile = async (userId: string) => {
+    const epoch = authEpochRef.current;
     try {
       const { data, error } = await supabase
         .from('profiles')
@@ -776,9 +866,17 @@ export default function App() {
         .eq('id', userId)
         .maybeSingle();
 
+      if (accountDeletionInProgressRef.current || authEpochRef.current !== epoch) {
+        return;
+      }
+
       const sessionData = await supabase.auth.getSession();
       const userEmail = sessionData.data.session?.user.email || '';
       const metadata = sessionData.data.session?.user.user_metadata || {};
+
+      if (accountDeletionInProgressRef.current || authEpochRef.current !== epoch) {
+        return;
+      }
 
       if (data) {
         // Migrate from single school to multi-school
@@ -800,6 +898,9 @@ export default function App() {
         });
 
         await applyPendingAIConsent(userId);
+        if (accountDeletionInProgressRef.current || authEpochRef.current !== epoch) {
+          return;
+        }
 
         // Navigate to home or welcome-done immediately — don't wait for secondary data
         setAuthInitialized(true);
@@ -809,7 +910,7 @@ export default function App() {
         await retryPendingLeaves(userId);
 
         // Load all secondary data in parallel in the background
-        await Promise.all([
+        const [hasClasses] = await Promise.all([
           loadClasses(userId),
           loadShortcuts(userId),
           loadFriends(userId),
@@ -819,10 +920,18 @@ export default function App() {
           loadBlockedUsers(userId),
         ]);
 
+        if (accountDeletionInProgressRef.current || authEpochRef.current !== epoch) {
+          return;
+        }
+
+        await runTipsMigrationForUser(userId, hasClasses);
         dataLoadedRef.current = true;
       } else {
         // New user! Check if age verified (metadata or pending Step 6 signup flag)
         const pendingAgeVerified = await AsyncStorage.getItem('citadel_pending_age_verified').catch(() => null);
+        if (accountDeletionInProgressRef.current || authEpochRef.current !== epoch) {
+          return;
+        }
         const ageVerified = metadata.age_verified_at || pendingAgeVerified;
         if (!ageVerified) {
           // Social sign-in bypass: user has no profile and no age verification metadata
@@ -841,21 +950,32 @@ export default function App() {
         await createProfileForUser(userId, userEmail, { ...metadata, age_verified_at: ageVerified });
       }
 
+      if (accountDeletionInProgressRef.current || authEpochRef.current !== epoch) {
+        return;
+      }
+
       // Show tutorial for brand-new sign-ups (deferred if welcome-done screen is shown first)
       if (pendingTutorialRef.current && !pendingWelcomeDoneRef.current) {
         pendingTutorialRef.current = false;
         try {
           const tutorialKey = `tutorial_seen_${userId}`;
           const seen = await AsyncStorage.getItem(tutorialKey);
-          if (!seen) {
+          if (!seen && !accountDeletionInProgressRef.current && authEpochRef.current === epoch) {
             await AsyncStorage.setItem(tutorialKey, 'true');
-            setTimeout(() => setTutorialStep(1), 800);
+            setTimeout(() => {
+              if (!accountDeletionInProgressRef.current && authEpochRef.current === epoch) {
+                setTutorialStep(1);
+              }
+            }, 800);
           }
         } catch {}
       }
     } catch (err) {
       console.error('Error fetching profile:', err);
-      setCurrentScreen('home');
+      if (!accountDeletionInProgressRef.current && authEpochRef.current === epoch) {
+        const activeUser = sessionRef.current?.user;
+        setCurrentScreen(activeUser ? 'home' : 'onboarding');
+      }
     } finally {
       setAuthInitialized(true);
     }
@@ -864,12 +984,16 @@ export default function App() {
   // ═══════════════════════════════════════════
   // CLASSES SYNC
   // ═══════════════════════════════════════════
-  const loadClasses = async (userId: string) => {
+  const loadClasses = async (userId: string): Promise<boolean | null> => {
     try {
       const { data, error } = await supabase
         .from('user_classes')
         .select('class_data')
         .eq('user_id', userId);
+
+      if (error) {
+        return null;
+      }
 
       if (data && data.length > 0) {
         const loaded = data
@@ -917,12 +1041,15 @@ export default function App() {
         const sorted = sortClassesByBlock(loaded);
         skipClassesSaveRef.current = true;
         setClasses(sorted);
+        return sorted.length > 0;
       } else {
         skipClassesSaveRef.current = true;
         setClasses([]);
+        return false;
       }
     } catch (err) {
       console.error('Error loading classes:', err);
+      return null;
     }
   };
 
@@ -1602,53 +1729,22 @@ export default function App() {
   }, []);
 
   const [pendingScanNote, setPendingScanNote] = useState<{ title: string; content: string; thumbnail: string } | null>(null);
-  const goToTutorialStep = useCallback((step: number) => {
-    const clampedStep = Math.max(1, Math.min(step, TUTORIAL_TOTAL_STEPS));
-    const tutorialClassId = classes.some((cls) => cls.id === selectedClassId)
-      ? selectedClassId
-      : classes[0]?.id;
-
-    setTutorialStep(clampedStep);
-
-    if (clampedStep <= 2) {
-      setCurrentScreen('home');
-      return;
-    }
-
-    if ((clampedStep === 3 || clampedStep === 4) && tutorialClassId) {
-      setSelectedClassId(tutorialClassId);
-    }
-
-    if (clampedStep === 3) {
-      setCurrentScreen('course-detail');
-      return;
-    }
-
-    if (clampedStep === 4) {
-      setCurrentScreen('files');
-      return;
-    }
-
-    if (clampedStep === 5) {
-      setCurrentScreen('scan');
-      return;
-    }
-
-    setCurrentScreen('friends');
-  }, [classes, selectedClassId]);
-  const advanceTutorial = useCallback(() => {
-    if (tutorialStep === 0 || tutorialStep >= TUTORIAL_TOTAL_STEPS) return;
-    goToTutorialStep(tutorialStep + 1);
-  }, [goToTutorialStep, tutorialStep]);
-  const retreatTutorial = useCallback(() => {
-    if (tutorialStep <= 1) return;
-    goToTutorialStep(tutorialStep - 1);
-  }, [goToTutorialStep, tutorialStep]);
-  const endTutorial = useCallback(() => setTutorialStep(0), []);
-  const replayTutorial = useCallback(() => {
-    setTutorialStep(1);
-    setCurrentScreen('home');
+  const handleMarkTipSeen = useCallback((id: TipId) => {
+    setSeenTips((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    markTipSeenInStorage(id);
   }, []);
+  const endTutorial = useCallback(() => {
+    setTutorialStep(0);
+    handleMarkTipSeen('add_class');
+  }, [handleMarkTipSeen]);
+  const resetTips = useCallback(async () => {
+    await clearSeenTips();
+    setSeenTips([]);
+    setTipsResetVersion((v) => v + 1);
+    if (classes.length === 0) {
+      setTutorialStep(1);
+    }
+  }, [classes.length]);
 
   const handleOnboardingComplete = (data: OnboardingResultData) => {
     setOnboardingDraft(data);
@@ -1664,6 +1760,8 @@ export default function App() {
     }));
     AsyncStorage.setItem('citadel_pending_onboarding', JSON.stringify(data)).catch(() => {});
     setSignInOnly(false);
+    setSignInSubStep('terms');
+    setSignInSubStepKey((k) => k + 1);
     navigateDirect('signin');
   };
 
@@ -1672,16 +1770,39 @@ export default function App() {
     pendingWelcomeDoneRef.current = true;
   };
 
+  const handleCancelSignUp = () => {
+    pendingTutorialRef.current = false;
+    pendingWelcomeDoneRef.current = false;
+  };
+
   const handleSignIn = async (profilePicture: string | null, displayName?: string, isNewAccount?: boolean) => {
+    const sessionData = await supabase.auth.getSession();
+    const sessionUser = sessionData.data.session?.user;
+    const { data: userCheck, error: userCheckErr } = await supabase.auth.getUser();
+    const verifiedUser = userCheck?.user;
+    const verifiedEmail = verifiedUser?.email?.trim() || sessionUser?.email?.trim() || '';
+    const userId = verifiedUser?.id || sessionUser?.id;
+
+    if (!userId || userCheckErr || !verifiedEmail) {
+      pendingTutorialRef.current = false;
+      pendingWelcomeDoneRef.current = false;
+      if (isNewAccount) {
+        setSignInOnly(false);
+        setSignInSubStep('account');
+        setSignInSubStepKey((k) => k + 1);
+        setCurrentScreen('signin');
+      }
+      return;
+    }
+
+    setSignInInitialError(null);
+
     if (isNewAccount) {
       pendingTutorialRef.current = true;
       pendingWelcomeDoneRef.current = true;
     }
 
-    const sessionData = await supabase.auth.getSession();
-    const userId = sessionData.data.session?.user.id;
-
-    if (userId && !isRecoveryInProgress() && !dataLoadedRef.current) {
+    if (!isRecoveryInProgress() && !dataLoadedRef.current) {
       await fetchProfile(userId);
     } else if (isNewAccount) {
       setCurrentScreen('welcome-done');
@@ -1726,8 +1847,9 @@ export default function App() {
     if (newClass.classCode) {
       removedCodesRef.current.delete(normalizeClassCode(newClass.classCode));
     }
-    if (tutorialStep > 0) {
+    if (tutorialStep === 1) {
       setSelectedClassId(newClass.id);
+      endTutorial();
     }
     const classWithImage = {
       ...newClass,
@@ -1846,11 +1968,134 @@ export default function App() {
     }
   };
 
+  const clearUserLocalStorage = useCallback(async (userId?: string) => {
+    const keysToRemove = new Set<string>([
+      'citadel_pending_onboarding',
+      'citadel_pending_ai_consent',
+      'citadel_pending_age_verified',
+      'citadel_apple_name',
+      CITADEL_TIPS_SEEN_KEY,
+      CITADEL_TIPS_MIGRATED_KEY,
+      'citadel_recent_searches',
+    ]);
+    if (userId) {
+      keysToRemove.add(`tutorial_seen_${userId}`);
+      keysToRemove.add(`@ai_opted_out_${userId}`);
+      keysToRemove.add(`@shortcuts_${userId}`);
+      keysToRemove.add(`@pending_leave_classes_${userId}`);
+    }
+    try {
+      const allKeys = await AsyncStorage.getAllKeys();
+      for (const key of allKeys) {
+        if (
+          key.startsWith('tutorial_seen_') ||
+          key.startsWith('@ai_opted_out_') ||
+          key.startsWith('@shortcuts_') ||
+          key.startsWith('@pending_leave_classes_') ||
+          key.startsWith('citadel_class_summary_') ||
+          (key.startsWith('sb-') && key.includes('auth-token'))
+        ) {
+          keysToRemove.add(key);
+        }
+      }
+    } catch {}
+    await AsyncStorage.multiRemove(Array.from(keysToRemove)).catch(() => {});
+  }, []);
+
   const handleLogout = async () => {
+    authEpochRef.current += 1;
     await signOutFromGoogle().catch(() => {});
     await supabase.auth.signOut().catch(() => {});
+    setSession(null);
+    setNavigationHistory([]);
+    resetOnboardingState(true);
+    setSignInInitialError(null);
+    setCurrentScreen('onboarding');
+  };
+
+  const handleDeleteAccountStart = useCallback(() => {
+    accountDeletionInProgressRef.current = true;
+    authEpochRef.current += 1;
+  }, []);
+
+  const handleDeleteAccountEnd = useCallback(() => {
+    accountDeletionInProgressRef.current = false;
+  }, []);
+
+  const handleAccountDeleted = useCallback(async () => {
+    accountDeletionInProgressRef.current = true;
+    authEpochRef.current += 1;
+    const deletedUserId =
+      sessionRef.current?.user?.id ||
+      pendingSocialUser?.userId ||
+      undefined;
+
+    if (classesSaveTimerRef.current) {
+      clearTimeout(classesSaveTimerRef.current);
+      classesSaveTimerRef.current = null;
+    }
+    dataLoadedRef.current = false;
+    skipClassesSaveRef.current = false;
+    pendingClassesSaveRef.current = false;
+    removedCodesRef.current.clear();
+    aiDeclinedThisSessionRef.current = false;
+
+    await signOutFromGoogle().catch(() => {});
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+
+    await clearUserLocalStorage(deletedUserId);
+
+    invalidateAddClassSchoolCache();
+    setSession(null);
+    setAuthInitialized(true);
+    setNavigationHistory([]);
+    setClasses(defaultClasses);
+    setShortcuts([]);
+    setFriends([]);
+    setFriendRequests([]);
+    setClassInvites([]);
+    setUnitProgress({});
+    setSelectedClassId('1');
+    setNewClassBannerId(null);
+    setAIOptedOut(false);
+    setSelectedPerson(null);
+    setSelectedSchool('');
+    setPendingChatFriendId(null);
+    setUnreadMessageCount(0);
+    setMessageNotification(null);
+    setBlockedUserIds(new Set());
+    setPendingSocialUser(null);
+    setSocialBirthYear(null);
+    setShowSocialBirthYearPicker(false);
+    setSocialAgreedTerms(false);
+    setSocialSubmitting(false);
+    setSocialDeleteError(null);
+    setSignInInitialError(null);
+    setTutorialStep(0);
+    setSeenTips([]);
+    setTipsLoaded(true);
+    setTipsMigrated(false);
+    setTipsResetVersion((v) => v + 1);
     resetOnboardingState(true);
     setCurrentScreen('onboarding');
+    accountDeletionInProgressRef.current = false;
+  }, [clearUserLocalStorage, pendingSocialUser?.userId, resetOnboardingState]);
+
+  const handleRequireSignIn = async (message = 'Please sign in again to delete your account.') => {
+    accountDeletionInProgressRef.current = false;
+    authEpochRef.current += 1;
+    await signOutFromGoogle().catch(() => {});
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    setSession(null);
+    setNavigationHistory([]);
+    setPendingSocialUser(null);
+    setSocialBirthYear(null);
+    setSocialAgreedTerms(false);
+    setSocialSubmitting(false);
+    resetOnboardingState(true);
+    setSignInOnly(true);
+    setSignInInitialError(message);
+    navigateDirect('signin');
   };
 
   const openPersonProfile = (person: FriendData) => {
@@ -1903,17 +2148,14 @@ export default function App() {
   const openFiles = (classId?: string, fileId?: number) => {
     if (classId) setSelectedClassId(classId);
     setInitialFileId(fileId ?? null);
-    if (tutorialStep === 3) advanceTutorial();
     navigateTo('files');
   };
 
   const openScan = () => {
-    if (tutorialStep === 4) advanceTutorial();
     navigateTo('scan');
   };
 
   const openFriends = () => {
-    if (tutorialStep === 5) advanceTutorial();
     setUnreadMessageCount(0);
     navigateTo('friends');
   };
@@ -2062,12 +2304,16 @@ export default function App() {
             onUpdateProfile={handleUpdateProfile}
             onBack={goBack}
             onLogout={handleLogout}
+            onRequireSignIn={handleRequireSignIn}
+            onDeleteAccountStart={handleDeleteAccountStart}
+            onDeleteAccountEnd={handleDeleteAccountEnd}
+            onDeleteAccountSuccess={handleAccountDeleted}
             classes={classes}
             friends={activeFriends}
             onPersonOpen={(person) => openPersonProfile(person)}
             onInfoPage={openInfoPage}
             onShareApp={handleShareApp}
-            onReplayTutorial={replayTutorial}
+            onShowTipsAgain={resetTips}
             session={session}
             onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
           />
@@ -2205,6 +2451,7 @@ export default function App() {
             onSignIn={() => {
               pendingWelcomeDoneRef.current = false;
               AsyncStorage.removeItem('citadel_pending_age_verified').catch(() => {});
+              setSignInInitialError(null);
               setSignInOnly(true);
               navigateDirect('signin');
             }}
@@ -2216,6 +2463,7 @@ export default function App() {
           <SignInScreen
             onSignIn={handleSignIn}
             onBack={() => {
+              setSignInInitialError(null);
               if (!signInOnly) {
                 setOnboardingInitialStep(5);
               } else {
@@ -2224,10 +2472,15 @@ export default function App() {
               navigateDirect('onboarding');
             }}
             onBeforeSignUp={handleBeforeSignUp}
+            onCancelSignUp={handleCancelSignUp}
             signInOnly={signInOnly}
+            initialSubStep={signInSubStep}
+            initialSubStepKey={signInSubStepKey}
             onGoToSignUp={() => {
               pendingWelcomeDoneRef.current = false;
+              setSignInInitialError(null);
               setSignInOnly(false);
+              setSignInSubStep('terms');
               setOnboardingInitialStep(1);
               navigateDirect('onboarding');
             }}
@@ -2238,6 +2491,7 @@ export default function App() {
             userSchools={signInOnly ? undefined : userData.schools}
             initialProfilePicture={signInOnly ? null : onboardingDraft.photoUri ?? userData.profilePicture}
             initialAvatarColor={signInOnly ? undefined : onboardingDraft.avatarColor ?? userData.avatarColor}
+            initialError={signInInitialError}
             supportEmail={SUPPORT_EMAIL}
           />
         )}
@@ -2320,9 +2574,12 @@ export default function App() {
                                 onAcceptClassInvite={handleAcceptClassInvite}
                                 onDeclineClassInvite={handleDeclineClassInvite}
                                 tutorialStep={tutorialStep}
-                                onTutorialNext={advanceTutorial}
-                                onTutorialBack={retreatTutorial}
+                                onTutorialComplete={endTutorial}
                                 onTutorialSkip={endTutorial}
+                                seenTips={seenTips}
+                                tipsLoaded={tipsLoaded && tipsMigrated}
+                                tipsResetVersion={tipsResetVersion}
+                                onMarkTipSeen={handleMarkTipSeen}
                                 autoOpenAddClass={autoOpenAddClass}
                                 onAutoOpenAddClassHandled={() => setAutoOpenAddClass(false)}
                                 friendsCount={activeFriends.length}
@@ -2348,10 +2605,10 @@ export default function App() {
                                 requireAIConsent={requireAIConsent}
                                 hasAIConsent={!!userData.aiConsentAt}
                                 backSwipeProgress={classBackX}
-                                tutorialStep={tutorialStep}
-                                onTutorialNext={advanceTutorial}
-                                onTutorialBack={retreatTutorial}
-                                onTutorialSkip={endTutorial}
+                                seenTips={seenTips}
+                                tipsLoaded={tipsLoaded && tipsMigrated}
+                                tipsResetVersion={tipsResetVersion}
+                                onMarkTipSeen={handleMarkTipSeen}
                               />
                             </View>
                           )}
@@ -2370,10 +2627,10 @@ export default function App() {
                           onRequestAIConsent={requestAIConsent}
                           requireAIConsent={requireAIConsent}
                           hasAIConsent={!!userData.aiConsentAt}
-                          tutorialStep={tutorialStep}
-                          onTutorialNext={advanceTutorial}
-                          onTutorialBack={retreatTutorial}
-                          onTutorialSkip={endTutorial}
+                          seenTips={seenTips}
+                          tipsLoaded={tipsLoaded && tipsMigrated}
+                          tipsResetVersion={tipsResetVersion}
+                          onMarkTipSeen={handleMarkTipSeen}
                         />
                       );
                     }
@@ -2396,10 +2653,10 @@ export default function App() {
                           hasAIConsent={!!userData.aiConsentAt}
                           aiConsentAt={userData.aiConsentAt}
                           aiOptedOut={aiOptedOut}
-                          tutorialStep={tutorialStep}
-                          onTutorialNext={advanceTutorial}
-                          onTutorialBack={retreatTutorial}
-                          onTutorialSkip={endTutorial}
+                          seenTips={seenTips}
+                          tipsLoaded={tipsLoaded && tipsMigrated}
+                          tipsResetVersion={tipsResetVersion}
+                          onMarkTipSeen={handleMarkTipSeen}
                         />
                       );
                     }
@@ -2446,11 +2703,10 @@ export default function App() {
                         onBlockUser={handleBlockUser}
                         initialChatFriendId={pendingChatFriendId}
                         onClearInitialChat={() => setPendingChatFriendId(null)}
-                        tutorialStep={tutorialStep}
-                        onTutorialNext={advanceTutorial}
-                        onTutorialBack={retreatTutorial}
-                        onTutorialSkip={endTutorial}
-                        onTutorialFinish={endTutorial}
+                        seenTips={seenTips}
+                        tipsLoaded={tipsLoaded && tipsMigrated}
+                        tipsResetVersion={tipsResetVersion}
+                        onMarkTipSeen={handleMarkTipSeen}
                       />
                     );
                   }}
@@ -2614,6 +2870,19 @@ export default function App() {
               </TouchableOpacity>
 
               {/* Cancel / Sign Out */}
+              {socialDeleteError && (
+                <Text
+                  style={{
+                    color: '#dc2626',
+                    fontFamily: fonts.medium,
+                    fontSize: 13,
+                    textAlign: 'center',
+                    marginTop: 10,
+                  }}
+                >
+                  {socialDeleteError}
+                </Text>
+              )}
               <TouchableOpacity
                 style={styles.socialCancelBtn}
                 onPress={async () => {

@@ -22,9 +22,11 @@ import { AnimatedPressable } from '../components/AnimatedPressable';
 import { GlassIconButton } from '../components/GlassIconButton';
 import { SheetHeader } from '../components/SheetHeader';
 import { SchoolPicker } from '../components/SchoolPicker';
-import { tap, success, warning, error as hapticError } from '../utils/haptics';
+import { PermissionDeniedBanner } from '../components/PermissionDeniedBanner';
+import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
 
 import { supabase } from '../lib/supabase';
+import { invokeDeleteAccount } from '../lib/deleteAccount';
 import { uploadAvatar, deleteUserNotes } from '../lib/storage';
 import { appendUserSchools } from '../lib/schoolUtils';
 import type { UserData, ClassData, FriendData } from '../types';
@@ -35,6 +37,10 @@ interface Props {
     onUpdateProfile: (updates: Partial<UserData>) => Promise<void>;
     onBack: () => void;
     onLogout: () => void;
+    onRequireSignIn?: (message?: string) => void | Promise<void>;
+    onDeleteAccountStart?: () => void;
+    onDeleteAccountEnd?: () => void;
+    onDeleteAccountSuccess?: () => void | Promise<void>;
     classes: ClassData[];
     friends?: FriendData[];
     session: Session | null;
@@ -42,7 +48,7 @@ interface Props {
     onInfoPage?: (page: 'help' | 'terms' | 'privacy') => void;
 
     onShareApp?: () => void;
-    onReplayTutorial?: () => void;
+    onShowTipsAgain?: () => void | Promise<void>;
     onSchoolOpen?: (schoolName: string) => void;
 }
 
@@ -51,13 +57,17 @@ export function ProfileScreen({
     onUpdateProfile,
     onBack,
     onLogout,
+    onRequireSignIn,
+    onDeleteAccountStart,
+    onDeleteAccountEnd,
+    onDeleteAccountSuccess,
     classes,
     session,
     onPersonOpen,
     onInfoPage,
 
     onShareApp,
-    onReplayTutorial,
+    onShowTipsAgain,
     onSchoolOpen,
     friends = [],
 }: Props) {
@@ -76,6 +86,10 @@ export function ProfileScreen({
 
     const [uploadingAvatar, setUploadingAvatar] = useState(false);
     const [pickingImage, setPickingImage] = useState(false);
+    const [photoPermissionMsg, setPhotoPermissionMsg] = useState<string | null>(null);
+    const [tipsResetNote, setTipsResetNote] = useState(false);
+    const [deletingAccount, setDeletingAccount] = useState(false);
+    const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
     const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
     const usernameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -167,9 +181,10 @@ export function ProfileScreen({
     };
 
     const pickFromLibrary = async () => {
+        setPhotoPermissionMsg(null);
         const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
         if (status !== 'granted') {
-            Alert.alert('Permission Needed', 'Please allow access to your photo library in Settings.');
+            setPhotoPermissionMsg('Photo library access is off. Turn it on in Settings.');
             return;
         }
         setPickingImage(true);
@@ -190,9 +205,10 @@ export function ProfileScreen({
     };
 
     const takePhoto = async () => {
+        setPhotoPermissionMsg(null);
         const { status } = await ImagePicker.requestCameraPermissionsAsync();
         if (status !== 'granted') {
-            Alert.alert('Permission Needed', 'Please allow camera access in Settings to take a photo.');
+            setPhotoPermissionMsg('Camera access is off. Turn it on in Settings.');
             return;
         }
         const result = await ImagePicker.launchCameraAsync({
@@ -420,20 +436,44 @@ export function ProfileScreen({
                                     text: 'Yes, Delete Everything',
                                     style: 'destructive',
                                     onPress: async () => {
+                                        if (deletingAccount) return;
+                                        setDeleteAccountError(null);
+                                        setDeletingAccount(true);
+                                        onDeleteAccountStart?.();
                                         try {
-                                            const { data: deleteRes, error: deleteErr } = await supabase.functions.invoke('delete-account');
-                                            if (deleteErr || !deleteRes?.success) {
-                                                throw new Error(deleteErr?.message || deleteRes?.error || 'Account deletion failed');
+                                            const res = await invokeDeleteAccount();
+                                            if (!res.success) {
+                                                onDeleteAccountEnd?.();
+                                                hapticError();
+                                                if (res.requiresSignIn) {
+                                                    const msg = res.error || 'Please sign in again to delete your account.';
+                                                    setDeleteAccountError(msg);
+                                                    if (onRequireSignIn) {
+                                                        await onRequireSignIn(msg);
+                                                    }
+                                                    return;
+                                                }
+                                                console.log('Account deletion failed:', {
+                                                    status: res.status,
+                                                    step: res.step,
+                                                    error: res.error,
+                                                });
+                                                setDeleteAccountError("We couldn't delete your account. Please try again.");
+                                                return;
                                             }
-                                            await supabase.auth.signOut().catch(() => {});
-                                            onLogout();
-                                        } catch (e) {
+                                            if (onDeleteAccountSuccess) {
+                                                await onDeleteAccountSuccess();
+                                            } else {
+                                                await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+                                                onLogout();
+                                            }
+                                        } catch (e: any) {
+                                            onDeleteAccountEnd?.();
                                             console.log('Account deletion error:', e);
                                             hapticError();
-                                            Alert.alert(
-                                                'Deletion Error',
-                                                "We couldn't delete your account. Email my.citadel.official@gmail.com and we'll do it within 48 hours."
-                                            );
+                                            setDeleteAccountError("We couldn't delete your account. Please try again.");
+                                        } finally {
+                                            setDeletingAccount(false);
                                         }
                                     },
                                 },
@@ -533,6 +573,10 @@ export function ProfileScreen({
                         <Text style={styles.displaySub}>
                             {userData.username ? `${userData.username} • ` : ''}{userData.primarySchool || 'Add your school'}
                         </Text>
+                        <PermissionDeniedBanner
+                            message={photoPermissionMsg}
+                            style={{ marginTop: 12, alignSelf: 'stretch' }}
+                        />
                     </View>
 
                     {/* Quick Stats */}
@@ -830,9 +874,26 @@ export function ProfileScreen({
                     {/* Settings */}
                     <Text style={styles.sectionTitle}>Settings</Text>
                     <View style={styles.card}>
-                        <TouchableOpacity style={styles.menuRow} onPress={onReplayTutorial} accessibilityRole="button" accessibilityLabel="Replay Tutorial">
-                            <View style={styles.infoIcon}><Ionicons name="play-circle-outline" size={18} color={colors.maroon} /></View>
-                            <Text style={styles.menuLabel}>Replay Tutorial</Text>
+                        <TouchableOpacity
+                            style={styles.menuRow}
+                            onPress={async () => {
+                                select();
+                                await onShowTipsAgain?.();
+                                setTipsResetNote(true);
+                                showSavedBanner();
+                            }}
+                            accessibilityRole="button"
+                            accessibilityLabel="Show Tips Again"
+                        >
+                            <View style={styles.infoIcon}><Ionicons name="bulb-outline" size={18} color={colors.maroon} /></View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={styles.menuLabel}>Show Tips Again</Text>
+                                {tipsResetNote && (
+                                    <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, marginTop: 1 }}>
+                                        Tips will appear as you visit each screen.
+                                    </Text>
+                                )}
+                            </View>
                             <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
                         </TouchableOpacity>
                     </View>
@@ -943,18 +1004,40 @@ export function ProfileScreen({
                     {/* Delete Account */}
                     <TouchableOpacity
                         style={{
+                            flexDirection: 'row',
                             alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 8,
                             marginTop: 20,
                             paddingVertical: 12,
+                            opacity: deletingAccount ? 0.5 : 1,
                         }}
                         onPress={handleDeleteAccount}
+                        disabled={deletingAccount}
                         accessibilityRole="button"
-                        accessibilityLabel="Delete Account"
+                        accessibilityLabel={deletingAccount ? 'Deleting' : 'Delete Account'}
+                        accessibilityState={{ disabled: deletingAccount, busy: deletingAccount }}
                     >
+                        {deletingAccount && <ActivityIndicator size="small" color={colors.textTertiary} />}
                         <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textTertiary }}>
-                            Delete Account
+                            {deletingAccount ? 'Deleting…' : 'Delete Account'}
                         </Text>
                     </TouchableOpacity>
+                    {deleteAccountError && (
+                        <Text
+                            style={{
+                                fontSize: 13,
+                                fontFamily: fonts.medium,
+                                color: '#dc2626',
+                                textAlign: 'center',
+                                paddingHorizontal: 24,
+                                marginTop: 4,
+                                lineHeight: 18,
+                            }}
+                        >
+                            {deleteAccountError}
+                        </Text>
+                    )}
 
                     {/* Version & College Board Disclaimer */}
                     <Text style={styles.versionText}>Citadel v1.0.0</Text>
