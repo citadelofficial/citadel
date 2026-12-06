@@ -102,8 +102,6 @@ export default function App() {
   const [classInvites, setClassInvites] = useState<ClassInvite[]>([]);
   const [unitProgress, setUnitProgress] = useState<Record<string, boolean>>({});
   const [selectedClassId, setSelectedClassId] = useState<string>('1');
-  const [newClassBannerId, setNewClassBannerId] = useState<string | null>(null);
-  const [aiOptedOut, setAIOptedOut] = useState(false);
   const [selectedPerson, setSelectedPerson] = useState<FriendData | null>(null);
   const [activeInfoPage, setActiveInfoPage] = useState<'help' | 'terms' | 'privacy'>('help');
   const [selectedSchool, setSelectedSchool] = useState<string>('');
@@ -409,34 +407,6 @@ export default function App() {
     }
   }, [session?.user?.id]);
 
-  // "AI off" and "never consented" both store ai_consent_at = null, so keep a
-  // small per-user marker to show the inline AI-off row without re-asking a
-  // student who deliberately disabled AI in Profile.
-  const markAIOptedOut = useCallback((value: boolean) => {
-    setAIOptedOut(value);
-    const userId = session?.user?.id;
-    if (userId) {
-      AsyncStorage.setItem(`@ai_opted_out_${userId}`, value ? '1' : '0').catch(() => {});
-    }
-  }, [session?.user?.id]);
-
-  useEffect(() => {
-    const userId = session?.user?.id;
-    if (!userId) {
-      setAIOptedOut(false);
-      return;
-    }
-    let cancelled = false;
-    AsyncStorage.getItem(`@ai_opted_out_${userId}`)
-      .then((value) => {
-        if (!cancelled) setAIOptedOut(value === '1');
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [session?.user?.id]);
-
   const requireAIConsent = useCallback(async (featureName?: string): Promise<boolean> => {
     // 1. Already allowed: continue
     if (userData.aiConsentAt) return true;
@@ -459,7 +429,6 @@ export default function App() {
                 const now = new Date().toISOString();
                 setUserData((prev) => ({ ...prev, aiConsentAt: now }));
                 aiDeclinedThisSessionRef.current = false;
-                markAIOptedOut(false);
                 if (session?.user?.id) {
                   await supabase.from('profiles').update({ ai_consent_at: now }).eq('id', session.user.id);
                 }
@@ -491,7 +460,6 @@ export default function App() {
               const now = new Date().toISOString();
               setUserData((prev) => ({ ...prev, aiConsentAt: now }));
               aiDeclinedThisSessionRef.current = false;
-              markAIOptedOut(false);
               if (session?.user?.id) {
                 try {
                   await supabase.from('profiles').update({ ai_consent_at: now }).eq('id', session.user.id);
@@ -504,7 +472,7 @@ export default function App() {
         { cancelable: false }
       );
     });
-  }, [markAIOptedOut, userData.aiConsentAt, session?.user?.id]);
+  }, [userData.aiConsentAt, session?.user?.id]);
 
   const requestAIConsent = requireAIConsent;
 
@@ -1501,10 +1469,6 @@ export default function App() {
     }
   };
 
-  const handleClassCreated = useCallback((classId: string) => {
-    setNewClassBannerId(classId);
-  }, []);
-
   const handleAddClass = (newClass: ClassData) => {
     if (tutorialStep > 0) {
       setSelectedClassId(newClass.id);
@@ -1560,7 +1524,6 @@ export default function App() {
     const previousUserData = userData;
     if (sanitizedUpdates.aiConsentAt !== undefined) {
       aiDeclinedThisSessionRef.current = false;
-      markAIOptedOut(sanitizedUpdates.aiConsentAt === null);
     }
     setUserData((prev) => ({ ...prev, ...sanitizedUpdates }));
 
@@ -1646,7 +1609,6 @@ export default function App() {
   };
 
   const handleOpenCourse = (classId: string) => {
-    setNewClassBannerId((prev) => (prev && prev !== classId ? null : prev));
     setSelectedClassId(classId);
     navigateTo('course-detail');
   };
@@ -1925,10 +1887,6 @@ export default function App() {
             onUpdateProfile={handleUpdateProfile}
             onAddClass={handleAddClass}
             onCourseOpen={handleOpenCourse}
-            aiConsentAt={userData.aiConsentAt}
-            aiOptedOut={aiOptedOut}
-            requireAIConsent={requestAIConsent}
-            onClassCreated={handleClassCreated}
           />
         </EdgeSwipeBack>
       );
@@ -2024,10 +1982,6 @@ export default function App() {
                                 shortcuts={shortcuts}
                                 onUpdateShortcuts={handleUpdateShortcuts}
                                 onSchoolOpen={(schoolName: string) => openSchool(schoolName)}
-                                onClassCreated={handleClassCreated}
-                                aiConsentAt={userData.aiConsentAt}
-                                aiOptedOut={aiOptedOut}
-                                requireAIConsent={requestAIConsent}
                                 classInvites={classInvites}
                                 onAcceptClassInvite={handleAcceptClassInvite}
                                 onDeclineClassInvite={handleDeclineClassInvite}
@@ -2043,9 +1997,7 @@ export default function App() {
                             <View collapsable={false} style={StyleSheet.absoluteFill}>
                               <CourseDetailScreen
                                 classData={selectedClass}
-                                onBack={() => { setNewClassBannerId(null); goBack(); }}
-                                showInviteBanner={newClassBannerId === selectedClass.id}
-                                onDismissInviteBanner={() => setNewClassBannerId(null)}
+                                onBack={goBack}
                                 onUpdateClass={handleUpdateClass}
                                 onPersonOpen={(name) => openPersonByName(name)}
                                 unitProgress={unitProgress}
@@ -2104,8 +2056,6 @@ export default function App() {
                           onRequestAIConsent={requestAIConsent}
                           requireAIConsent={requireAIConsent}
                           hasAIConsent={!!userData.aiConsentAt}
-                          aiConsentAt={userData.aiConsentAt}
-                          aiOptedOut={aiOptedOut}
                           tutorialStep={tutorialStep}
                           onTutorialNext={advanceTutorial}
                           onTutorialBack={retreatTutorial}
@@ -2126,8 +2076,6 @@ export default function App() {
                           onScanOpen={openScan}
                           onFilesOpen={() => openFiles()}
                           onFriendsOpen={openFriends}
-                          aiConsentAt={userData.aiConsentAt}
-                          requireAIConsent={requestAIConsent}
                         />
                       );
                     }

@@ -255,7 +255,7 @@ const PAGES = [
     tips: [
       { emoji: '📚', label: 'Class Cards', reveal: 'Each card shows your class, block, and number of classmates sharing notes.' },
       { emoji: '⚡', label: 'Quick Actions', reveal: 'Long-press any class to quickly delete it or share its code.' },
-      { emoji: '🔗', label: 'Join Classes', reveal: 'Tap "Add a Class" to start one, or join with a friend\'s code.' },
+      { emoji: '🔗', label: 'Join Classes', reveal: 'Tap "Create a New Class" to start one, or join with a friend\'s code.' },
     ],
   },
   {

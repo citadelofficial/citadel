@@ -108,7 +108,7 @@ export function PersonProfileScreen({ person, onBack, onChat, classes, isFriend,
             const classList = selected.map(c => `• ${c.title} (${c.block}) — Code: ${c.classCode}`).join('\n');
             try {
                 await Share.share({
-                    message: `Hey ${firstName}! I'd love for you to join ${selected.length === 1 ? 'my class' : 'my classes'} on Citadel:\n\n${classList}\n\nOpen Citadel → tap "Add a Class" → "Join with a Code" → enter the code above to join!`,
+                    message: `Hey ${firstName}! I'd love for you to join ${selected.length === 1 ? 'my class' : 'my classes'} on Citadel:\n\n${classList}\n\nOpen Citadel → tap "Join Existing Class" → enter the code above to join!`,
                 });
             } catch {}
         }

@@ -15,26 +15,36 @@ import {
   Animated,
   Easing,
   Alert,
+  ActivityIndicator,
   LayoutAnimation,
   UIManager,
   AccessibilityInfo,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SymbolView } from 'expo-symbols';
+import * as ImagePicker from 'expo-image-picker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AnimatedPressable } from '../components/AnimatedPressable';
-import { AddClassSheet } from '../components/AddClassSheet';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { SATDailyPractice } from '../components/SATDailyPractice';
 import { SheetHeader } from '../components/SheetHeader';
-import { tap, select, success, warning } from '../utils/haptics';
+import { ShortSheet } from '../components/ShortSheet';
+import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
 import { useTabBottomPadding } from '../lib/activeTaskStore';
 import { colors, fonts } from '../theme';
-import type { ClassData, FriendData, UserData, ClassInvite } from '../types';
+import type { ClassData, FriendData, UserData, UnitData, ClassInvite } from '../types';
 import { supabase } from '../lib/supabase';
-import { resolveClassImage, sortClassesByBlock } from '../data/classImages';
+import {
+  claimNewClassCode,
+  findExistingClasses,
+  lookupClassByCode,
+  normalizeClassCode,
+  type ExistingClassMatch,
+} from '../lib/classCodes';
+import { appendUserSchools } from '../lib/schoolUtils';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import DateTimePicker from '@react-native-community/datetimepicker';
+import { getClassImage, resolveClassImage, sortClassesByBlock } from '../data/classImages';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CARD_WIDTH = SCREEN_WIDTH - 48 - 56;
@@ -62,6 +72,7 @@ interface TaskItem {
 }
 
 type ShortcutType = 'class' | 'school';
+type ClassTemplate = 'Standard' | 'AP Class';
 
 interface ShortcutItem {
   id: string;
@@ -89,10 +100,6 @@ interface Props {
   shortcuts: ShortcutItem[];
   onUpdateShortcuts: (shortcuts: ShortcutItem[]) => void;
   onSchoolOpen?: (schoolName: string) => void;
-  onClassCreated?: (classId: string) => void;
-  aiConsentAt?: string | null;
-  aiOptedOut?: boolean;
-  requireAIConsent?: (featureName?: string) => Promise<boolean>;
   classInvites?: ClassInvite[];
   onAcceptClassInvite?: (inviteId: string) => void;
   onDeclineClassInvite?: (inviteId: string) => void;
@@ -105,6 +112,219 @@ interface Props {
 
 const blocks = ['Block 1', 'Block 2', 'Block 3', 'Block 4', 'Block 5', 'Block 6', 'Block 7', 'Block 8'];
 
+
+const AP_COURSES = [
+  'AP Biology', 'AP Chemistry', 'AP Physics 1', 'AP Physics 2',
+  'AP Physics C: Mechanics', 'AP Physics C: E&M',
+  'AP Calculus AB', 'AP Calculus BC', 'AP Statistics',
+  'AP Computer Science A', 'AP Computer Science Principles',
+  'AP English Language', 'AP English Literature',
+  'AP US History', 'AP World History', 'AP European History',
+  'AP Government', 'AP Macroeconomics', 'AP Microeconomics',
+  'AP Psychology', 'AP Environmental Science',
+  'AP Human Geography', 'AP Spanish', 'AP French', 'AP Art History',
+];
+
+const AP_COURSE_UNITS: Record<string, string[]> = {
+  'AP Biology': ['Unit 1: Chemistry of Life', 'Unit 2: Cell Structure', 'Unit 3: Cellular Energetics'],
+  'AP Chemistry': ['Unit 1: Atomic Structure', 'Unit 2: Molecular Bonding', 'Unit 3: Intermolecular Forces'],
+  'AP Physics 1': ['Unit 1: Kinematics', 'Unit 2: Dynamics', 'Unit 3: Energy & Momentum'],
+  'AP Physics 2': ['Unit 1: Fluids', 'Unit 2: Thermodynamics', 'Unit 3: Electric Force & Fields'],
+  'AP Physics C: Mechanics': ['Unit 1: Kinematics', 'Unit 2: Newton\'s Laws', 'Unit 3: Work, Energy & Power'],
+  'AP Physics C: E&M': ['Unit 1: Electrostatics', 'Unit 2: Conductors & Capacitors', 'Unit 3: Circuits'],
+  'AP Calculus AB': ['Unit 1: Limits & Continuity', 'Unit 2: Differentiation', 'Unit 3: Integration'],
+  'AP Calculus BC': ['Unit 1: Limits & Continuity', 'Unit 2: Advanced Differentiation', 'Unit 3: Integration Techniques'],
+  'AP Statistics': ['Unit 1: Exploring Data', 'Unit 2: Sampling & Experimentation', 'Unit 3: Probability'],
+  'AP Computer Science A': ['Unit 1: Primitive Types', 'Unit 2: Objects & Classes', 'Unit 3: Arrays & ArrayLists'],
+  'AP Computer Science Principles': ['Unit 1: Creative Development', 'Unit 2: Data', 'Unit 3: Algorithms'],
+  'AP English Language': ['Unit 1: Rhetorical Analysis', 'Unit 2: Argumentation', 'Unit 3: Synthesis'],
+  'AP English Literature': ['Unit 1: Short Fiction', 'Unit 2: Poetry', 'Unit 3: Longer Fiction'],
+  'AP US History': ['Unit 1: Colonial America', 'Unit 2: Revolution & Constitution', 'Unit 3: Expansion & Reform'],
+  'AP World History': ['Unit 1: Ancient Civilizations', 'Unit 2: Networks of Exchange', 'Unit 3: Land-Based Empires'],
+  'AP European History': ['Unit 1: Renaissance & Reformation', 'Unit 2: Absolutism', 'Unit 3: Revolutions'],
+  'AP Government': ['Unit 1: Foundations of Democracy', 'Unit 2: Interactions Among Branches', 'Unit 3: Civil Liberties'],
+  'AP Macroeconomics': ['Unit 1: Basic Economic Concepts', 'Unit 2: GDP & Unemployment', 'Unit 3: Monetary Policy'],
+  'AP Microeconomics': ['Unit 1: Supply & Demand', 'Unit 2: Production & Costs', 'Unit 3: Market Structures'],
+  'AP Psychology': ['Unit 1: Scientific Foundations', 'Unit 2: Biological Bases', 'Unit 3: Sensation & Perception'],
+  'AP Environmental Science': ['Unit 1: The Living World', 'Unit 2: Populations', 'Unit 3: Land & Water Use'],
+  'AP Human Geography': ['Unit 1: Thinking Geographically', 'Unit 2: Population & Migration', 'Unit 3: Cultural Patterns'],
+  'AP Spanish': ['Unit 1: Families & Communities', 'Unit 2: Personal & Public Identities', 'Unit 3: Science & Technology'],
+  'AP French': ['Unit 1: Families & Communities', 'Unit 2: Personal & Public Identities', 'Unit 3: Beauty & Aesthetics'],
+  'AP Art History': ['Unit 1: Global Prehistory', 'Unit 2: Ancient Mediterranean', 'Unit 3: Early Europe & Americas'],
+};
+
+// Specific section names for each unit of each AP course
+const AP_COURSE_SECTIONS: Record<string, string[][]> = {
+  'AP Biology': [
+    ['Water & Carbon', 'Macromolecules', 'Cell Membrane'],
+    ['Organelles', 'Cell Transport', 'Cell Signaling'],
+    ['Enzymes', 'Photosynthesis', 'Cellular Respiration'],
+  ],
+  'AP Chemistry': [
+    ['Atomic Models', 'Electron Configuration', 'Periodic Trends'],
+    ['Ionic & Covalent Bonds', 'Lewis Structures', 'VSEPR Theory'],
+    ['States of Matter', 'Vapor Pressure', 'Solutions & Mixtures'],
+  ],
+  'AP Physics 1': [
+    ['Motion in 1D', 'Vectors & 2D Motion', 'Projectile Motion'],
+    ['Newton\'s Laws', 'Friction & Normal Force', 'Circular Motion'],
+    ['Work & Kinetic Energy', 'Conservation of Energy', 'Momentum & Impulse'],
+  ],
+  'AP Physics 2': [
+    ['Fluid Pressure', 'Buoyancy', 'Fluid Dynamics'],
+    ['Heat Transfer', 'Ideal Gas Law', 'Laws of Thermodynamics'],
+    ['Coulomb\'s Law', 'Electric Fields', 'Electric Potential'],
+  ],
+  'AP Physics C: Mechanics': [
+    ['Position & Velocity', 'Acceleration', 'Calculus-Based Kinematics'],
+    ['Force & Mass', 'Friction', 'Circular & Rotational Motion'],
+    ['Work-Energy Theorem', 'Potential Energy', 'Power'],
+  ],
+  'AP Physics C: E&M': [
+    ['Charge & Coulomb\'s Law', 'Electric Field Lines', 'Gauss\'s Law'],
+    ['Capacitance', 'Dielectrics', 'Energy in Capacitors'],
+    ['Current & Resistance', 'Kirchhoff\'s Rules', 'RC Circuits'],
+  ],
+  'AP Calculus AB': [
+    ['Defining Limits', 'Continuity', 'Squeeze Theorem'],
+    ['Power Rule', 'Chain Rule', 'Implicit Differentiation'],
+    ['Riemann Sums', 'Fundamental Theorem', 'U-Substitution'],
+  ],
+  'AP Calculus BC': [
+    ['Limits at Infinity', 'Continuity & IVT', 'L\'Hôpital\'s Rule'],
+    ['Parametric Derivatives', 'Polar Derivatives', 'Related Rates'],
+    ['Integration by Parts', 'Partial Fractions', 'Improper Integrals'],
+  ],
+  'AP Statistics': [
+    ['Categorical Data', 'Distributions', 'Describing Quantitative Data'],
+    ['Sampling Methods', 'Designing Experiments', 'Bias & Variability'],
+    ['Random Variables', 'Binomial Distribution', 'Normal Distribution'],
+  ],
+  'AP Computer Science A': [
+    ['Variables & Data Types', 'Expressions', 'Type Casting'],
+    ['Creating Objects', 'Methods', 'String Class'],
+    ['Array Traversal', 'ArrayList Methods', 'Searching & Sorting'],
+  ],
+  'AP Computer Science Principles': [
+    ['Collaboration', 'Program Design', 'Debugging'],
+    ['Binary & Data Types', 'Data Compression', 'Extracting Info'],
+    ['Sequencing', 'Selection & Iteration', 'Developing Algorithms'],
+  ],
+  'AP English Language': [
+    ['Reading Rhetoric', 'Tone & Purpose', 'Appeals & Evidence'],
+    ['Building Arguments', 'Counterarguments', 'Logical Fallacies'],
+    ['Synthesizing Sources', 'Integrating Evidence', 'Developing Commentary'],
+  ],
+  'AP English Literature': [
+    ['Character & Setting', 'Narrative Perspective', 'Theme Analysis'],
+    ['Figurative Language', 'Structure & Form', 'Tone & Mood'],
+    ['Novel Analysis', 'Complex Characters', 'Broader Implications'],
+  ],
+  'AP US History': [
+    ['European Contact', 'Colonial Societies', 'Colonial Governance'],
+    ['Causes of Revolution', 'The Constitution', 'Early Republic'],
+    ['Manifest Destiny', 'Slavery Debate', 'Antebellum Reform'],
+  ],
+  'AP World History': [
+    ['Early Societies', 'Classical Empires', 'Belief Systems'],
+    ['Silk Roads', 'Indian Ocean Trade', 'Trans-Saharan Trade'],
+    ['Ottoman Empire', 'Mughal Empire', 'Ming Dynasty'],
+  ],
+  'AP European History': [
+    ['Italian Renaissance', 'Northern Renaissance', 'Protestant Reformation'],
+    ['Absolute Monarchies', 'Constitutional Government', 'Enlightenment'],
+    ['French Revolution', 'Industrial Revolution', 'Nationalism'],
+  ],
+  'AP Government': [
+    ['Constitutional Principles', 'Federalism', 'Democratic Ideals'],
+    ['Congress', 'Presidency', 'Judiciary'],
+    ['Bill of Rights', 'Due Process', 'Equal Protection'],
+  ],
+  'AP Macroeconomics': [
+    ['Scarcity & Opportunity Cost', 'Production Possibilities', 'Comparative Advantage'],
+    ['Measuring GDP', 'Inflation', 'Unemployment Types'],
+    ['Federal Reserve', 'Money Supply', 'Interest Rates'],
+  ],
+  'AP Microeconomics': [
+    ['Demand Curves', 'Supply Curves', 'Market Equilibrium'],
+    ['Short-Run Costs', 'Long-Run Costs', 'Diminishing Returns'],
+    ['Perfect Competition', 'Monopoly', 'Oligopoly'],
+  ],
+  'AP Psychology': [
+    ['Research Methods', 'Ethics in Research', 'Statistical Analysis'],
+    ['Neurons & Neurotransmitters', 'Brain Structure', 'Genetics & Behavior'],
+    ['Sensory Processing', 'Visual Perception', 'Attention'],
+  ],
+  'AP Environmental Science': [
+    ['Ecosystems', 'Energy Flow', 'Biogeochemical Cycles'],
+    ['Population Ecology', 'Human Population', 'Carrying Capacity'],
+    ['Agriculture', 'Forestry', 'Water Resources'],
+  ],
+  'AP Human Geography': [
+    ['Maps & Spatial Data', 'Geographic Concepts', 'Regions & Scales'],
+    ['Population Density', 'Migration Patterns', 'Demographic Transition'],
+    ['Cultural Landscapes', 'Language & Religion', 'Diffusion'],
+  ],
+  'AP Spanish': [
+    ['Family Structure', 'Community Values', 'Traditions'],
+    ['Identity & Belonging', 'National Identity', 'Multiculturalism'],
+    ['Innovation', 'Ethics of Tech', 'Future Challenges'],
+  ],
+  'AP French': [
+    ['Family Dynamics', 'Community Life', 'Social Customs'],
+    ['Self-Image', 'Cultural Identity', 'Citizenship'],
+    ['Art Movements', 'Architecture', 'Literature & Film'],
+  ],
+  'AP Art History': [
+    ['Paleolithic Art', 'Neolithic Structures', 'Early Civilizations'],
+    ['Egyptian Art', 'Greek Art', 'Roman Art'],
+    ['Medieval Art', 'Romanesque', 'Gothic Architecture'],
+  ],
+};
+
+function buildStarterUnits(template: ClassTemplate, apCourse?: string): UnitData[] {
+  const isAP = template === 'AP Class';
+  const base =
+    isAP && apCourse && AP_COURSE_UNITS[apCourse]
+      ? AP_COURSE_UNITS[apCourse]
+      : isAP
+        ? ['Unit 1 Review', 'Unit 2 Review', 'Unit 3 Review']
+        : ['Unit 1', 'Unit 2', 'Unit 3'];
+
+  const sectionNames = isAP && apCourse ? AP_COURSE_SECTIONS[apCourse] : undefined;
+
+  return base.map((title, idx) => {
+    const unitNum = idx + 1;
+
+    // Build section names
+    let subUnits;
+    if (sectionNames && sectionNames[idx]) {
+      // AP class with specific section names
+      subUnits = sectionNames[idx].map((sectionTitle, sIdx) => ({
+        id: `${unitNum}.${sIdx + 1}`,
+        title: sectionTitle,
+        notes: [],
+      }));
+    } else {
+      // Non-AP or fallback: numbered sections
+      subUnits = [
+        { id: `${unitNum}.1`, title: `${unitNum}.1`, notes: [] },
+        { id: `${unitNum}.2`, title: `${unitNum}.2`, notes: [] },
+        { id: `${unitNum}.3`, title: `${unitNum}.3`, notes: [] },
+      ];
+    }
+
+    return {
+      id: unitNum,
+      title,
+      pages: 0,
+      collaborators: 0,
+      examDate: 'TBD',
+      daysLeft: 0,
+      subUnits,
+    };
+  });
+}
 
 const TUTORIAL_TOTAL_STEPS = 7;
 
@@ -133,10 +353,6 @@ export function HomeScreen({
   shortcuts,
   onUpdateShortcuts,
   onSchoolOpen,
-  onClassCreated,
-  aiConsentAt,
-  aiOptedOut = false,
-  requireAIConsent,
   classInvites = [],
   onAcceptClassInvite,
   onDeclineClassInvite,
@@ -155,8 +371,41 @@ export function HomeScreen({
   const [showShortcutModal, setShowShortcutModal] = useState(false);
   const setShortcuts = onUpdateShortcuts;
 
-  const [showAddClass, setShowAddClass] = useState(false);
-  const [addClassInitialBlock, setAddClassInitialBlock] = useState<string | undefined>(undefined);
+  const [showClassModal, setShowClassModal] = useState(false);
+  const [classStep, setClassStep] = useState<1 | 2 | 3 | 4>(1);
+  const [newClassName, setNewClassName] = useState('');
+  const [newClassBlock, setNewClassBlock] = useState('Block 1');
+  const [newClassTemplate, setNewClassTemplate] = useState<ClassTemplate>('Standard');
+  const [newClassColor, setNewClassColor] = useState(colors.maroon);
+
+  const [newClassImage, setNewClassImage] = useState<string | null>(null);
+  const [pickingImage, setPickingImage] = useState(false);
+  const [selectedAPCourse, setSelectedAPCourse] = useState<string | null>(null);
+  const [showAPPicker, setShowAPPicker] = useState(false);
+  const [apSearchQuery, setApSearchQuery] = useState('');
+  const [includeAPUnits, setIncludeAPUnits] = useState(true);
+  const [showJoinClassModal, setShowJoinClassModal] = useState(false);
+  const [joinClassCode, setJoinClassCode] = useState('');
+  const [joinClassStatus, setJoinClassStatus] = useState('');
+  const [showTitleModal, setShowTitleModal] = useState(false);
+  const [newClassSchool, setNewClassSchool] = useState(school || '');
+  const [newClassTeacher, setNewClassTeacher] = useState('');
+  const [claimingCode, setClaimingCode] = useState(false);
+  const [createCodeError, setCreateCodeError] = useState('');
+  const [showDuplicateSheet, setShowDuplicateSheet] = useState(false);
+  const [duplicateMatches, setDuplicateMatches] = useState<ExistingClassMatch[]>([]);
+  const [duplicateError, setDuplicateError] = useState('');
+  const [pendingDraftMeta, setPendingDraftMeta] = useState<{
+    effectiveTitle: string;
+    block: string;
+    color: string;
+    description: string;
+    image: string;
+    school: string;
+    teacher: string;
+    units: UnitData[];
+  } | null>(null);
+  const duplicateSheetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showNotificationTray, setShowNotificationTray] = useState(false);
   const [tutorialFocusClassId, setTutorialFocusClassId] = useState<string | null>(null);
 
@@ -459,14 +708,14 @@ export function HomeScreen({
     if (tutorialStep === 1) {
       return {
         step: 1,
-        title: showAddClass ? 'Add your first class' : 'Start with one class',
-        body: showAddClass
-          ? 'Find your class at your school, or create it with a name and block. Citadel will add starter sections so your work has somewhere to land.'
+        title: showClassModal ? 'Build your first class' : 'Start with one class',
+        body: showClassModal
+          ? 'Choose a template, name the class, pick the block, and tap Create Class. Citadel will add starter sections so your work has somewhere to land.'
           : 'Create or join the class you want to organize first. This becomes the home base for notes, files, quizzes, and classmates.',
       };
     }
 
-    if (tutorialStep === 2 && !showAddClass) {
+    if (tutorialStep === 2 && !showClassModal) {
       return {
         step: 2,
         title: 'Open the class hub',
@@ -475,9 +724,9 @@ export function HomeScreen({
     }
 
     return null;
-  }, [showAddClass, tutorialFocusClassId, tutorialStep]);
+  }, [showClassModal, tutorialFocusClassId, tutorialStep]);
 
-  const shouldHighlightAddCard = tutorialStep === 1 && !showAddClass;
+  const shouldHighlightAddCard = tutorialStep === 1 && !showClassModal;
 
   useEffect(() => {
     if (tutorialStep === 0) {
@@ -611,29 +860,50 @@ export function HomeScreen({
     setShowShortcutModal(false);
   };
 
-  const openAddClass = useCallback((block?: string) => {
-    setAddClassInitialBlock(block);
-    setShowAddClass(true);
-  }, []);
+  const resetNewClassDraft = useCallback(() => {
+    setNewClassName('');
+    setNewClassBlock('Block 1');
+    setNewClassTemplate('Standard');
+    setNewClassColor(colors.maroon);
+    setNewClassImage(null);
+    setSelectedAPCourse(null);
+    setApSearchQuery('');
+    setShowAPPicker(false);
+    setClassStep(1);
+    setNewClassSchool(school || '');
+    setNewClassTeacher('');
+    setClaimingCode(false);
+    setCreateCodeError('');
+    setDuplicateMatches([]);
+    setDuplicateError('');
+    setPendingDraftMeta(null);
+    setShowDuplicateSheet(false);
+  }, [school]);
 
-  const closeAddClass = useCallback(() => {
-    setShowAddClass(false);
-  }, []);
+  const openAddClassModal = () => {
+    resetNewClassDraft();
+    setShowClassModal(true);
+  };
 
-  const handleClassCreated = useCallback(
-    (classId: string) => {
-      setTutorialFocusClassId(classId);
-      if (tutorialStep === 1) {
-        onTutorialNext();
-      }
-      onClassCreated?.(classId);
-    },
-    [onClassCreated, onTutorialNext, tutorialStep]
-  );
+  const closeClassModal = useCallback(() => {
+    if (tutorialStep > 0) {
+      Alert.alert(
+        'Skip Tutorial?',
+        'You can always replay it from your profile settings.',
+        [
+          { text: 'Continue Tutorial', style: 'cancel', onPress: () => {} },
+          { text: 'Skip', style: 'destructive', onPress: () => { setShowClassModal(false); setShowAPPicker(false); onTutorialSkip(); } },
+        ]
+      );
+      return;
+    }
+    setShowClassModal(false);
+    setShowAPPicker(false);
+  }, [onTutorialSkip, tutorialStep]);
 
   const handleTutorialAdvance = useCallback(() => {
     if (tutorialStep === 1) {
-      openAddClass();
+      openAddClassModal();
       return;
     }
 
@@ -646,7 +916,305 @@ export function HomeScreen({
     }
 
     onTutorialNext();
-  }, [classes, onTutorialNext, openAddClass, openCourse, tutorialFocusClassId, tutorialStep]);
+  }, [classes, onTutorialNext, openAddClassModal, openCourse, tutorialFocusClassId, tutorialStep]);
+
+  const pickClassImage = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) return;
+
+    setPickingImage(true);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        quality: 0.9,
+        aspect: [3, 2],
+      });
+
+      if (!result.canceled && result.assets[0]) {
+        setNewClassImage(result.assets[0].uri);
+      }
+    } finally {
+      setPickingImage(false);
+    }
+  };
+
+  const commitCreateClass = async (meta: {
+    effectiveTitle: string;
+    block: string;
+    color: string;
+    description: string;
+    image: string;
+    school: string;
+    teacher: string;
+    units: UnitData[];
+  }) => {
+    if (claimingCode) return;
+    setClaimingCode(true);
+    setCreateCodeError('');
+    setDuplicateError('');
+
+    try {
+      const claimedCode = await claimNewClassCode({
+        title: meta.effectiveTitle,
+        block: meta.block,
+        teacher: meta.teacher,
+        school: meta.school,
+      });
+
+      if (!claimedCode) {
+        const errMsg = "Couldn't reserve a class code. Check your connection and try again.";
+        setCreateCodeError(errMsg);
+        setDuplicateError(errMsg);
+        hapticError();
+        return;
+      }
+
+      const newClass: ClassData = {
+        id: Date.now().toString(),
+        title: meta.effectiveTitle,
+        block: meta.block,
+        classCode: claimedCode,
+        image: meta.image,
+        classmates: 1,
+        classmateNames: userName ? [userName] : [],
+        documents: 0,
+        color: meta.color,
+        description: meta.description,
+        files: [],
+        units: meta.units,
+        school: meta.school || undefined,
+        teacher: meta.teacher || undefined,
+      };
+
+      setTutorialFocusClassId(newClass.id);
+      onAddClass(newClass);
+      success();
+      setShowDuplicateSheet(false);
+      setDuplicateMatches([]);
+      setPendingDraftMeta(null);
+      setShowClassModal(false);
+      const nextIndex = classes.length;
+      setCurrentCardIndex(nextIndex);
+      showSuccessToast(`${newClass.title} created.`);
+      if (tutorialStep === 1) {
+        onTutorialNext();
+      }
+      setTimeout(() => {
+        flatListRef.current?.scrollToOffset({ offset: nextIndex * (CARD_WIDTH + CARD_GAP), animated: true });
+      }, 120);
+    } finally {
+      setClaimingCode(false);
+    }
+  };
+
+  const saveNewClass = async () => {
+    if (claimingCode) return;
+    setCreateCodeError('');
+
+    const title = newClassName.trim() || 'New Class';
+    const effectiveTitle = newClassTemplate === 'AP Class' && selectedAPCourse ? selectedAPCourse : title;
+    const templateImage = getClassImage(effectiveTitle);
+    const effectiveSchool = (newClassSchool || school || '').trim();
+    const effectiveTeacher = newClassTeacher.trim();
+    const draftMeta = {
+      effectiveTitle,
+      block: newClassBlock,
+      color: newClassColor,
+      description: `${newClassTemplate} class`,
+      image: newClassImage || templateImage,
+      school: effectiveSchool,
+      teacher: effectiveTeacher,
+      units: (newClassTemplate === 'AP Class' && !includeAPUnits)
+        ? []
+        : buildStarterUnits(newClassTemplate, selectedAPCourse || undefined),
+    };
+
+    if (effectiveSchool && effectiveTeacher) {
+      setClaimingCode(true);
+      let matches: ExistingClassMatch[] = [];
+      try {
+        matches = await findExistingClasses(effectiveSchool, effectiveTitle, effectiveTeacher);
+      } finally {
+        setClaimingCode(false);
+      }
+
+      if (matches.length > 0) {
+        setPendingDraftMeta(draftMeta);
+        setDuplicateMatches(matches);
+        setDuplicateError('');
+        setShowClassModal(false);
+        if (duplicateSheetTimerRef.current) clearTimeout(duplicateSheetTimerRef.current);
+        duplicateSheetTimerRef.current = setTimeout(() => {
+          setShowDuplicateSheet(true);
+        }, 320);
+        return;
+      }
+    }
+
+    await commitCreateClass(draftMeta);
+  };
+
+  const openJoinClassModal = () => {
+    setJoinClassCode('');
+    setJoinClassStatus('');
+    setShowJoinClassModal(true);
+  };
+
+  // School-gated class adding: offer to join the class's school if missing
+  const addClassWithSchoolGate = (
+    classData: ClassData,
+    onSuccess: (added: ClassData) => void,
+    onError?: (message: string) => void
+  ) => {
+    const classSchool = classData.school?.trim();
+    const userSchools = schools || (school ? [school] : []);
+
+    if (classSchool && !userSchools.some(s => s.toLowerCase() === classSchool.toLowerCase())) {
+      Alert.alert(
+        `Join ${classSchool}?`,
+        `This class is at ${classSchool}. Add it to your schools to join the class.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Join School',
+            isPreferred: true,
+            onPress: async () => {
+              try {
+                const merged = appendUserSchools(userSchools, [classSchool], school);
+                await onUpdateProfile({
+                  schools: merged.schools,
+                  primarySchool: merged.primarySchool,
+                });
+                onAddClass(classData);
+                success();
+                onSuccess(classData);
+              } catch (err: any) {
+                hapticError();
+                onError?.(err?.message || 'Could not join school. Check your connection and try again.');
+              }
+            },
+          },
+        ]
+      );
+    } else {
+      onAddClass(classData);
+      success();
+      onSuccess(classData);
+    }
+  };
+
+  const joinByCodeInternal = async (
+    rawCode: string,
+    options?: {
+      onError?: (message: string) => void;
+      onJoined?: (joined: ClassData) => void;
+    }
+  ) => {
+    const normalized = normalizeClassCode(rawCode);
+    const localMatch = classes.find((cls) => normalizeClassCode(cls.classCode) === normalized);
+    if (localMatch) {
+      setShowJoinClassModal(false);
+      setShowDuplicateSheet(false);
+      setShowClassModal(false);
+      setJoinClassStatus('');
+      setDuplicateError('');
+      openCourse(localMatch.id);
+      return;
+    }
+
+    try {
+      const joinedClass = await lookupClassByCode(rawCode, userName);
+      if (joinedClass) {
+        addClassWithSchoolGate(
+          joinedClass,
+          (added) => {
+            options?.onJoined?.(added);
+          },
+          options?.onError
+        );
+        return;
+      }
+
+      options?.onError?.('Class code not found. Double-check the code and try again.');
+      hapticError();
+    } catch {
+      options?.onError?.('Something went wrong. Try again.');
+      hapticError();
+    }
+  };
+
+  const joinExistingClass = async () => {
+    const rawCode = joinClassCode.trim();
+
+    if (!rawCode) {
+      setJoinClassStatus('Enter a class code to continue.');
+      return;
+    }
+
+    const normalized = normalizeClassCode(rawCode);
+
+    // Check if user already has this class locally
+    const localMatch = classes.find((cls) => normalizeClassCode(cls.classCode) === normalized);
+    if (localMatch) {
+      setShowJoinClassModal(false);
+      setJoinClassStatus('');
+      openCourse(localMatch.id);
+      return;
+    }
+
+    // Try to decode as Base64 class data (for shared invite codes)
+    try {
+      // Guard against excessively large payloads
+      if (rawCode.length > 5000) throw new Error('Code too long');
+      const decoded = atob(rawCode);
+      const parsed = JSON.parse(decoded);
+      if (parsed && typeof parsed.title === 'string' && typeof parsed.classCode === 'string') {
+        // Sanitize: only pick known ClassData fields to prevent property injection
+        const joinedClass: ClassData = {
+          id: Date.now().toString(),
+          title: String(parsed.title || '').slice(0, 200),
+          description: String(parsed.description || '').slice(0, 500),
+          block: String(parsed.block || ''),
+          color: typeof parsed.color === 'string' ? parsed.color.slice(0, 20) : '',
+          classCode: String(parsed.classCode || '').slice(0, 50),
+          classmates: Math.max(0, Math.min(Number(parsed.classmates) || 0, 9999)) + 1,
+          classmateNames: [...(Array.isArray(parsed.classmateNames) ? parsed.classmateNames.filter((n: unknown) => typeof n === 'string').slice(0, 100).map((n: string) => n.slice(0, 100)) : []), ...(userName ? [userName] : [])],
+          units: Array.isArray(parsed.units) ? parsed.units : [],
+          files: Array.isArray(parsed.files) ? parsed.files : [],
+          documents: Number(parsed.documents) || 0,
+          image: typeof parsed.image === 'string' ? parsed.image.slice(0, 500) : '',
+          school: typeof parsed.school === 'string' ? parsed.school.slice(0, 200) : undefined,
+          teacher: typeof parsed.teacher === 'string' ? parsed.teacher.slice(0, 200) : undefined,
+          apPracticeTests: Array.isArray(parsed.apPracticeTests) ? parsed.apPracticeTests : [],
+        };
+        addClassWithSchoolGate(
+          joinedClass,
+          (added) => {
+            setShowJoinClassModal(false);
+            setJoinClassStatus('');
+            showSuccessToast(`Joined ${added.title}.`);
+            openCourse(added.id);
+          },
+          (msg) => setJoinClassStatus(msg)
+        );
+        return;
+      }
+    } catch {
+      // Not a Base64 code, continue with normal lookup
+    }
+
+    setJoinClassStatus('Looking up class code...');
+    await joinByCodeInternal(rawCode, {
+      onJoined: (added) => {
+        setShowJoinClassModal(false);
+        setJoinClassStatus('');
+        showSuccessToast(`Joined ${added.title}.`);
+        openCourse(added.id);
+      },
+      onError: (msg) => setJoinClassStatus(msg),
+    });
+  };
 
   return (
     <View collapsable={false} style={[styles.container, { paddingTop: insets.top }]}>
@@ -732,6 +1300,10 @@ export function HomeScreen({
           <View style={styles.carouselHeader}>
             <View style={styles.classesHeaderLeft}>
               <Text style={styles.sectionTitle}>My Classes</Text>
+              <AnimatedPressable style={styles.joinClassBtn} onPress={openJoinClassModal} scaleDown={0.93}>
+                <Ionicons name="log-in-outline" size={15} color="white" />
+                <Text style={styles.joinClassBtnText}>Join Existing Class</Text>
+              </AnimatedPressable>
             </View>
             {classes.length > 0 && (
               <Text style={styles.counter}>
@@ -740,7 +1312,7 @@ export function HomeScreen({
             )}
           </View>
 
-          {tutorialGuide && !showAddClass && (
+          {tutorialGuide && !showClassModal && (
             <InlineTutorialCard
               step={tutorialGuide.step}
               totalSteps={TUTORIAL_TOTAL_STEPS}
@@ -787,9 +1359,9 @@ export function HomeScreen({
                       { width: CARD_WIDTH },
                       shouldHighlightAddCard && styles.tutorialTargetCard,
                     ]}
-                    onPress={() => openAddClass()}
+                    onPress={openAddClassModal}
                     accessibilityRole="button"
-                    accessibilityLabel="Add a class"
+                    accessibilityLabel="Create a new class"
                   >
                     <View style={styles.addCardInner}>
                       {shouldHighlightAddCard && (
@@ -802,7 +1374,7 @@ export function HomeScreen({
                       <View style={styles.addCardIcon}>
                         <Ionicons name="add" size={32} color="#730A0A" />
                       </View>
-                      <Text style={styles.addCardTitle}>Add a Class</Text>
+                      <Text style={styles.addCardTitle}>Create a New Class</Text>
                     </View>
                   </TouchableOpacity>
                 );
@@ -1032,11 +1604,11 @@ export function HomeScreen({
                 <TouchableOpacity
                   style={styles.blockModalAddBtn}
                   onPress={() => {
-                    const block = activeBlock || undefined;
                     setActiveBlock(null);
                     setEditingBlockClassId(null);
-                    // Let the block modal finish dismissing before presenting the sheet.
-                    setTimeout(() => openAddClass(block), 320);
+                    setNewClassBlock(activeBlock || 'Block 1');
+                    setShowClassModal(true);
+                    setClassStep(1);
                   }}
                 >
                   <Ionicons name="add-circle-outline" size={18} color={colors.maroon} />
@@ -1529,22 +2101,550 @@ export function HomeScreen({
         </View>
       </Modal>
 
-      <AddClassSheet
-        visible={showAddClass}
-        onClose={closeAddClass}
-        school={school}
-        schools={schools}
-        classes={classes}
-        userName={userName}
-        aiConsentAt={aiConsentAt}
-        aiOptedOut={aiOptedOut}
-        requireAIConsent={requireAIConsent}
-        onUpdateProfile={onUpdateProfile}
-        onAddClass={onAddClass}
-        onOpenClass={openCourse}
-        onClassCreated={handleClassCreated}
-        initialBlock={addClassInitialBlock}
-      />
+      <ShortSheet
+        visible={showJoinClassModal}
+        onClose={() => setShowJoinClassModal(false)}
+        title="Join Existing Class"
+        actionLabel="Join"
+        onAction={joinExistingClass}
+      >
+        <Text style={styles.modalLabel}>Class Code</Text>
+        <TextInput
+          style={styles.modalInput}
+          value={joinClassCode}
+          onChangeText={(text) => {
+            setJoinClassCode(text);
+            if (joinClassStatus) setJoinClassStatus('');
+          }}
+          autoCapitalize="characters"
+          autoCorrect={false}
+          placeholder="Ex: HUG-4B9P"
+          placeholderTextColor={colors.textTertiary}
+        />
+        <Text style={styles.joinHint}>Use the exact class code shared by your teacher/classmate.</Text>
+        {joinClassStatus.length > 0 && <Text style={styles.joinStatus}>{joinClassStatus}</Text>}
+      </ShortSheet>
+
+      <Modal
+        visible={showClassModal}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={closeClassModal}
+      >
+        <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
+          {showAPPicker ? (
+            <>
+              <SheetHeader
+                title="Choose AP Course"
+                onCancel={() => setShowAPPicker(false)}
+              />
+              <View style={{ paddingHorizontal: 20, paddingTop: 14, flex: 1 }}>
+                <Text style={{ fontSize: 13, color: colors.textSecondary, fontFamily: fonts.regular, marginBottom: 12 }}>Pick your AP course to personalize units.</Text>
+                <TextInput
+                  style={styles.modalInput}
+                  placeholder="Search AP courses..."
+                  placeholderTextColor={colors.textTertiary}
+                  value={apSearchQuery}
+                  onChangeText={setApSearchQuery}
+                  autoFocus
+                />
+                <ScrollView style={{ marginTop: 12 }} contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false} keyboardDismissMode="interactive" automaticallyAdjustKeyboardInsets>
+                  <View style={styles.optionRow}>
+                    {AP_COURSES
+                      .filter((c) => c.toLowerCase().includes(apSearchQuery.toLowerCase()))
+                      .map((course) => (
+                        <TouchableOpacity
+                          key={course}
+                          style={[styles.pickChip, selectedAPCourse === course && styles.pickChipActive]}
+                          onPress={() => {
+                            select();
+                            setSelectedAPCourse(course);
+                            setNewClassName(course);
+                            setShowAPPicker(false);
+                          }}
+                        >
+                          <Text style={[styles.pickChipText, selectedAPCourse === course && styles.pickChipTextActive]}>{course}</Text>
+                        </TouchableOpacity>
+                      ))}
+                  </View>
+                </ScrollView>
+              </View>
+            </>
+          ) : (
+            <>
+              <SheetHeader
+                title="Create New Class"
+                onCancel={closeClassModal}
+                actionLabel={classStep === 4 ? (claimingCode ? 'Creating…' : 'Create') : undefined}
+                onAction={classStep === 4 ? saveNewClass : undefined}
+                actionDisabled={classStep === 4 && claimingCode}
+              />
+              <View style={{ flex: 1, paddingHorizontal: 20, paddingTop: 14 }}>
+
+                {/* Step Indicators */}
+                <View style={styles.wizardSteps}>
+                  {[1, 2, 3, 4].map((step) => (
+                    <View key={step} style={styles.wizardStepRow}>
+                      <View style={[
+                        styles.wizardStepDot,
+                        classStep >= step && { backgroundColor: colors.maroon, borderColor: colors.maroon },
+                      ]}>
+                        {classStep > step ? (
+                          <Ionicons name="checkmark" size={12} color="white" />
+                        ) : (
+                          <Text style={[styles.wizardStepNum, classStep >= step && { color: 'white' }]}>{step}</Text>
+                        )}
+                      </View>
+                      <Text style={[styles.wizardStepLabel, classStep >= step && { color: colors.maroon }]}>
+                        {step === 1 ? 'Type' : step === 2 ? 'Schedule' : step === 3 ? 'Details' : 'Review'}
+                      </Text>
+                      {step < 4 && <View style={[styles.wizardStepLine, classStep > step && { backgroundColor: colors.maroon }]} />}
+                    </View>
+                  ))}
+                </View>
+
+                {tutorialGuide && showClassModal && (
+                  <InlineTutorialCard
+                    step={tutorialGuide.step}
+                    totalSteps={TUTORIAL_TOTAL_STEPS}
+                    title={tutorialGuide.title}
+                    body={tutorialGuide.body}
+                    onDismiss={onTutorialSkip}
+                    onPrevious={tutorialStep > 1 ? onTutorialBack : undefined}
+                    onNext={undefined}
+                  />
+                )}
+
+                <ScrollView
+                  style={[styles.modalScroll, { flex: 1 }]}
+                  contentContainerStyle={{ paddingBottom: 40 }}
+                  showsVerticalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode="interactive"
+                  automaticallyAdjustKeyboardInsets
+                >
+
+                  {/* Step 1: Template & Name */}
+                  {classStep === 1 && (
+                    <View>
+                      <Text style={styles.wizardStepTitle}>What kind of class is this?</Text>
+
+                      <Text style={styles.modalLabel}>Template</Text>
+                      <View style={styles.optionRow}>
+                        {(['Standard', 'AP Class'] as ClassTemplate[]).map((template) => (
+                          <TouchableOpacity
+                            key={template}
+                            style={[styles.pickChip, newClassTemplate === template && styles.pickChipActive]}
+                            onPress={() => {
+                              setNewClassTemplate(template);
+                              if (template === 'AP Class') { setShowAPPicker(true); setApSearchQuery(''); }
+                              else { setSelectedAPCourse(null); setApSearchQuery(''); }
+                            }}
+                          >
+                            <Text style={[styles.pickChipText, newClassTemplate === template && styles.pickChipTextActive]}>{template}</Text>
+                          </TouchableOpacity>
+                        ))}
+                        {newClassTemplate === 'AP Class' && selectedAPCourse && (
+                          <TouchableOpacity
+                            style={[styles.pickChip, { borderColor: colors.maroon, backgroundColor: `${colors.maroon}12` }]}
+                            onPress={() => { setShowAPPicker(true); setApSearchQuery(''); }}
+                          >
+                            <Text style={[styles.pickChipText, { color: colors.maroon }]}>{selectedAPCourse}</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+
+                      {newClassTemplate === 'AP Class' && selectedAPCourse && (
+                        <View style={styles.apUnitsToggle}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.apUnitsToggleTitle}>Include starter units?</Text>
+                            <Text style={styles.apUnitsToggleSub}>
+                              {includeAPUnits
+                                ? `3 units with sections will be added from ${selectedAPCourse}`
+                                : 'Class will start empty — add units later'}
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={[styles.apUnitsToggleBtn, includeAPUnits && styles.apUnitsToggleBtnActive]}
+                            onPress={() => setIncludeAPUnits(!includeAPUnits)}
+                          >
+                            <View style={[styles.apUnitsToggleDot, includeAPUnits && styles.apUnitsToggleDotActive]} />
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                      <Text style={styles.modalLabel}>Class Name</Text>
+                      <TextInput
+                        style={styles.modalInput}
+                        value={newClassName}
+                        onChangeText={(text) => {
+                          setNewClassName(text);
+                          // Auto-detect AP class when typing in Standard mode
+                          if (newClassTemplate === 'Standard') {
+                            const trimmed = text.trim();
+                            // Exact match → switch immediately
+                            const exactMatch = AP_COURSES.find(
+                              (c) => c.toLowerCase() === trimmed.toLowerCase()
+                            );
+                            if (exactMatch) {
+                              setNewClassTemplate('AP Class');
+                              setSelectedAPCourse(exactMatch);
+                              setNewClassName('');
+                              return;
+                            }
+                            // Unique prefix match (e.g. "AP Bio" → "AP Biology")
+                            if (trimmed.length >= 5) {
+                              const prefixMatches = AP_COURSES.filter(
+                                (c) => c.toLowerCase().startsWith(trimmed.toLowerCase())
+                              );
+                              if (prefixMatches.length === 1) {
+                                setNewClassTemplate('AP Class');
+                                setSelectedAPCourse(prefixMatches[0]);
+                                setNewClassName('');
+                                return;
+                              }
+                            }
+                            // Starts with "AP " → switch to AP template and open picker
+                            if (/^ap\s+/i.test(trimmed) && trimmed.length >= 3) {
+                              setNewClassTemplate('AP Class');
+                              setApSearchQuery(trimmed.replace(/^ap\s+/i, ''));
+                              setShowAPPicker(true);
+                              setNewClassName('');
+                              return;
+                            }
+                          }
+                        }}
+                        placeholder="Ex: AP Physics"
+                        placeholderTextColor={colors.textTertiary}
+                      />
+
+                      <View style={styles.wizardNavRow}>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalSaveBtn,
+                            styles.wizardNextBtn,
+                            tutorialStep > 0 && styles.tutorialTargetButton,
+                          ]}
+                          onPress={() => {
+                            setClassStep(2);
+                          }}
+                        >
+                          <Text style={styles.modalSaveBtnText}>Next</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
+
+                  {/* Step 2: Block & Style */}
+                  {classStep === 2 && (
+                    <View>
+                      <Text style={styles.wizardStepTitle}>Set your schedule & style</Text>
+
+                      <Text style={styles.modalLabel}>Block</Text>
+                      <View style={styles.optionRow}>
+                        {blocks.map((block) => (
+                          <TouchableOpacity
+                            key={block}
+                            style={[styles.pickChip, newClassBlock === block && styles.pickChipActive]}
+                            onPress={() => setNewClassBlock(block)}
+                          >
+                            <Text style={[styles.pickChipText, newClassBlock === block && styles.pickChipTextActive]}>{block}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+
+                      <Text style={styles.modalLabel}>Theme Color</Text>
+                      <View style={styles.colorGrid}>
+                        {[
+                          { hex: '#3D0C11', label: 'Maroon' },
+                          { hex: '#0f766e', label: 'Teal' },
+                          { hex: '#1d4ed8', label: 'Royal' },
+                          { hex: '#7c3aed', label: 'Purple' },
+                          { hex: '#b45309', label: 'Amber' },
+                          { hex: '#be185d', label: 'Rose' },
+                          { hex: '#059669', label: 'Emerald' },
+                          { hex: '#4338ca', label: 'Indigo' },
+                          { hex: '#dc2626', label: 'Coral' },
+                          { hex: '#475569', label: 'Slate' },
+                          { hex: '#166534', label: 'Forest' },
+                          { hex: '#7f1d1d', label: 'Wine' },
+                          { hex: '#0284c7', label: 'Sky' },
+                          { hex: '#0891b2', label: 'Cyan' },
+                          { hex: '#65a30d', label: 'Lime' },
+                          { hex: '#ea580c', label: 'Orange' },
+                          { hex: '#c026d3', label: 'Fuchsia' },
+                          { hex: '#db2777', label: 'Pink' },
+                          { hex: '#1e293b', label: 'Midnight' },
+                          { hex: '#92400e', label: 'Bronze' },
+                        ].map(({ hex, label }) => (
+                          <TouchableOpacity
+                            key={hex}
+                            style={[styles.colorSwatch, { backgroundColor: hex }, newClassColor === hex && styles.colorSwatchActive]}
+                            onPress={() => setNewClassColor(hex)}
+                          >
+                            {newClassColor === hex && (
+                              <Ionicons name="checkmark" size={16} color="white" />
+                            )}
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+
+                      <Text style={styles.modalLabel}>Class Background Image</Text>
+                      <TouchableOpacity style={styles.imagePickerBtn} onPress={pickClassImage}>
+                        <Ionicons name="image" size={16} color={colors.maroon} />
+                        <Text style={styles.imagePickerBtnText}>Upload Background</Text>
+                      </TouchableOpacity>
+                      {newClassImage && <Image source={{ uri: newClassImage }} style={styles.newClassImagePreview} />}
+
+                      <Text style={styles.modalLabel}>Teacher</Text>
+                      <TextInput
+                        style={[styles.modalInput, { marginTop: 4 }]}
+                        placeholder="e.g. Mr. Smith"
+                        placeholderTextColor={colors.textTertiary}
+                        value={newClassTeacher}
+                        onChangeText={setNewClassTeacher}
+                      />
+                      {!newClassTeacher.trim() && (
+                        <Text style={{ fontSize: 11, fontFamily: fonts.regular, color: '#dc2626', marginTop: 4 }}>
+                          Teacher name is required
+                        </Text>
+                      )}
+
+                      <View style={styles.wizardNavRow}>
+                        <TouchableOpacity style={styles.wizardBackBtn} onPress={() => setClassStep(1)}>
+                          <Text style={styles.wizardBackBtnText}>← Back</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalSaveBtn,
+                            styles.wizardNextBtn,
+                            tutorialStep > 0 && styles.tutorialTargetButton,
+                            !newClassTeacher.trim() && { opacity: 0.5 },
+                          ]}
+                          onPress={() => {
+                            setClassStep(3);
+                          }}
+                          disabled={!newClassTeacher.trim()}
+                        >
+                          <Text style={styles.modalSaveBtnText}>Next</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
+
+                  {/* Step 3: Focus & School */}
+                  {classStep === 3 && (
+                    <View>
+                      <Text style={styles.wizardStepTitle}>Customize your class</Text>
+
+
+
+                      {schools && schools.length > 0 && (
+                        <>
+                          <Text style={styles.modalLabel}>School (optional)</Text>
+                          <View style={styles.optionRow}>
+                            <TouchableOpacity
+                              style={[styles.pickChip, !newClassSchool && styles.pickChipActive]}
+                              onPress={() => setNewClassSchool('')}
+                            >
+                              <Text style={[styles.pickChipText, !newClassSchool && styles.pickChipTextActive]}>None</Text>
+                            </TouchableOpacity>
+                            {schools.map((s) => (
+                              <TouchableOpacity
+                                key={s}
+                                style={[styles.pickChip, newClassSchool === s && styles.pickChipActive]}
+                                onPress={() => setNewClassSchool(s)}
+                              >
+                                <Text style={[styles.pickChipText, newClassSchool === s && styles.pickChipTextActive]}>{s}</Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        </>
+                      )}
+
+                      <View style={styles.wizardNavRow}>
+                        <TouchableOpacity style={styles.wizardBackBtn} onPress={() => setClassStep(2)}>
+                          <Text style={styles.wizardBackBtnText}>← Back</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalSaveBtn,
+                            styles.wizardNextBtn,
+                            tutorialStep > 0 && styles.tutorialTargetButton,
+                          ]}
+                          onPress={() => {
+                            setClassStep(4);
+                          }}
+                        >
+                          <Text style={styles.modalSaveBtnText}>Next</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
+
+                  {/* Step 4: Review & Confirm */}
+                  {classStep === 4 && (
+                    <View>
+                      <Text style={styles.wizardStepTitle}>Review your class</Text>
+
+                      <View style={styles.wizardPreviewCard}>
+                        <View style={styles.wizardPreviewRow}>
+                          <Text style={styles.wizardPreviewLabel}>Name</Text>
+                          <Text style={styles.wizardPreviewValue} numberOfLines={1}>{newClassName || 'New Class'}</Text>
+                        </View>
+                        <View style={[styles.wizardPreviewRow, { marginTop: 12 }]}>
+                          <Text style={styles.wizardPreviewLabel}>Template</Text>
+                          <Text style={styles.wizardPreviewValue}>{newClassTemplate}{selectedAPCourse ? ` • ${selectedAPCourse}` : ''}</Text>
+                        </View>
+                        {newClassTemplate === 'AP Class' && selectedAPCourse && (
+                          <View style={[styles.wizardPreviewRow, { marginTop: 12 }]}>
+                            <Text style={styles.wizardPreviewLabel}>Starter Units</Text>
+                            <Text style={styles.wizardPreviewValue}>{includeAPUnits ? '3 units included' : 'None (empty class)'}</Text>
+                          </View>
+                        )}
+                        <View style={[styles.wizardPreviewRow, { marginTop: 12 }]}>
+                          <Text style={styles.wizardPreviewLabel}>Block</Text>
+                          <Text style={styles.wizardPreviewValue}>{newClassBlock}</Text>
+                        </View>
+
+                        <View style={[styles.wizardPreviewRow, { marginTop: 12 }]}>
+                          <Text style={styles.wizardPreviewLabel}>Color</Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <View style={{ width: 18, height: 18, borderRadius: 6, backgroundColor: newClassColor }} />
+                          </View>
+                        </View>
+                        {newClassSchool ? (
+                          <View style={[styles.wizardPreviewRow, { marginTop: 12 }]}>
+                            <Text style={styles.wizardPreviewLabel}>School</Text>
+                            <Text style={styles.wizardPreviewValue}>{newClassSchool}</Text>
+                          </View>
+                        ) : null}
+                        {newClassTeacher.trim() ? (
+                          <View style={[styles.wizardPreviewRow, { marginTop: 12 }]}>
+                            <Text style={styles.wizardPreviewLabel}>Teacher</Text>
+                            <Text style={styles.wizardPreviewValue}>{newClassTeacher.trim()}</Text>
+                          </View>
+                        ) : null}
+                        {newClassImage ? (
+                          <View style={{ marginTop: 12 }}>
+                            <Text style={styles.wizardPreviewLabel}>Background</Text>
+                            <Image source={{ uri: newClassImage }} style={{ height: 80, borderRadius: 14, marginTop: 6 }} />
+                          </View>
+                        ) : null}
+                      </View>
+
+                      <View style={styles.wizardNavRow}>
+                        <TouchableOpacity
+                          style={styles.wizardBackBtn}
+                          onPress={() => setClassStep(3)}
+                          disabled={claimingCode}
+                        >
+                          <Text style={styles.wizardBackBtnText}>← Back</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalSaveBtn,
+                            styles.wizardNextBtn,
+                            tutorialStep > 0 && styles.tutorialTargetButton,
+                            claimingCode && { opacity: 0.7 },
+                          ]}
+                          onPress={saveNewClass}
+                          disabled={claimingCode}
+                          accessibilityRole="button"
+                          accessibilityLabel="Create Class"
+                          accessibilityState={{ busy: claimingCode, disabled: claimingCode }}
+                        >
+                          {claimingCode ? (
+                            <ActivityIndicator size="small" color="white" />
+                          ) : (
+                            <Text style={styles.modalSaveBtnText}>Create Class</Text>
+                          )}
+                        </TouchableOpacity>
+                      </View>
+                      {createCodeError.length > 0 && (
+                        <Text style={styles.createCodeErrorText}>{createCodeError}</Text>
+                      )}
+                    </View>
+                  )}
+
+                </ScrollView>
+              </View>
+            </>
+          )}
+        </View>
+      </Modal>
+
+      <ShortSheet
+        visible={showDuplicateSheet}
+        detents={[0.5, 1]}
+        onClose={() => {
+          setShowDuplicateSheet(false);
+          setDuplicateError('');
+        }}
+        title="Already on Citadel"
+      >
+        {pendingDraftMeta && (
+          <View>
+            <Text style={styles.duplicateBodyText}>
+              {pendingDraftMeta.effectiveTitle} with {pendingDraftMeta.teacher} already exists at {pendingDraftMeta.school}.
+            </Text>
+
+            <View style={styles.duplicateList}>
+              {duplicateMatches.map((match) => (
+                <TouchableOpacity
+                  key={`${match.class_code}-${match.block}`}
+                  style={styles.duplicateRow}
+                  activeOpacity={0.7}
+                  onPress={() => {
+                    joinByCodeInternal(match.class_code, {
+                      onJoined: (added) => {
+                        setShowDuplicateSheet(false);
+                        setShowClassModal(false);
+                        setDuplicateMatches([]);
+                        setPendingDraftMeta(null);
+                        setDuplicateError('');
+                        showSuccessToast(`Joined ${added.title}.`);
+                        openCourse(added.id);
+                      },
+                      onError: (msg) => setDuplicateError(msg),
+                    });
+                  }}
+                >
+                  <Text style={styles.duplicateRowBlock} numberOfLines={1}>
+                    {match.block || 'No block'}
+                  </Text>
+                  <View style={styles.duplicateRowRight}>
+                    <Text style={styles.duplicateRowCode}>{match.class_code}</Text>
+                    <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {pendingDraftMeta.block &&
+              !duplicateMatches.some(
+                (m) => (m.block || '').trim().toLowerCase() === pendingDraftMeta.block.trim().toLowerCase()
+              ) && (
+                <TouchableOpacity
+                  style={[styles.duplicateSecondaryBtn, claimingCode && { opacity: 0.7 }]}
+                  onPress={() => commitCreateClass(pendingDraftMeta)}
+                  disabled={claimingCode}
+                >
+                  {claimingCode ? (
+                    <ActivityIndicator size="small" color={colors.maroon} />
+                  ) : (
+                    <Text style={styles.duplicateSecondaryBtnText}>
+                      Create for {pendingDraftMeta.block}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              )}
+
+            {duplicateError.length > 0 && (
+              <Text style={styles.createCodeErrorText}>{duplicateError}</Text>
+            )}
+          </View>
+        )}
+      </ShortSheet>
 
       {/* Edit Task Modal */}
       <Modal
@@ -1663,6 +2763,15 @@ export function HomeScreen({
         </View>
       </Modal>
 
+      {pickingImage && (
+        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.3)', alignItems: 'center', justifyContent: 'center', zIndex: 9999 }}>
+          <View style={{ backgroundColor: 'white', borderRadius: 20, padding: 24, alignItems: 'center', gap: 12 }}>
+            <ActivityIndicator size="large" color={colors.maroon} />
+            <Text style={{ fontSize: 14, fontFamily: fonts.medium, color: colors.textPrimary }}>Opening photos...</Text>
+          </View>
+        </View>
+      )}
+
     </View >
   );
 }
@@ -1780,6 +2889,16 @@ const styles = StyleSheet.create({
   carouselHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 26, paddingHorizontal: 0 },
   classesHeaderLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   carouselHeaderRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  joinClassBtn: {
+    height: 36,
+    borderRadius: 14,
+    backgroundColor: colors.maroon,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  joinClassBtnText: { fontSize: 11, fontFamily: fonts.bold, color: 'white' },
   counter: { fontSize: 12, color: colors.textTertiary, fontFamily: fonts.medium },
   carouselContent: { paddingRight: 24, gap: CARD_GAP, marginTop: 12 },
   classCard: {
@@ -1938,17 +3057,113 @@ const styles = StyleSheet.create({
   modalCardLarge: { flexShrink: 1, backgroundColor: '#FFF8F2', borderTopLeftRadius: 32, borderTopRightRadius: 32, padding: 22, paddingBottom: 38, maxHeight: '86%' },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   modalTitle: { fontSize: 22, fontFamily: fonts.bold, color: colors.textPrimary, letterSpacing: -0.3 },
+  modalScroll: { marginTop: 10, marginBottom: 16, flexShrink: 1 },
   modalLabel: { fontSize: 12, fontFamily: fonts.bold, color: colors.textSecondary, marginBottom: 6, marginTop: 8 },
   modalInput: { height: 52, borderRadius: 18, borderWidth: 2, borderColor: '#F0E0D0', backgroundColor: 'white', paddingHorizontal: 16, fontSize: 14, color: colors.textPrimary, fontFamily: fonts.medium },
   modalSaveBtn: { marginTop: 16, height: 54, borderRadius: 20, backgroundColor: colors.maroon, alignItems: 'center', justifyContent: 'center' },
+  tutorialTargetButton: {
+    borderWidth: 2,
+    borderColor: '#F3D3A7',
+    shadowColor: '#B45309',
+    shadowOpacity: 0.24,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 8,
+  },
   modalSaveBtnText: { color: 'white', fontSize: 15, fontFamily: fonts.bold },
+  joinHint: { marginTop: 8, fontSize: 12, color: colors.textSecondary, lineHeight: 18, fontFamily: fonts.regular },
+  joinStatus: { marginTop: 8, fontSize: 12, fontFamily: fonts.bold, color: '#b91c1c' },
+  createCodeErrorText: { marginTop: 10, fontSize: 13, fontFamily: fonts.medium, color: '#dc2626', textAlign: 'center' },
+  duplicateBodyText: { fontSize: 14, fontFamily: fonts.regular, color: colors.textSecondary, lineHeight: 20, marginBottom: 14 },
+  duplicateList: { gap: 8 },
+  duplicateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: 'white',
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: '#F0E0D0',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    minHeight: 48,
+  },
+  duplicateRowBlock: { fontSize: 15, fontFamily: fonts.semiBold, color: colors.textPrimary, flex: 1, marginRight: 12 },
+  duplicateRowRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  duplicateRowCode: {
+    fontSize: 13,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    color: colors.textSecondary,
+  },
+  duplicateSecondaryBtn: {
+    marginTop: 14,
+    height: 48,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: colors.maroon,
+    backgroundColor: `${colors.maroon}0D`,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  duplicateSecondaryBtnText: { fontSize: 15, fontFamily: fonts.semiBold, color: colors.maroon },
+  optionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8, marginBottom: 4 },
   optionChip: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 14, backgroundColor: '#FFF5ED', borderWidth: 2, borderColor: '#F0E0D0' },
   optionChipActive: { backgroundColor: colors.maroon, borderColor: colors.maroon },
   optionChipText: { fontSize: 12, color: colors.textSecondary, fontFamily: fonts.semiBold },
   optionChipTextActive: { color: 'white' },
+  pickChip: { alignSelf: 'flex-start', paddingHorizontal: 14, paddingVertical: 9, borderRadius: 14, borderWidth: 2, borderColor: '#F0E0D0', backgroundColor: 'white' },
+  pickChipActive: { borderColor: colors.maroon, backgroundColor: `${colors.maroon}12` },
+  pickChipText: { fontSize: 12, color: colors.textSecondary, fontFamily: fonts.semiBold },
+  pickChipTextActive: { color: colors.maroon },
+  imagePickerBtn: {
+    marginTop: 4,
+    height: 46,
+    borderRadius: 16,
+    borderWidth: 2,
+    borderColor: `${colors.maroon}40`,
+    backgroundColor: `${colors.maroon}10`,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  imagePickerBtnText: { fontSize: 13, color: colors.maroon, fontFamily: fonts.bold },
+  newClassImagePreview: {
+    marginTop: 8,
+    width: '100%',
+    height: 110,
+    borderRadius: 18,
+    backgroundColor: '#FFF5ED',
+  },
   colorRow: { flexDirection: 'row', gap: 12, marginTop: 8 },
   colorDot: { width: 30, height: 30, borderRadius: 12, borderWidth: 3, borderColor: 'transparent' },
   colorDotActive: { borderColor: '#111' },
+  colorGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 8,
+  },
+  colorSwatch: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2.5,
+    borderColor: 'transparent',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  colorSwatchActive: {
+    borderColor: '#111',
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    transform: [{ scale: 1.08 }],
+  },
   // === Schedule & Tasks ===
   blockCard: {
     width: 100,
@@ -2090,6 +3305,49 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semiBold,
     color: colors.maroon,
   },
+  apUnitsToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 12,
+    marginBottom: 4,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: '#FFF5ED',
+    borderWidth: 1.5,
+    borderColor: '#F0E0D0',
+  },
+  apUnitsToggleTitle: {
+    fontSize: 14,
+    fontFamily: fonts.semiBold,
+    color: colors.textPrimary,
+  },
+  apUnitsToggleSub: {
+    fontSize: 11,
+    fontFamily: fonts.regular,
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+  apUnitsToggleBtn: {
+    width: 48,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#D9D0C8',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  apUnitsToggleBtnActive: {
+    backgroundColor: colors.maroon,
+  },
+  apUnitsToggleDot: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'white',
+  },
+  apUnitsToggleDotActive: {
+    alignSelf: 'flex-end',
+  },
   taskRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2186,4 +3444,102 @@ const styles = StyleSheet.create({
   dueDatePickerBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 14, backgroundColor: '#FFF5ED', borderWidth: 2, borderColor: '#F0E0D0' },
   dueDatePickerText: { fontSize: 12, fontFamily: fonts.medium, color: colors.textTertiary },
 
+  // === Wizard Steps (Create Class) ===
+  wizardSteps: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    marginBottom: 8,
+    marginTop: 2,
+  },
+  wizardStepRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  wizardStepDot: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: '#E0D0C0',
+    backgroundColor: 'white',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  wizardStepNum: {
+    fontSize: 10,
+    fontFamily: fonts.bold,
+    color: colors.textTertiary,
+  },
+  wizardStepLabel: {
+    fontSize: 10,
+    fontFamily: fonts.semiBold,
+    color: colors.textTertiary,
+  },
+  wizardStepLine: {
+    width: 14,
+    height: 2,
+    backgroundColor: '#E0D0C0',
+    borderRadius: 1,
+    marginHorizontal: 1,
+  },
+  wizardStepTitle: {
+    fontSize: 14,
+    fontFamily: fonts.semiBold,
+    color: colors.textSecondary,
+    marginBottom: 10,
+    marginTop: 4,
+  },
+  wizardNavRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 16,
+  },
+  wizardNextBtn: {
+    flex: 1,
+    marginTop: 0,
+  },
+  wizardBackBtn: {
+    height: 54,
+    paddingHorizontal: 20,
+    borderRadius: 20,
+    borderWidth: 2,
+    borderColor: '#F0E0D0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  wizardBackBtnText: {
+    fontSize: 14,
+    fontFamily: fonts.bold,
+    color: colors.textSecondary,
+  },
+  wizardPreviewCard: {
+    backgroundColor: '#FFF5ED',
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 2,
+    borderColor: '#F0E0D0',
+    marginTop: 4,
+  },
+  wizardPreviewRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  wizardPreviewLabel: {
+    fontSize: 12,
+    fontFamily: fonts.bold,
+    color: colors.textSecondary,
+  },
+  wizardPreviewValue: {
+    fontSize: 13,
+    fontFamily: fonts.medium,
+    color: colors.textPrimary,
+    flex: 1,
+    textAlign: 'right',
+    marginLeft: 12,
+  },
 });

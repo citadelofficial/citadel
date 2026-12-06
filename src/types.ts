@@ -111,7 +111,6 @@ export interface ClassData {
   apPracticeTests?: Quiz[];
   school?: string;
   teacher?: string;
-  template?: 'math' | 'science' | 'history' | 'writing' | 'default';
 }
 
 export interface ClassInvite {

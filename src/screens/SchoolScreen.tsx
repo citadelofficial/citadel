@@ -17,7 +17,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '../theme';
 import { GlassIconButton } from '../components/GlassIconButton';
-import { AddClassSheet } from '../components/AddClassSheet';
 import { supabase } from '../lib/supabase';
 import { getClassMemberCount, normalizeClassCode } from '../lib/classCodes';
 import { appendUserSchools } from '../lib/schoolUtils';
@@ -46,10 +45,6 @@ interface Props {
   onUpdateProfile?: (updates: Partial<UserData>) => Promise<void>;
   onAddClass?: (classData: ClassData) => void;
   onCourseOpen?: (classId: string) => void;
-  aiConsentAt?: string | null;
-  aiOptedOut?: boolean;
-  requireAIConsent?: (featureName?: string) => Promise<boolean>;
-  onClassCreated?: (classId: string) => void;
 }
 
 export function SchoolScreen({
@@ -63,13 +58,8 @@ export function SchoolScreen({
   onUpdateProfile,
   onAddClass,
   onCourseOpen,
-  aiConsentAt,
-  aiOptedOut = false,
-  requireAIConsent,
-  onClassCreated,
 }: Props) {
   const insets = useSafeAreaInsets();
-  const [showAddClass, setShowAddClass] = useState(false);
   const [members, setMembers] = useState<SchoolMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -601,21 +591,7 @@ export function SchoolScreen({
           </View>
 
           {/* School Classes */}
-          <View style={styles.classesHeaderRow}>
-            <Text style={[styles.sectionTitle, styles.classesHeaderTitle]}>Classes at {schoolName}</Text>
-            {onAddClass && (
-              <TouchableOpacity
-                style={styles.addClassBtn}
-                hitSlop={{ top: 4, bottom: 4 }}
-                onPress={() => setShowAddClass(true)}
-                accessibilityRole="button"
-                accessibilityLabel="Add a class"
-              >
-                <Ionicons name="add" size={16} color="white" />
-                <Text style={styles.addClassBtnText}>Add Class</Text>
-              </TouchableOpacity>
-            )}
-          </View>
+          <Text style={styles.sectionTitle}>Classes at {schoolName}</Text>
           <View style={[styles.searchBox, { marginBottom: 12 }]}>
             <Ionicons name="search" size={16} color={colors.textTertiary} />
             <TextInput
@@ -861,24 +837,6 @@ export function SchoolScreen({
           accessibilityLabel="Go back"
         />
       </View>
-
-      {onAddClass && (
-        <AddClassSheet
-          visible={showAddClass}
-          onClose={() => setShowAddClass(false)}
-          school={schoolName}
-          schools={userSchools}
-          classes={classes}
-          userName={members.find((member) => member.id === currentUserId)?.name}
-          aiConsentAt={aiConsentAt}
-          aiOptedOut={aiOptedOut}
-          requireAIConsent={requireAIConsent}
-          onClassCreated={onClassCreated}
-          onUpdateProfile={onUpdateProfile}
-          onAddClass={onAddClass}
-          onOpenClass={(classId) => onCourseOpen?.(classId)}
-        />
-      )}
     </View>
   );
 }
@@ -968,32 +926,6 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
   },
 
-  classesHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingRight: 20,
-    marginTop: 20,
-    marginBottom: 10,
-  },
-  classesHeaderTitle: {
-    marginTop: 0,
-    marginBottom: 0,
-  },
-  addClassBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    minHeight: 36,
-    paddingHorizontal: 14,
-    borderRadius: 18,
-    backgroundColor: colors.maroon,
-  },
-  addClassBtnText: {
-    fontSize: 13,
-    fontFamily: fonts.bold,
-    color: 'white',
-  },
   sectionTitle: {
     fontSize: 14,
     fontFamily: fonts.bold,
