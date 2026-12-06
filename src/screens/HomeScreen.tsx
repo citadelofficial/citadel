@@ -24,6 +24,7 @@ import { SymbolView } from 'expo-symbols';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { AddClassSheet } from '../components/AddClassSheet';
+import { ClassCover } from '../components/ClassCover';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { SATDailyPractice } from '../components/SATDailyPractice';
 import { SheetHeader } from '../components/SheetHeader';
@@ -34,7 +35,7 @@ import type { ClassData, FriendData, UserData, ClassInvite } from '../types';
 import { supabase } from '../lib/supabase';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { resolveClassImage, sortClassesByBlock } from '../data/classImages';
+import { isCustomClassPhoto, resolveClassImage, sortClassesByBlock } from '../data/classImages';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CARD_WIDTH = SCREEN_WIDTH - 48 - 56;
@@ -815,8 +816,15 @@ export function HomeScreen({
                   onPress={() => openCourse(cls.id)}
                   scaleDown={0.96}
                 >
-                  <Image source={{ uri: resolveClassImage(cls.image, cls.title) }} style={styles.classImage} />
-                  <View style={styles.classOverlay} />
+                  <ClassCover
+                    image={resolveClassImage(cls.image, cls.title)}
+                    title={cls.title}
+                    style={styles.classImage}
+                    iconSize="large"
+                  />
+                  {isCustomClassPhoto(resolveClassImage(cls.image, cls.title)) && (
+                    <View style={styles.classOverlay} />
+                  )}
                   {tutorialStep === 2 && (!tutorialFocusClassId || tutorialFocusClassId === cls.id) && (
                     <View style={styles.tutorialClassBadge}>
                       <Text style={styles.tutorialClassBadgeText}>Open this class</Text>

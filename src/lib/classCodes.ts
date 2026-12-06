@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { colors } from '../theme';
+import { resolveClassImage } from '../data/classImages';
 import type { ClassData } from '../types';
 
 export type ExistingClassMatch = {
@@ -160,7 +161,7 @@ export async function lookupClassByCode(
     description: '',
     block: String(meta.block || ''),
     color: colors.maroon,
-    image: '',
+    image: resolveClassImage(undefined, String(meta.title || '')),
     classCode: String(meta.classCode || normalized),
     teacher: meta.teacher ? String(meta.teacher) : undefined,
     school: meta.school ? String(meta.school) : undefined,

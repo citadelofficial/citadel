@@ -32,6 +32,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import { AnimatedPressable } from '../components/AnimatedPressable';
+import { ClassCover } from '../components/ClassCover';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
 import { FormattedText } from '../components/FormattedText';
 import AIWorkingSteps, { AIRotatingStepRow } from '../components/AIWorkingSteps';
@@ -45,7 +46,7 @@ import { colors, fonts } from '../theme';
 import { friendsDirectory } from '../data/friends';
 import { getAPCourseFramework } from '../data/apCourseFrameworks';
 import { CLASS_TEMPLATES, pickClassTemplate, type ClassTemplateId } from '../lib/classTemplates';
-import { resolveClassImage } from '../data/classImages';
+import { isCustomClassPhoto, resolveClassImage } from '../data/classImages';
 import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, generateClassSummary } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
 import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding } from '../lib/activeTaskStore';
@@ -4044,11 +4045,15 @@ export function CourseDetailScreen({
                     },
                   ]}
                 >
-                  <Image
-                    source={{ uri: resolveClassImage(classData.image, classData.title) }}
+                  <ClassCover
+                    image={resolveClassImage(classData.image, classData.title)}
+                    title={classData.title}
                     style={styles.heroImage}
+                    iconSize="large"
                   />
-                  <View style={styles.heroOverlay} />
+                  {isCustomClassPhoto(resolveClassImage(classData.image, classData.title)) && (
+                    <View style={styles.heroOverlay} />
+                  )}
                 </Animated.View>
               </View>
 
@@ -5016,14 +5021,35 @@ export function CourseDetailScreen({
               ))}
             </View>
             <Text style={styles.modalLabel}>Background Image</Text>
-            <TouchableOpacity
-              style={[styles.imagePickerBtn, { borderColor: `${classAccent}40`, backgroundColor: `${classAccent}10` }]}
-              onPress={pickClassBackground}
-            >
-              <Ionicons name="image" size={16} color={classAccent} />
-              <Text style={[styles.imagePickerBtnText, { color: classAccent }]}>Upload / Change Background</Text>
-            </TouchableOpacity>
-            <Image source={{ uri: resolveClassImage(draftImage, draftTitle || classData.title) }} style={styles.editImagePreview} />
+            <View style={styles.imagePickerRow}>
+              <TouchableOpacity
+                style={[styles.imagePickerBtn, { flex: 1, borderColor: `${classAccent}40`, backgroundColor: `${classAccent}10` }]}
+                onPress={pickClassBackground}
+                accessibilityRole="button"
+                accessibilityLabel="Choose Photo"
+              >
+                <Ionicons name="image" size={16} color={classAccent} />
+                <Text style={[styles.imagePickerBtnText, { color: classAccent }]}>Choose Photo</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.imagePickerBtn, { flex: 1, borderColor: '#E5DDD5', backgroundColor: 'white' }]}
+                onPress={() => {
+                  select();
+                  setDraftImage(resolveClassImage(undefined, draftTitle.trim() || classData.title));
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Use Default Cover"
+              >
+                <Ionicons name="sparkles-outline" size={15} color={colors.textSecondary} />
+                <Text style={[styles.imagePickerBtnText, { color: colors.textPrimary }]}>Use Default Cover</Text>
+              </TouchableOpacity>
+            </View>
+            <ClassCover
+              image={resolveClassImage(draftImage, draftTitle || classData.title)}
+              title={draftTitle || classData.title}
+              style={styles.editImagePreview}
+              iconSize="small"
+            />
 
             <Text style={styles.modalLabel}>Theme Color</Text>
             <View style={styles.colorGrid}>
@@ -6162,13 +6188,18 @@ const styles = StyleSheet.create({
   },
   noteActionText: { fontSize: 12, fontFamily: fonts.bold, color: colors.maroon },
 
-  imagePickerBtn: {
+  imagePickerRow: {
     marginTop: 4,
+    flexDirection: 'row',
+    gap: 10,
+  },
+  imagePickerBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
     height: 44,
+    paddingHorizontal: 10,
     borderRadius: 14,
     borderWidth: 2,
     borderColor: `${colors.maroon}40`,

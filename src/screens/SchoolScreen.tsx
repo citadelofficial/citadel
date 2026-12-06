@@ -20,6 +20,7 @@ import { GlassIconButton } from '../components/GlassIconButton';
 import { AddClassSheet } from '../components/AddClassSheet';
 import { supabase } from '../lib/supabase';
 import { getClassMemberCount, normalizeClassCode } from '../lib/classCodes';
+import { resolveClassImage } from '../data/classImages';
 import { appendUserSchools } from '../lib/schoolUtils';
 import { error as hapticError, success } from '../utils/haptics';
 import * as ImagePicker from 'expo-image-picker';
@@ -289,7 +290,7 @@ export function SchoolScreen({
           title: cls.title,
           block: cls.block,
           classCode: cls.code,
-          image: 'https://images.unsplash.com/photo-1497633762265-9d179a990aa6?w=600&h=500&fit=crop',
+          image: resolveClassImage(undefined, cls.title),
           classmates: realCount,
           documents: 0,
           color: colors.maroon,
