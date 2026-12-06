@@ -33,7 +33,9 @@ import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import { AnimatedPressable } from '../components/AnimatedPressable';
 import { ClassCover } from '../components/ClassCover';
-import { InlineTutorialCard } from '../components/InlineTutorialCard';
+import { TipBubble } from '../components/TipBubble';
+import { PermissionDeniedBanner } from '../components/PermissionDeniedBanner';
+import { useOneTimeTip, type TipId } from '../lib/tips';
 import { FormattedText } from '../components/FormattedText';
 import AIWorkingSteps, { AIRotatingStepRow } from '../components/AIWorkingSteps';
 import { SheetHeader } from '../components/SheetHeader';
@@ -71,13 +73,12 @@ interface Props {
   showInviteBanner?: boolean;
   onDismissInviteBanner?: () => void;
   backSwipeProgress?: Animated.Value;
-  tutorialStep?: number;
-  onTutorialNext?: () => void;
-  onTutorialBack?: () => void;
-  onTutorialSkip?: () => void;
+  seenTips?: TipId[];
+  tipsLoaded?: boolean;
+  tipsResetVersion?: number;
+  onMarkTipSeen?: (id: TipId) => void;
 }
 
-const TUTORIAL_TOTAL_STEPS = 7;
 const AP_PRACTICE_COUNTS = [10, 18, 25, 40];
 const AP_PRACTICE_DIFFICULTIES = [
   { value: 'mixed', label: 'Mixed' },
@@ -110,10 +111,10 @@ export function CourseDetailScreen({
   showInviteBanner = false,
   onDismissInviteBanner,
   backSwipeProgress,
-  tutorialStep = 0,
-  onTutorialNext = () => { },
-  onTutorialBack = () => { },
-  onTutorialSkip = () => { },
+  seenTips = [],
+  tipsLoaded = false,
+  tipsResetVersion = 0,
+  onMarkTipSeen = () => { },
 }: Props) {
   const insets = useSafeAreaInsets();
   const { bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
@@ -553,11 +554,16 @@ export function CourseDetailScreen({
     setExplanationLoadingKey(null);
   }, [answerExplanations, explanationLoadingKey, requireAIConsent]);
 
-  const tutorialGuide = tutorialStep === 3 ? {
-    step: 3,
-    title: 'See the class hub',
-    body: 'Units and sections keep the class from turning into a pile. Next, tap Files in the bar below to see everything saved for this class in one place.',
-  } : null;
+  const [showClassHubTip, dismissClassHubTip] = useOneTimeTip(
+    'class_hub',
+    seenTips,
+    tipsLoaded,
+    tipsResetVersion,
+    onMarkTipSeen
+  );
+  const [autoSortPermissionMsg, setAutoSortPermissionMsg] = useState<string | null>(null);
+  const [noteScanPermissionMsg, setNoteScanPermissionMsg] = useState<string | null>(null);
+  const [coverPermissionMsg, setCoverPermissionMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setAPPracticeUnitIds((prev) => {
@@ -1268,9 +1274,10 @@ export function CourseDetailScreen({
 
   // === Auto-Sort Functions ===
   const autoSortCaptureFromCamera = async () => {
+    setAutoSortPermissionMsg(null);
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
-      Alert.alert('Permission Needed', 'Camera access is required to scan notes.');
+      setAutoSortPermissionMsg('Camera access is off. Turn it on in Settings.');
       return;
     }
     const result = await ImagePicker.launchCameraAsync({ quality: 0.7, mediaTypes: ['images'], base64: true });
@@ -1286,9 +1293,10 @@ export function CourseDetailScreen({
   };
 
   const autoSortCaptureFromLibrary = async () => {
+    setAutoSortPermissionMsg(null);
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
-      Alert.alert('Permission Needed', 'Photo library access is required.');
+      setAutoSortPermissionMsg('Photo library access is off. Turn it on in Settings.');
       return;
     }
     setPickingImage(true);
@@ -1580,8 +1588,12 @@ export function CourseDetailScreen({
   };
 
   const pickClassBackground = async () => {
+    setCoverPermissionMsg(null);
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) return;
+    if (!permission.granted) {
+      setCoverPermissionMsg('Photo library access is off. Turn it on in Settings.');
+      return;
+    }
 
     setPickingImage(true);
     try {
@@ -1627,6 +1639,7 @@ export function CourseDetailScreen({
     setNewNoteTitle('');
     setNewNoteContent('');
     setScannedNotePages([]);
+    setNoteScanPermissionMsg(null);
     setOcrProcessingNote(false);
     setNoteStep(1);
     setShowAddNoteModal(true);
@@ -1636,9 +1649,10 @@ export function CourseDetailScreen({
 
   // Multi-page scan: capture first page with camera and go to staging step
   const scanNoteWithCamera = async () => {
+    setNoteScanPermissionMsg(null);
     const permission = await ImagePicker.requestCameraPermissionsAsync();
     if (!permission.granted) {
-      Alert.alert('Camera Permission', 'Camera access is needed to scan notes.');
+      setNoteScanPermissionMsg('Camera access is off. Turn it on in Settings.');
       return;
     }
 
@@ -1669,8 +1683,12 @@ export function CourseDetailScreen({
 
   // Multi-page scan: pick first page from library and go to staging step
   const scanNoteFromLibrary = async () => {
+    setNoteScanPermissionMsg(null);
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) return;
+    if (!permission.granted) {
+      setNoteScanPermissionMsg('Photo library access is off. Turn it on in Settings.');
+      return;
+    }
 
     setPickingImage(true);
     try {
@@ -1704,8 +1722,12 @@ export function CourseDetailScreen({
 
   // Add additional page from camera
   const addNotePageFromCamera = async () => {
+    setNoteScanPermissionMsg(null);
     const permission = await ImagePicker.requestCameraPermissionsAsync();
-    if (!permission.granted) return;
+    if (!permission.granted) {
+      setNoteScanPermissionMsg('Camera access is off. Turn it on in Settings.');
+      return;
+    }
     const result = await ImagePicker.launchCameraAsync({
       quality: 0.85,
       mediaTypes: ['images'],
@@ -1728,8 +1750,12 @@ export function CourseDetailScreen({
 
   // Add additional page from photo library
   const addNotePageFromLibrary = async () => {
+    setNoteScanPermissionMsg(null);
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) return;
+    if (!permission.granted) {
+      setNoteScanPermissionMsg('Photo library access is off. Turn it on in Settings.');
+      return;
+    }
     setPickingImage(true);
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -2482,7 +2508,6 @@ export function CourseDetailScreen({
   };
 
   const edgeSwipeEnabled =
-    tutorialStep === 0 &&
     !showAddQuiz &&
     !activeQuiz &&
     !scoreHistoryQuiz &&
@@ -2553,19 +2578,6 @@ export function CourseDetailScreen({
               <Text style={styles.unitMeta}>{classData.title}</Text>
             </View>
           </View>
-
-          {tutorialGuide && (
-          <InlineTutorialCard
-            step={tutorialGuide.step}
-            totalSteps={TUTORIAL_TOTAL_STEPS}
-            title={tutorialGuide.title}
-            body={tutorialGuide.body}
-            onDismiss={onTutorialSkip}
-            onPrevious={onTutorialBack}
-            onNext={onTutorialNext}
-            nextLabel="Go to Files"
-          />
-        )}
 
           <View style={styles.unitOverviewCard}>
             <Text style={styles.unitOverviewTitle}>Unit Progress</Text>
@@ -3501,6 +3513,8 @@ export function CourseDetailScreen({
                     </View>
                     <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
                   </TouchableOpacity>
+
+                  <PermissionDeniedBanner message={noteScanPermissionMsg} style={{ marginTop: 8 }} />
                 </View>
               )}
 
@@ -3569,6 +3583,8 @@ export function CourseDetailScreen({
                       <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textPrimary }}>From Gallery</Text>
                     </TouchableOpacity>
                   </View>
+
+                  <PermissionDeniedBanner message={noteScanPermissionMsg} style={{ marginTop: 10 }} />
 
                   {/* Action buttons */}
                   <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
@@ -4057,22 +4073,7 @@ export function CourseDetailScreen({
                 </Animated.View>
               </View>
 
-        {tutorialGuide && (
-          <View style={styles.heroTutorialWrap}>
-            <InlineTutorialCard
-              step={tutorialGuide.step}
-              totalSteps={TUTORIAL_TOTAL_STEPS}
-              title={tutorialGuide.title}
-              body={tutorialGuide.body}
-              onDismiss={onTutorialSkip}
-              onPrevious={onTutorialBack}
-              onNext={onTutorialNext}
-              nextLabel="Go to Files"
-            />
-          </View>
-        )}
-
-        <View style={[styles.sheet, tutorialGuide && styles.sheetWithTutorial]}>
+        <View style={styles.sheet}>
           {showInviteBanner && (
             <View style={styles.inviteBanner}>
               <View style={styles.inviteBannerHeader}>
@@ -4417,7 +4418,7 @@ export function CourseDetailScreen({
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TouchableOpacity
                 style={[styles.addUnitBtn, { backgroundColor: '#F3ECE6' }]}
-                onPress={() => { setAutoSortPages([]); setAutoSortResults(null); setShowAutoSortCapture(true); }}
+                onPress={() => { setAutoSortPages([]); setAutoSortResults(null); setAutoSortPermissionMsg(null); setShowAutoSortCapture(true); }}
               >
                 <Ionicons name="sparkles" size={14} color={colors.textPrimary} />
                 <Text maxFontSizeMultiplier={1.4} style={[styles.addUnitBtnText, { lineHeight: 16, color: colors.textPrimary }]}>Auto-Sort</Text>
@@ -4428,6 +4429,14 @@ export function CourseDetailScreen({
               </TouchableOpacity>
             </View>
           </View>
+
+          <TipBubble
+            visible={showClassHubTip}
+            title="Organize by unit"
+            body="Units keep notes, quizzes, and shared files grouped together by topic."
+            onDismiss={dismissClassHubTip}
+            style={{ marginBottom: 14 }}
+          />
 
           {classData.units.length > 0 ? (
             <View style={styles.flightPath}>
@@ -5035,6 +5044,7 @@ export function CourseDetailScreen({
                 style={[styles.imagePickerBtn, { flex: 1, borderColor: '#E5DDD5', backgroundColor: 'white' }]}
                 onPress={() => {
                   select();
+                  setCoverPermissionMsg(null);
                   setDraftImage(resolveClassImage(undefined, draftTitle.trim() || classData.title));
                 }}
                 accessibilityRole="button"
@@ -5044,6 +5054,7 @@ export function CourseDetailScreen({
                 <Text style={[styles.imagePickerBtnText, { color: colors.textPrimary }]}>Use Default Cover</Text>
               </TouchableOpacity>
             </View>
+            <PermissionDeniedBanner message={coverPermissionMsg} style={{ marginBottom: 10 }} />
             <ClassCover
               image={resolveClassImage(draftImage, draftTitle || classData.title)}
               title={draftTitle || classData.title}
@@ -5346,6 +5357,8 @@ export function CourseDetailScreen({
                 <Text style={{ color: colors.textPrimary, fontFamily: fonts.semiBold, fontSize: 13 }}>Photos</Text>
               </TouchableOpacity>
             </View>
+
+            <PermissionDeniedBanner message={autoSortPermissionMsg} style={{ marginBottom: 12 }} />
 
             {/* Staged pages */}
             {autoSortPages.length > 0 && (

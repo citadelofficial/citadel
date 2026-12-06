@@ -1,4 +1,3 @@
-import { Alert } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 
 export const AVATAR_COLORS = [
@@ -109,18 +108,10 @@ export async function takeAvatarPhotoResult(): Promise<PickAvatarResult> {
 
 export async function pickAvatarFromLibrary(): Promise<string | null> {
   const res = await pickAvatarFromLibraryResult();
-  if (res.status === 'ok') return res.uri;
-  if (res.status === 'denied') {
-    Alert.alert('Permission Needed', 'Please allow photo library access in Settings.');
-  }
-  return null;
+  return res.status === 'ok' ? res.uri : null;
 }
 
 export async function takeAvatarPhoto(): Promise<string | null> {
   const res = await takeAvatarPhotoResult();
-  if (res.status === 'ok') return res.uri;
-  if (res.status === 'denied') {
-    Alert.alert('Permission Needed', 'Please allow camera access in Settings.');
-  }
-  return null;
+  return res.status === 'ok' ? res.uri : null;
 }

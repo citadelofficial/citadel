@@ -22,7 +22,8 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AnimatedPressable } from '../components/AnimatedPressable';
-import { InlineTutorialCard } from '../components/InlineTutorialCard';
+import { TipBubble } from '../components/TipBubble';
+import { useOneTimeTip, type TipId } from '../lib/tips';
 import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
 import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
@@ -71,11 +72,10 @@ interface Props {
   initialChatFriendId?: string | null;
   onClearInitialChat?: () => void;
   onBlockUser?: (userId: string) => void;
-  tutorialStep?: number;
-  onTutorialNext?: () => void;
-  onTutorialBack?: () => void;
-  onTutorialSkip?: () => void;
-  onTutorialFinish?: () => void;
+  seenTips?: TipId[];
+  tipsLoaded?: boolean;
+  tipsResetVersion?: number;
+  onMarkTipSeen?: (id: TipId) => void;
 }
 
 type Tab = 'friends' | 'requests' | 'invites' | 'sessions' | 'discover';
@@ -107,10 +107,6 @@ function currentTimeLabel() {
   return `${now.getHours() % 12 || 12}:${String(now.getMinutes()).padStart(2, '0')} ${now.getHours() >= 12 ? 'PM' : 'AM'}`;
 }
 
-
-
-const TUTORIAL_TOTAL_STEPS = 7;
-
 // ==================== DISCOVER SECTION ====================
 interface DiscoverProps {
   userSchool?: string;
@@ -122,7 +118,6 @@ interface DiscoverProps {
   showFeedback: (text: string, color: string) => void;
   friends: FriendData[];
   userUsername: string;
-  tutorialStep?: number;
 }
 
 function DiscoverSection({
@@ -135,7 +130,6 @@ function DiscoverSection({
   showFeedback,
   friends,
   userUsername,
-  tutorialStep = 0,
 }: DiscoverProps) {
   const [schoolmates, setSchoolmates] = useState<{ id: string; name: string; username: string; grade: string; school: string; avatarUrl: string | null }[]>([]);
   const [loadingDiscover, setLoadingDiscover] = useState(false);
@@ -204,10 +198,7 @@ function DiscoverSection({
   return (
     <View style={styles.section}>
       <AnimatedPressable
-        style={[
-          styles.discoverInviteButton,
-          tutorialStep === 7 && styles.discoverInviteButtonTutorial,
-        ]}
+        style={styles.discoverInviteButton}
         onPress={onInvitePeople}
         scaleDown={0.98}
       >
@@ -375,11 +366,10 @@ export function FriendsScreen({
   initialChatFriendId,
   onClearInitialChat,
   onBlockUser,
-  tutorialStep = 0,
-  onTutorialNext = () => { },
-  onTutorialBack = () => { },
-  onTutorialSkip = () => { },
-  onTutorialFinish = () => { },
+  seenTips = [],
+  tipsLoaded = false,
+  tipsResetVersion = 0,
+  onMarkTipSeen = () => { },
 }: Props) {
   const insets = useSafeAreaInsets();
   const { tabBarHeight, bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
@@ -548,20 +538,13 @@ export function FriendsScreen({
   const [feedbackColor, setFeedbackColor] = useState('#166534');
   const feedbackOpacity = useRef(new Animated.Value(0)).current;
   const feedbackY = useRef(new Animated.Value(-8)).current;
-  const tutorialGuide =
-    tutorialStep === 6
-      ? {
-        step: 6,
-        title: 'Find classmates',
-        body: 'Use Discover to find students from your school, then send requests so notes and class invites travel faster.',
-      }
-      : tutorialStep === 7
-        ? {
-          step: 7,
-          title: 'Invite your circle',
-          body: 'Share your username or school invite when you are ready. This is the last step; Citadel is now set up around your classes.',
-        }
-        : null;
+  const [showFriendsTip, dismissFriendsTip] = useOneTimeTip(
+    'friends_discover',
+    seenTips,
+    tipsLoaded,
+    tipsResetVersion,
+    onMarkTipSeen
+  );
 
   // Message send swoosh animation
   const messageSwoosh = useRef(new Animated.Value(0)).current;
@@ -607,36 +590,11 @@ export function FriendsScreen({
     ]).start(() => setFeedbackText(null));
   }, [feedbackOpacity, feedbackY]);
 
-  useEffect(() => {
-    if (tutorialStep === 7 && activeTab !== 'discover') {
-      setActiveTab('discover');
-    }
-  }, [activeTab, tutorialStep]);
-
-  useEffect(() => {
-    if (tutorialStep !== 6 && tutorialStep !== 7) return;
-    const timer = setTimeout(() => {
-      tabsScrollRef.current?.scrollToEnd({ animated: true });
-    }, 240);
-    return () => clearTimeout(timer);
-  }, [activeTab, tutorialStep]);
-
   const openAddFriendModal = () => {
     setShowAddFriendModal(true);
     setSendResult(null);
     setFriendSearchUsername('');
   };
-
-  const handleTutorialNextPress = useCallback(() => {
-    if (tutorialStep === 6) {
-      setActiveTab('discover');
-    }
-    if (tutorialStep === 7) {
-      onTutorialFinish();
-      return;
-    }
-    onTutorialNext();
-  }, [onTutorialFinish, onTutorialNext, tutorialStep]);
 
   const shareSchoolInvite = useCallback(async () => {
     try {
@@ -649,11 +607,7 @@ export function FriendsScreen({
     } catch {
       // Ignore share sheet cancellation
     }
-
-    if (tutorialStep === 7) {
-      onTutorialFinish();
-    }
-  }, [onTutorialFinish, tutorialStep, userSchool, userUsername]);
+  }, [userSchool, userUsername]);
 
   const filteredFriends = friends.filter((f) =>
     f.name.toLowerCase().includes(searchQuery.toLowerCase())
@@ -1407,13 +1361,9 @@ export function FriendsScreen({
               style={[
                 styles.tab,
                 activeTab === tab && styles.tabActive,
-                tutorialStep === 6 && tab === 'discover' && styles.tutorialTargetTab,
               ]}
               onPress={() => {
                 setActiveTab(tab);
-                if (tutorialStep === 6 && tab === 'discover') {
-                  onTutorialNext();
-                }
               }}
               accessibilityRole="tab"
               accessibilityLabel={`${tab[0].toUpperCase() + tab.slice(1)} tab`}
@@ -1444,18 +1394,13 @@ export function FriendsScreen({
           ))}
         </ScrollView>
 
-        {tutorialGuide && (
-          <InlineTutorialCard
-            step={tutorialGuide.step}
-            totalSteps={TUTORIAL_TOTAL_STEPS}
-            title={tutorialGuide.title}
-            body={tutorialGuide.body}
-            onDismiss={onTutorialSkip}
-            onPrevious={onTutorialBack}
-            onNext={handleTutorialNextPress}
-            nextLabel={tutorialStep === 7 ? 'Finish' : 'Open Discover'}
-          />
-        )}
+        <TipBubble
+          visible={showFriendsTip}
+          title="Find classmates"
+          body="Check Discover to find students at your school and share class invites."
+          onDismiss={dismissFriendsTip}
+          style={{ marginHorizontal: 20, marginTop: 4, marginBottom: 12 }}
+        />
 
         {/* Feedback toast */}
         {feedbackText && (
@@ -1841,7 +1786,6 @@ export function FriendsScreen({
             showFeedback={showFeedback}
             friends={friends}
             userUsername={userUsername}
-            tutorialStep={tutorialStep}
           />
         )}
       </ScrollView>

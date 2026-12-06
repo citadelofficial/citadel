@@ -235,6 +235,8 @@ export function OnboardingPrimaryButton({
   loading = false,
   trailingSymbol,
   leadingSymbol,
+  maxFontSizeMultiplier,
+  accessibilityLabel,
   style,
 }: {
   title: string;
@@ -243,6 +245,8 @@ export function OnboardingPrimaryButton({
   loading?: boolean;
   trailingSymbol?: string;
   leadingSymbol?: string;
+  maxFontSizeMultiplier?: number;
+  accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
 }) {
   const isDisabled = disabled || loading;
@@ -253,6 +257,7 @@ export function OnboardingPrimaryButton({
       disabled={isDisabled}
       activeOpacity={0.85}
       accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? title}
       accessibilityState={{ disabled: isDisabled, busy: loading }}
       style={[
         styles.primaryBtn,
@@ -267,7 +272,15 @@ export function OnboardingPrimaryButton({
           {leadingSymbol && Platform.OS === 'ios' && (
             <SymbolView name={leadingSymbol as any} size={18} weight="semibold" tintColor={ONBOARDING_DARK.bg} />
           )}
-          <Text style={styles.primaryBtnText}>{title}</Text>
+          <Text
+            style={styles.primaryBtnText}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.85}
+            maxFontSizeMultiplier={maxFontSizeMultiplier}
+          >
+            {title}
+          </Text>
           {trailingSymbol && Platform.OS === 'ios' && (
             <SymbolView name={trailingSymbol as any} size={17} weight="semibold" tintColor={ONBOARDING_DARK.bg} />
           )}
@@ -338,13 +351,13 @@ const styles = StyleSheet.create({
     height: 44,
   },
   primaryBtn: {
-    minHeight: 56,
+    minHeight: 50,
     borderRadius: 28,
     backgroundColor: ONBOARDING_DARK.ink,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 22,
-    paddingVertical: 14,
+    paddingVertical: 15,
   },
   primaryBtnDisabled: {
     opacity: 0.35,

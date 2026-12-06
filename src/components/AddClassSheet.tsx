@@ -4,6 +4,7 @@ import {
   ActivityIndicator,
   Alert,
   Keyboard,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -342,6 +343,7 @@ export function AddClassSheet({
   const [scheduleRows, setScheduleRows] = useState<ScheduleRow[]>([]);
   scheduleRowsRef.current = scheduleRows;
   const [scheduleError, setScheduleError] = useState('');
+  const [schedulePermissionDenied, setSchedulePermissionDenied] = useState(false);
   const [scheduleProgress, setScheduleProgress] = useState('');
   const [addingSchedule, setAddingSchedule] = useState(false);
   const [addingRowId, setAddingRowId] = useState<string | null>(null);
@@ -1176,6 +1178,7 @@ export function AddClassSheet({
     async (source: 'camera' | 'library') => {
       setScheduleStage('reading');
       setScheduleError('');
+      setSchedulePermissionDenied(false);
       setScheduleRows([]);
       schoolClassCacheRef.current.clear();
       schoolClassPromiseRef.current.clear();
@@ -1185,7 +1188,8 @@ export function AddClassSheet({
           const permission = await ImagePicker.requestCameraPermissionsAsync();
           if (!permission.granted) {
             setScheduleStage('error');
-            setScheduleError('Camera access is needed to take a photo of your schedule.');
+            setSchedulePermissionDenied(true);
+            setScheduleError('Camera access is off. Turn it on in Settings.');
             return;
           }
           result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 });
@@ -1193,7 +1197,8 @@ export function AddClassSheet({
           const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
           if (!permission.granted) {
             setScheduleStage('error');
-            setScheduleError('Photo access is needed to choose a screenshot of your schedule.');
+            setSchedulePermissionDenied(true);
+            setScheduleError('Photo library access is off. Turn it on in Settings.');
             return;
           }
           result = await ImagePicker.launchImageLibraryAsync({
@@ -2609,9 +2614,20 @@ export function AddClassSheet({
             <Ionicons name="image-outline" size={20} color={colors.maroon} />
             <Text style={styles.inlineNoticeText}>{scheduleError}</Text>
           </View>
+          {schedulePermissionDenied && (
+            <TouchableOpacity
+              style={[styles.tryAgainBtn, { marginBottom: 8 }]}
+              onPress={() => Linking.openSettings().catch(() => {})}
+              accessibilityRole="button"
+              accessibilityLabel="Open Settings"
+            >
+              <Text style={styles.tryAgainText}>Settings</Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             style={styles.tryAgainBtn}
             onPress={() => {
+              setSchedulePermissionDenied(false);
               setScheduleStage('idle');
               showScheduleSourceSheet();
             }}

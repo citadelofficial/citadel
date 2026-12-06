@@ -64,30 +64,23 @@ export function NativeTabs({
         key: 'home',
         title: 'Home',
         focusedIcon: { sfSymbol: 'house.fill' as const },
-        badge: tutorialStep === 1 || tutorialStep === 2 ? ' ' : undefined,
+        badge: tutorialStep === 1 ? ' ' : undefined,
       },
       {
         key: 'scan',
         title: 'Scan',
         focusedIcon: { sfSymbol: 'doc.text.viewfinder' as const },
-        badge: tutorialStep === 4 ? ' ' : undefined,
       },
       {
         key: 'people',
         title: 'People',
         focusedIcon: { sfSymbol: 'person.2.fill' as const },
-        badge:
-          tutorialStep === 5 || tutorialStep === 6
-            ? ' '
-            : unreadMessageCount > 0
-              ? String(unreadMessageCount)
-              : undefined,
+        badge: unreadMessageCount > 0 ? String(unreadMessageCount) : undefined,
       },
       {
         key: 'files',
         title: 'Files',
         focusedIcon: { sfSymbol: 'folder.fill' as const },
-        badge: tutorialStep === 3 ? ' ' : undefined,
       },
       {
         key: 'search',

@@ -21,7 +21,9 @@ import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as DocumentPicker from 'expo-document-picker';
 import { AnimatedPressable } from '../components/AnimatedPressable';
-import { InlineTutorialCard } from '../components/InlineTutorialCard';
+import { TipBubble } from '../components/TipBubble';
+import { PermissionDeniedBanner } from '../components/PermissionDeniedBanner';
+import { useOneTimeTip, type TipId } from '../lib/tips';
 import AIWorkingSteps from '../components/AIWorkingSteps';
 import { AddClassSheet } from '../components/AddClassSheet';
 import { success, error as hapticError } from '../utils/haptics';
@@ -49,10 +51,10 @@ interface Props {
   hasAIConsent?: boolean;
   aiConsentAt?: string | null;
   aiOptedOut?: boolean;
-  tutorialStep?: number;
-  onTutorialNext?: () => void;
-  onTutorialBack?: () => void;
-  onTutorialSkip?: () => void;
+  seenTips?: TipId[];
+  tipsLoaded?: boolean;
+  tipsResetVersion?: number;
+  onMarkTipSeen?: (id: TipId) => void;
 }
 
 type ScanMode = 'notes' | 'document' | 'whiteboard';
@@ -108,8 +110,6 @@ const MODE_PREFIX: Record<ScanMode, string> = {
   whiteboard: 'Whiteboard',
 };
 
-const TUTORIAL_TOTAL_STEPS = 7;
-
 export function ScanScreen({
   onHome,
   classes,
@@ -127,10 +127,10 @@ export function ScanScreen({
   hasAIConsent = false,
   aiConsentAt = null,
   aiOptedOut = false,
-  tutorialStep = 0,
-  onTutorialNext = () => { },
-  onTutorialBack = () => { },
-  onTutorialSkip = () => { },
+  seenTips = [],
+  tipsLoaded = false,
+  tipsResetVersion = 0,
+  onMarkTipSeen = () => { },
 }: Props) {
   const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
   const insets = useSafeAreaInsets();
@@ -147,11 +147,14 @@ export function ScanScreen({
   const [autoSortProgress, setAutoSortProgress] = useState({ current: 0, total: 0, phase: '', step: 0 });
   const [autoSortResults, setAutoSortResults] = useState<{ noteTitle: string; unitTitle: string; isNew: boolean }[] | null>(null);
   const [pickingImage, setPickingImage] = useState(false);
-  const tutorialGuide = tutorialStep === 5 ? {
-    step: 5,
-    title: 'Capture the next handout',
-    body: 'Scan paper notes, whiteboards, or worksheets and save them directly to a class. Next, tap People in the bar below so sharing has somewhere to go.',
-  } : null;
+  const [permissionDeniedMsg, setPermissionDeniedMsg] = useState<string | null>(null);
+  const [showScanTip, dismissScanTip] = useOneTimeTip(
+    'smart_scan',
+    seenTips,
+    tipsLoaded,
+    tipsResetVersion,
+    onMarkTipSeen
+  );
 
   const recentScans = useMemo(
     () =>
@@ -238,8 +241,12 @@ export function ScanScreen({
   };
 
   const addPageFromCamera = async () => {
+    setPermissionDeniedMsg(null);
     const permission = await ImagePicker.requestCameraPermissionsAsync();
-    if (!permission.granted) return;
+    if (!permission.granted) {
+      setPermissionDeniedMsg('Camera access is off. Turn it on in Settings to scan notes.');
+      return;
+    }
     const result = await ImagePicker.launchCameraAsync({
       quality: 0.7,
       mediaTypes: ['images'],
@@ -261,8 +268,12 @@ export function ScanScreen({
   };
 
   const addPageFromLibrary = async () => {
+    setPermissionDeniedMsg(null);
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) return;
+    if (!permission.granted) {
+      setPermissionDeniedMsg('Photo library access is off. Turn it on in Settings.');
+      return;
+    }
     setPickingImage(true);
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -323,8 +334,12 @@ export function ScanScreen({
   };
 
   const handleCameraCapture = async () => {
+    setPermissionDeniedMsg(null);
     const permission = await ImagePicker.requestCameraPermissionsAsync();
-    if (!permission.granted) return;
+    if (!permission.granted) {
+      setPermissionDeniedMsg('Camera access is off. Turn it on in Settings to scan notes.');
+      return;
+    }
 
     const result = await ImagePicker.launchCameraAsync({
       quality: 0.7,
@@ -351,8 +366,12 @@ export function ScanScreen({
   };
 
   const handlePickFromLibrary = async () => {
+    setPermissionDeniedMsg(null);
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) return;
+    if (!permission.granted) {
+      setPermissionDeniedMsg('Photo library access is off. Turn it on in Settings.');
+      return;
+    }
 
     setPickingImage(true);
     try {
@@ -755,20 +774,13 @@ export function ScanScreen({
           <View style={{ width: 42 }} />
         </View>
 
-        {tutorialGuide && (
-          <View style={styles.tutorialCardWrap}>
-            <InlineTutorialCard
-              step={tutorialGuide.step}
-              totalSteps={TUTORIAL_TOTAL_STEPS}
-              title={tutorialGuide.title}
-              body={tutorialGuide.body}
-              onDismiss={onTutorialSkip}
-              onPrevious={onTutorialBack}
-              onNext={onTutorialNext}
-              nextLabel="Go to People"
-            />
-          </View>
-        )}
+        <TipBubble
+          visible={showScanTip}
+          title="Scan notes & handouts"
+          body="Capture paper notes, whiteboards, or PDFs and sort them straight into a class."
+          onDismiss={dismissScanTip}
+          style={styles.tutorialCardWrap}
+        />
 
         {/* Mode selector */}
         <View style={styles.modeRow}>
@@ -833,6 +845,8 @@ export function ScanScreen({
                 </AnimatedPressable>
               )}
             </View>
+
+            <PermissionDeniedBanner message={permissionDeniedMsg} style={{ marginTop: 12 }} />
           </View>
         ) : !pending && scannedPages.length > 0 ? (
           /* ── Multi-Page Staging ── */
@@ -897,6 +911,8 @@ export function ScanScreen({
                 <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textPrimary }}>From Gallery</Text>
               </TouchableOpacity>
             </View>
+
+            <PermissionDeniedBanner message={permissionDeniedMsg} style={{ marginTop: 12 }} />
 
             {/* Select destination class */}
             <Text style={styles.destinationTitle}>Destination Class</Text>

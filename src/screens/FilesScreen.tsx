@@ -18,7 +18,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-import { InlineTutorialCard } from '../components/InlineTutorialCard';
+import { TipBubble } from '../components/TipBubble';
+import { useOneTimeTip, type TipId } from '../lib/tips';
 import { FormattedText } from '../components/FormattedText';
 import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
@@ -42,13 +43,11 @@ interface Props {
   onRequestAIConsent?: (featureName?: string) => Promise<boolean>;
   requireAIConsent?: (featureName?: string) => Promise<boolean>;
   hasAIConsent?: boolean;
-  tutorialStep?: number;
-  onTutorialNext?: () => void;
-  onTutorialBack?: () => void;
-  onTutorialSkip?: () => void;
+  seenTips?: TipId[];
+  tipsLoaded?: boolean;
+  tipsResetVersion?: number;
+  onMarkTipSeen?: (id: TipId) => void;
 }
-
-const TUTORIAL_TOTAL_STEPS = 7;
 
 type FileFilter = 'all' | 'camera' | 'library' | 'document';
 type DetailTab = 'overview' | 'summary' | 'activity';
@@ -79,10 +78,10 @@ export function FilesScreen({
   onRequestAIConsent,
   requireAIConsent: requireAIConsentProp,
   hasAIConsent = false,
-  tutorialStep = 0,
-  onTutorialNext = () => { },
-  onTutorialBack = () => { },
-  onTutorialSkip = () => { },
+  seenTips = [],
+  tipsLoaded = false,
+  tipsResetVersion = 0,
+  onMarkTipSeen = () => { },
 }: Props) {
   const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
   const initialIndex = Math.max(0, classes.findIndex((c) => c.id === initialClassId));
@@ -359,11 +358,13 @@ export function FilesScreen({
 
     return groups;
   }, [currentClass, files, fileQuery, fileFilter]);
-  const tutorialGuide = tutorialStep === 4 ? {
-    step: 4,
-    title: 'Find what you save',
-    body: 'Files collects scans, uploads, and merged notes in one searchable workspace. Next, tap Scan in the bar below to add something new.',
-  } : null;
+  const [showFilesTip, dismissFilesTip] = useOneTimeTip(
+    'files_workspace',
+    seenTips,
+    tipsLoaded,
+    tipsResetVersion,
+    onMarkTipSeen
+  );
 
   const filteredFiles = useMemo(() => {
     const q = fileQuery.trim().toLowerCase();
@@ -692,19 +693,6 @@ export function FilesScreen({
               </TouchableOpacity>
             </View>
           </View>
-
-          {tutorialGuide && (
-            <InlineTutorialCard
-              step={tutorialGuide.step}
-              totalSteps={TUTORIAL_TOTAL_STEPS}
-              title={tutorialGuide.title}
-              body={tutorialGuide.body}
-              onDismiss={onTutorialSkip}
-              onPrevious={onTutorialBack}
-              onNext={onTutorialNext}
-              nextLabel="Go to Scan"
-            />
-          )}
 
           {actionStatus.length > 0 && <Text style={styles.actionStatus}>{actionStatus}</Text>}
 
@@ -1340,18 +1328,13 @@ export function FilesScreen({
           </TouchableOpacity>
         </View>
 
-        {tutorialGuide && (
-          <InlineTutorialCard
-            step={tutorialGuide.step}
-            totalSteps={TUTORIAL_TOTAL_STEPS}
-            title={tutorialGuide.title}
-            body={tutorialGuide.body}
-            onDismiss={onTutorialSkip}
-            onPrevious={onTutorialBack}
-            onNext={onTutorialNext}
-            nextLabel="Go to Scan"
-          />
-        )}
+        <TipBubble
+          visible={showFilesTip}
+          title="Files workspace"
+          body="Find all your scans, uploads, and merged notes for each class here."
+          onDismiss={dismissFilesTip}
+          style={{ marginTop: 12, marginBottom: 4 }}
+        />
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
           {classes.map((cls, i) => (

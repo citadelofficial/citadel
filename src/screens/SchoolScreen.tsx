@@ -19,6 +19,7 @@ import { colors, fonts } from '../theme';
 import { GlassIconButton } from '../components/GlassIconButton';
 import { AddClassSheet } from '../components/AddClassSheet';
 import { ClassPreviewSheet, type ClassPreviewTarget } from '../components/ClassPreviewSheet';
+import { PermissionDeniedBanner } from '../components/PermissionDeniedBanner';
 import { supabase } from '../lib/supabase';
 import { getClassMemberCount, normalizeClassCode } from '../lib/classCodes';
 import { resolveClassImage } from '../data/classImages';
@@ -75,6 +76,7 @@ export function SchoolScreen({
   const [members, setMembers] = useState<SchoolMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [uploadPermissionMsg, setUploadPermissionMsg] = useState<string | null>(null);
 
   // Entrance animations
   const headerFade = useRef(new Animated.Value(0)).current;
@@ -415,6 +417,12 @@ export function SchoolScreen({
   }, [filteredClasses]);
 
   const handleUploadSchoolImage = async () => {
+    setUploadPermissionMsg(null);
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      setUploadPermissionMsg('Photo library access is off. Turn it on in Settings.');
+      return;
+    }
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       allowsEditing: true,
@@ -560,6 +568,8 @@ export function SchoolScreen({
                 </View>
               )}
             </View>
+
+            <PermissionDeniedBanner message={uploadPermissionMsg} style={{ marginTop: 12 }} />
 
             {/* Invite Button */}
             <TouchableOpacity

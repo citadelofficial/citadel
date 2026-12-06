@@ -26,6 +26,8 @@ import { AnimatedPressable } from '../components/AnimatedPressable';
 import { AddClassSheet } from '../components/AddClassSheet';
 import { ClassCover } from '../components/ClassCover';
 import { InlineTutorialCard } from '../components/InlineTutorialCard';
+import { TipBubble } from '../components/TipBubble';
+import { useOneTimeTip, type TipId } from '../lib/tips';
 import { SATDailyPractice } from '../components/SATDailyPractice';
 import { SheetHeader } from '../components/SheetHeader';
 import { tap, select, success, warning } from '../utils/haptics';
@@ -98,17 +100,18 @@ interface Props {
   onAcceptClassInvite?: (inviteId: string) => void;
   onDeclineClassInvite?: (inviteId: string) => void;
   tutorialStep?: number;
-  onTutorialNext?: () => void;
-  onTutorialBack?: () => void;
+  onTutorialComplete?: () => void;
   onTutorialSkip?: () => void;
+  seenTips?: TipId[];
+  tipsLoaded?: boolean;
+  tipsResetVersion?: number;
+  onMarkTipSeen?: (id: TipId) => void;
   friendsCount?: number;
   autoOpenAddClass?: boolean;
   onAutoOpenAddClassHandled?: () => void;
 }
 
 const blocks = ['Block 1', 'Block 2', 'Block 3', 'Block 4', 'Block 5', 'Block 6', 'Block 7', 'Block 8'];
-
-const TUTORIAL_TOTAL_STEPS = 7;
 
 type GuideContent = {
   step: number;
@@ -143,9 +146,12 @@ export function HomeScreen({
   onAcceptClassInvite,
   onDeclineClassInvite,
   tutorialStep = 0,
-  onTutorialNext = () => { },
-  onTutorialBack = () => { },
+  onTutorialComplete = () => { },
   onTutorialSkip = () => { },
+  seenTips = [],
+  tipsLoaded = false,
+  tipsResetVersion = 0,
+  onMarkTipSeen = () => { },
   friendsCount = 0,
   autoOpenAddClass = false,
   onAutoOpenAddClassHandled,
@@ -163,7 +169,6 @@ export function HomeScreen({
   const [addClassInitialBlock, setAddClassInitialBlock] = useState<string | undefined>(undefined);
   const [showTitleModal, setShowTitleModal] = useState(false);
   const [showNotificationTray, setShowNotificationTray] = useState(false);
-  const [tutorialFocusClassId, setTutorialFocusClassId] = useState<string | null>(null);
 
   // === Block Manager ===
   const [activeBlock, setActiveBlock] = useState<string | null>(null);
@@ -469,24 +474,19 @@ export function HomeScreen({
       };
     }
 
-    if (tutorialStep === 2 && !showAddClass) {
-      return {
-        step: 2,
-        title: 'Open the class hub',
-        body: 'Tap the class you just made. Inside, you will see how units, notes, files, and classmates stay connected.',
-      };
-    }
-
     return null;
-  }, [showAddClass, tutorialFocusClassId, tutorialStep]);
+  }, [tutorialStep]);
 
   const shouldHighlightAddCard = tutorialStep === 1 && !showAddClass;
 
-  useEffect(() => {
-    if (tutorialStep === 0) {
-      setTutorialFocusClassId(null);
-    }
-  }, [tutorialStep]);
+  const [showOpenClassTip, dismissOpenClassTip] = useOneTimeTip(
+    'open_class',
+    seenTips,
+    tipsLoaded,
+    tipsResetVersion,
+    onMarkTipSeen,
+    tutorialStep === 0 && classes.length > 0 && !showAddClass
+  );
 
   useEffect(() => {
     if (!shouldHighlightAddCard) return;
@@ -502,30 +502,9 @@ export function HomeScreen({
     return () => clearTimeout(timer);
   }, [classes.length, shouldHighlightAddCard]);
 
-  useEffect(() => {
-    if (tutorialStep !== 2 || classes.length === 0) return;
-
-    const targetIndex = tutorialFocusClassId
-      ? Math.max(0, classes.findIndex((item) => item.id === tutorialFocusClassId))
-      : 0;
-
-    const timer = setTimeout(() => {
-      flatListRef.current?.scrollToOffset({
-        offset: targetIndex * (CARD_WIDTH + CARD_GAP),
-        animated: true,
-      });
-      setCurrentCardIndex(targetIndex);
-    }, 250);
-
-    return () => clearTimeout(timer);
-  }, [classes, tutorialFocusClassId, tutorialStep]);
-
   const openCourse = useCallback((classId: string, noteId?: number) => {
-    if (tutorialStep === 2) {
-      onTutorialNext();
-    }
     onCourseOpen(classId, noteId);
-  }, [onCourseOpen, onTutorialNext, tutorialStep]);
+  }, [onCourseOpen]);
 
   const toggleLike = useCallback((id: string) => {
     const wasLiked = likedCards.has(id);
@@ -630,31 +609,19 @@ export function HomeScreen({
 
   const handleClassCreated = useCallback(
     (classId: string) => {
-      setTutorialFocusClassId(classId);
       onClassCreated?.(classId);
       if (tutorialStep === 1) {
-        onTutorialNext();
+        onTutorialComplete();
       }
     },
-    [onClassCreated, onTutorialNext, tutorialStep]
+    [onClassCreated, onTutorialComplete, tutorialStep]
   );
 
   const handleTutorialAdvance = useCallback(() => {
     if (tutorialStep === 1) {
       openAddClassSheet();
-      return;
     }
-
-    if (tutorialStep === 2) {
-      const targetClassId = tutorialFocusClassId || classes[0]?.id;
-      if (targetClassId) {
-        openCourse(targetClassId);
-      }
-      return;
-    }
-
-    onTutorialNext();
-  }, [classes, onTutorialNext, openAddClassSheet, openCourse, tutorialFocusClassId, tutorialStep]);
+  }, [openAddClassSheet, tutorialStep]);
 
   return (
     <View collapsable={false} style={[styles.container, { paddingTop: insets.top }]}>
@@ -751,15 +718,22 @@ export function HomeScreen({
           {tutorialGuide && !showAddClass && (
             <InlineTutorialCard
               step={tutorialGuide.step}
-              totalSteps={TUTORIAL_TOTAL_STEPS}
+              totalSteps={1}
               title={tutorialGuide.title}
               body={tutorialGuide.body}
               onDismiss={onTutorialSkip}
-              onPrevious={tutorialStep > 1 ? onTutorialBack : undefined}
               onNext={handleTutorialAdvance}
-              nextLabel={tutorialStep === 2 ? 'Open class' : 'Add a class'}
+              nextLabel="Add a class"
             />
           )}
+
+          <TipBubble
+            visible={showOpenClassTip}
+            title="Open a class"
+            body="Tap any class card to see its units, notes, files, and classmates."
+            onDismiss={dismissOpenClassTip}
+            style={{ marginTop: 12, marginBottom: 4 }}
+          />
 
           <FlatList
             ref={flatListRef}
@@ -824,7 +798,6 @@ export function HomeScreen({
                   style={[
                     styles.classCard,
                     { width: CARD_WIDTH, shadowColor: cls.color },
-                    tutorialStep === 2 && (!tutorialFocusClassId || tutorialFocusClassId === cls.id) && styles.tutorialTargetCard,
                   ]}
                   onPress={() => openCourse(cls.id)}
                   scaleDown={0.96}
@@ -837,11 +810,6 @@ export function HomeScreen({
                   />
                   {isCustomClassPhoto(resolveClassImage(cls.image, cls.title)) && (
                     <View style={styles.classOverlay} />
-                  )}
-                  {tutorialStep === 2 && (!tutorialFocusClassId || tutorialFocusClassId === cls.id) && (
-                    <View style={styles.tutorialClassBadge}>
-                      <Text style={styles.tutorialClassBadgeText}>Open this class</Text>
-                    </View>
                   )}
                   <TouchableOpacity style={styles.heartBtn} onPress={() => toggleLike(cls.id)} activeOpacity={1}>
                     <Animated.View style={{ transform: [{ scale: isLiked ? heartScale : 1 }] }}>

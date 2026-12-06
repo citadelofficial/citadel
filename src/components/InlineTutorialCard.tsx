@@ -63,7 +63,9 @@ export function InlineTutorialCard({
           <Ionicons name={icon} size={18} color={colors.maroon} />
         </View>
         <View style={styles.headerText}>
-          <Text style={styles.stepLabel}>Guided setup • Step {step} of {totalSteps}</Text>
+          <Text style={styles.stepLabel}>
+            {totalSteps <= 1 ? 'Getting started' : `Guided setup • Step ${step} of ${totalSteps}`}
+          </Text>
           <Text style={styles.title}>{title}</Text>
         </View>
         <TouchableOpacity
@@ -79,12 +81,14 @@ export function InlineTutorialCard({
 
       <Text style={styles.body}>{body}</Text>
 
-      <View style={styles.progressWrap}>
-        <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: progressPercent }]} />
+      {totalSteps > 1 && (
+        <View style={styles.progressWrap}>
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: progressPercent }]} />
+          </View>
+          <Text style={styles.progressText}>{Math.round((step / totalSteps) * 100)}%</Text>
         </View>
-        <Text style={styles.progressText}>{Math.round((step / totalSteps) * 100)}%</Text>
-      </View>
+      )}
 
       <View style={styles.footer}>
         {onPrevious ? (

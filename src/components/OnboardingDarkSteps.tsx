@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AccessibilityInfo,
   ActionSheetIOS,
   ActivityIndicator,
-  Alert,
   Animated,
   Easing,
   Image,
@@ -20,6 +20,8 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SymbolView } from 'expo-symbols';
+import { Ionicons } from '@expo/vector-icons';
+import * as Location from 'expo-location';
 import StudentIdCard, { StudentIdActiveField } from './StudentIdCard';
 import {
   ONBOARDING_DARK,
@@ -45,15 +47,16 @@ import {
 } from '../lib/pickAvatar';
 import { select as hapticSelect } from '../utils/haptics';
 
-const HIGH_SCHOOL_ROWS = [
-  [
-    { value: '9th Grade (Freshman)', num: '9th', label: 'Freshman' },
-    { value: '10th Grade (Sophomore)', num: '10th', label: 'Sophomore' },
-  ],
-  [
-    { value: '11th Grade (Junior)', num: '11th', label: 'Junior' },
-    { value: '12th Grade (Senior)', num: '12th', label: 'Senior' },
-  ],
+const BRAND_RED = '#730A0A';
+
+const GRADE_OPTIONS = [
+  '8th Grade',
+  '9th Grade (Freshman)',
+  '10th Grade (Sophomore)',
+  '11th Grade (Junior)',
+  '12th Grade (Senior)',
+  'College',
+  'Other',
 ] as const;
 
 interface Props {
@@ -166,9 +169,23 @@ export default function OnboardingDarkSteps({
   const [zipSearched, setZipSearched] = useState(false);
   const [zipError, setZipError] = useState(false);
   const [ncesResults, setNcesResults] = useState<NCESSchool[]>([]);
+  const [locating, setLocating] = useState(false);
+  const [locationError, setLocationError] = useState(false);
   const zipInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
   const zipRequestIdRef = useRef(0);
+  const locRequestIdRef = useRef(0);
+  const gradeAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stepRef = useRef(step);
+  stepRef.current = step;
+
+  const scrollViewHeightRef = useRef(0);
+  const step2SectionYRef = useRef(0);
+  const step2FieldsWrapYRef = useRef(0);
+  const suggestionsLayoutRef = useRef({ y: 0, height: 0 });
+  const handledTakenHandleRef = useRef<string | null>(null);
+  const scrolledTakenHandleRef = useRef<string | null>(null);
+  const cleanUsernameRef = useRef('');
 
   const step4SectionYRef = useRef(0);
   const step4FieldsWrapYRef = useRef(0);
@@ -179,6 +196,22 @@ export default function OnboardingDarkSteps({
   const [pickerBusy, setPickerBusy] = useState<'camera' | 'library' | 'processing' | null>(null);
   const [permissionDeniedMsg, setPermissionDeniedMsg] = useState<string | null>(null);
   const photoOpacity = useRef(new Animated.Value(1)).current;
+
+  const scrollToSuggestions = useCallback(() => {
+    const suggestionsTop =
+      step2SectionYRef.current + step2FieldsWrapYRef.current + suggestionsLayoutRef.current.y;
+    const suggestionsBottom = suggestionsTop + suggestionsLayoutRef.current.height;
+    if (suggestionsBottom <= 0) return;
+    const viewportH = scrollViewHeightRef.current;
+    const y =
+      viewportH > 0
+        ? Math.max(0, suggestionsBottom - viewportH + 24)
+        : Math.max(0, suggestionsTop - 16);
+    scrollViewRef.current?.scrollTo({
+      y,
+      animated: !reduceMotion,
+    });
+  }, [reduceMotion]);
 
   const scrollToResults = useCallback(() => {
     const targetY =
@@ -332,11 +365,26 @@ export default function OnboardingDarkSteps({
   }, [scrollToResults]);
 
   useEffect(() => {
+    if (step !== 3 && gradeAdvanceTimerRef.current) {
+      clearTimeout(gradeAdvanceTimerRef.current);
+      gradeAdvanceTimerRef.current = null;
+    }
+    return () => {
+      if (gradeAdvanceTimerRef.current) {
+        clearTimeout(gradeAdvanceTimerRef.current);
+        gradeAdvanceTimerRef.current = null;
+      }
+    };
+  }, [step]);
+
+  useEffect(() => {
     if (step !== 4) {
       if (activeAbortRef.current) {
         activeAbortRef.current.abort();
         activeAbortRef.current = null;
       }
+      locRequestIdRef.current += 1;
+      setLocating(false);
       setZipLoading(false);
       return;
     }
@@ -363,52 +411,83 @@ export default function OnboardingDarkSteps({
     onChangeSchools([schoolName, ...selectedSchools.filter((s) => s !== schoolName)]);
   };
 
-  const handleOpenOtherGradeMenu = () => {
-    if (Platform.OS === 'ios') {
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          options: ['8th Grade', 'College', 'Other', 'Cancel'],
-          cancelButtonIndex: 3,
-          title: 'Select Grade or Level',
-        },
-        (index) => {
-          if (index === 0) {
-            hapticSelect();
-            onSelectGrade('8th Grade');
-          } else if (index === 1) {
-            hapticSelect();
-            onSelectGrade('College');
-          } else if (index === 2) {
-            hapticSelect();
-            onSelectGrade('Other');
-          }
-        }
-      );
-    } else {
-      Alert.alert('Select Grade or Level', undefined, [
-        {
-          text: '8th Grade',
-          onPress: () => {
-            hapticSelect();
-            onSelectGrade('8th Grade');
-          },
-        },
-        {
-          text: 'College',
-          onPress: () => {
-            hapticSelect();
-            onSelectGrade('College');
-          },
-        },
-        {
-          text: 'Other',
-          onPress: () => {
-            hapticSelect();
-            onSelectGrade('Other');
-          },
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ]);
+  const handleSelectGradeRow = (option: string) => {
+    hapticSelect();
+    onSelectGrade(option);
+    if (gradeAdvanceTimerRef.current) {
+      clearTimeout(gradeAdvanceTimerRef.current);
+    }
+    gradeAdvanceTimerRef.current = setTimeout(() => {
+      gradeAdvanceTimerRef.current = null;
+      if (stepRef.current === 3) {
+        onNext();
+      }
+    }, 300);
+  };
+
+  const handleHeaderBack = () => {
+    if (gradeAdvanceTimerRef.current) {
+      clearTimeout(gradeAdvanceTimerRef.current);
+      gradeAdvanceTimerRef.current = null;
+    }
+    onBack();
+  };
+
+  const handlePrimaryContinue = () => {
+    if (gradeAdvanceTimerRef.current) {
+      clearTimeout(gradeAdvanceTimerRef.current);
+      gradeAdvanceTimerRef.current = null;
+    }
+    if (step === 5) onFinish();
+    else onNext();
+  };
+
+  const handleUseCurrentLocation = async () => {
+    if (locating) return;
+    hapticSelect();
+    setLocationError(false);
+    setLocating(true);
+    const myLocReqId = ++locRequestIdRef.current;
+
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (locRequestIdRef.current !== myLocReqId) return;
+      if (status !== 'granted') {
+        setLocationError(true);
+        return;
+      }
+
+      const position = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      });
+      if (locRequestIdRef.current !== myLocReqId) return;
+
+      const geocodes = await Location.reverseGeocodeAsync({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+      });
+      if (locRequestIdRef.current !== myLocReqId) return;
+
+      const rawPostal = geocodes.find((g) => Boolean(g?.postalCode))?.postalCode || '';
+      const matchedZip = rawPostal.match(/\d{5}/)?.[0] || '';
+      if (!matchedZip) {
+        setLocationError(true);
+        return;
+      }
+
+      if (matchedZip === zip) {
+        runZipLookup(matchedZip);
+      } else {
+        setZip(matchedZip);
+      }
+    } catch {
+      if (locRequestIdRef.current === myLocReqId) {
+        setLocationError(true);
+      }
+    } finally {
+      if (locRequestIdRef.current === myLocReqId) {
+        setLocating(false);
+      }
     }
   };
 
@@ -481,13 +560,52 @@ export default function OnboardingDarkSteps({
   };
 
   const cleanUsername = username.trim().toLowerCase();
+  cleanUsernameRef.current = cleanUsername;
   const isUsernameValidFormat = /^[a-z0-9_.]{3,20}$/.test(cleanUsername);
   const isUsernameProfane = cleanUsername.length > 0 && containsObjectionableContent(cleanUsername);
   const nameProfane = name.trim().length > 0 && containsObjectionableContent(name);
 
+  useEffect(() => {
+    if (step !== 2 || usernameStatus !== 'taken') {
+      handledTakenHandleRef.current = null;
+      scrolledTakenHandleRef.current = null;
+      return;
+    }
+    if (isUsernameProfane || cleanUsername.length < 3) return;
+
+    if (handledTakenHandleRef.current !== cleanUsername && cleanUsernameRef.current === cleanUsername) {
+      handledTakenHandleRef.current = cleanUsername;
+      Keyboard.dismiss();
+      AccessibilityInfo.announceForAccessibility('That handle is taken. Suggestions below.');
+    }
+
+    if (
+      !loadingSuggestions &&
+      usernameSuggestions.length > 0 &&
+      scrolledTakenHandleRef.current !== cleanUsername
+    ) {
+      const targetHandle = cleanUsername;
+      const timer = setTimeout(() => {
+        requestAnimationFrame(() => {
+          if (stepRef.current !== 2 || cleanUsernameRef.current !== targetHandle) return;
+          scrolledTakenHandleRef.current = targetHandle;
+          scrollToSuggestions();
+        });
+      }, 90);
+      return () => clearTimeout(timer);
+    }
+  }, [
+    step,
+    usernameStatus,
+    cleanUsername,
+    isUsernameProfane,
+    loadingSuggestions,
+    usernameSuggestions.length,
+    scrollToSuggestions,
+  ]);
+
   const initials = useMemo(() => getNameInitials(name), [name]);
   const avatarInk = useMemo(() => getContrastInkForAvatar(avatarColor), [avatarColor]);
-  const isCustomGrade = Boolean(grade) && !HIGH_SCHOOL_ROWS.flat().some((t) => t.value === grade);
 
   const isTypingStep = step === 1 || step === 2 || step === 4;
   const cardScale = isTypingStep && keyboardVisible ? 0.72 : 1;
@@ -513,7 +631,7 @@ export default function OnboardingDarkSteps({
       <OnboardingDarkHeader
         currentSegment={step}
         totalSegments={8}
-        onBack={onBack}
+        onBack={handleHeaderBack}
         rightActionLabel={step === 5 ? 'Skip' : undefined}
         onRightAction={step === 5 ? onFinish : undefined}
       />
@@ -529,6 +647,9 @@ export default function OnboardingDarkSteps({
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="interactive"
           showsVerticalScrollIndicator={false}
+          onLayout={(e) => {
+            scrollViewHeightRef.current = e.nativeEvent.layout.height;
+          }}
         >
           <Animated.View style={[styles.cardStage, { marginTop: 24, marginBottom: cardToTitleGap }]}>
             <StudentIdCard
@@ -589,13 +710,22 @@ export default function OnboardingDarkSteps({
           )}
 
           {step === 2 && (
-            <View>
+            <View
+              onLayout={(e) => {
+                step2SectionYRef.current = e.nativeEvent.layout.y;
+              }}
+            >
               <Animated.Text style={[styles.promptTitle, { fontSize: titleFontSize, lineHeight: titleLineHeight }]}>
                 Pick your handle.
               </Animated.Text>
               <Text style={styles.promptSubtitle}>This is how classmates find and tag you.</Text>
 
-              <Animated.View style={{ marginTop: subtitleToFieldGap }}>
+              <Animated.View
+                onLayout={(e) => {
+                  step2FieldsWrapYRef.current = e.nativeEvent.layout.y;
+                }}
+                style={{ marginTop: subtitleToFieldGap }}
+              >
                 <View
                   style={[
                     styles.inputShell,
@@ -663,7 +793,15 @@ export default function OnboardingDarkSteps({
 
                 {(usernameStatus === 'taken' || cleanUsername.length === 0) &&
                   (usernameSuggestions.length > 0 || loadingSuggestions) && (
-                    <View style={styles.suggestionsWrap}>
+                    <View
+                      style={styles.suggestionsWrap}
+                      onLayout={(e) => {
+                        suggestionsLayoutRef.current = {
+                          y: e.nativeEvent.layout.y,
+                          height: e.nativeEvent.layout.height,
+                        };
+                      }}
+                    >
                       <Text style={styles.suggestionsLabel}>SUGGESTIONS</Text>
                       {loadingSuggestions && usernameSuggestions.length === 0 ? (
                         <ActivityIndicator size="small" color={ONBOARDING_DARK.muted} style={{ alignSelf: 'flex-start' }} />
@@ -699,58 +837,31 @@ export default function OnboardingDarkSteps({
               </Text>
               <Text style={styles.promptSubtitle}>Sets your Class Of year on your Student ID.</Text>
 
-              <View style={styles.gradeSectionWrap}>
-                {HIGH_SCHOOL_ROWS.map((row, rIdx) => (
-                  <View key={rIdx} style={styles.gradeRow}>
-                    {row.map((tile) => {
-                      const selected = grade === tile.value;
-                      return (
-                        <TouchableOpacity
-                          key={tile.value}
-                          onPress={() => {
-                            hapticSelect();
-                            onSelectGrade(tile.value);
-                          }}
-                          activeOpacity={0.85}
-                          accessibilityRole="radio"
-                          accessibilityState={{ selected }}
-                          accessibilityLabel={`${tile.num} ${tile.label}`}
-                          style={[styles.gradeTile, selected && styles.gradeTileSelected]}
-                        >
-                          {selected && (
-                            <View style={styles.gradeCheckBadge}>
-                              {Platform.OS === 'ios' ? (
-                                <SymbolView name="checkmark" size={14} weight="bold" tintColor={ONBOARDING_DARK.ink} />
-                              ) : (
-                                <Text style={styles.gradeCheckFallback}>✓</Text>
-                              )}
-                            </View>
-                          )}
-                          <Text style={styles.gradeNumeral}>{tile.num}</Text>
-                          <Text style={[styles.gradeLabel, selected && { color: ONBOARDING_DARK.ink }]}>
-                            {tile.label}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                ))}
-
-                <TouchableOpacity
-                  onPress={handleOpenOtherGradeMenu}
-                  activeOpacity={0.8}
-                  accessibilityRole="button"
-                  accessibilityLabel="College or other"
-                  style={[styles.otherGradeRow, isCustomGrade && styles.otherGradeRowSelected]}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.otherGradeTitle}>College or other</Text>
-                    {isCustomGrade && <Text style={styles.otherGradeSelectedValue}>{grade}</Text>}
-                  </View>
-                  {Platform.OS === 'ios' && (
-                    <SymbolView name="chevron.right" size={15} weight="semibold" tintColor={ONBOARDING_DARK.muted} />
-                  )}
-                </TouchableOpacity>
+              <View style={styles.gradeGroupCard}>
+                {GRADE_OPTIONS.map((option, idx) => {
+                  const selected = grade === option;
+                  return (
+                    <React.Fragment key={option}>
+                      {idx > 0 && <View style={styles.gradeRowSeparator} />}
+                      <TouchableOpacity
+                        onPress={() => handleSelectGradeRow(option)}
+                        activeOpacity={0.75}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                        accessibilityLabel={option}
+                        style={styles.gradeListRow}
+                      >
+                        <Text style={styles.gradeListLabel}>{option}</Text>
+                        {selected &&
+                          (Platform.OS === 'ios' ? (
+                            <SymbolView name="checkmark" size={17} weight="semibold" tintColor={BRAND_RED} />
+                          ) : (
+                            <Text style={styles.gradeListCheckFallback}>✓</Text>
+                          ))}
+                      </TouchableOpacity>
+                    </React.Fragment>
+                  );
+                })}
               </View>
             </View>
           )}
@@ -848,7 +959,10 @@ export default function OnboardingDarkSteps({
                     <TextInput
                       ref={zipInputRef}
                       value={zip}
-                      onChangeText={(text) => setZip(text.replace(/[^0-9]/g, '').slice(0, 5))}
+                      onChangeText={(text) => {
+                        setLocationError(false);
+                        setZip(text.replace(/[^0-9]/g, '').slice(0, 5));
+                      }}
                       keyboardType="number-pad"
                       textContentType="postalCode"
                       autoComplete="postal-code"
@@ -862,6 +976,41 @@ export default function OnboardingDarkSteps({
                       accessibilityLabel="School ZIP code"
                     />
                   </Pressable>
+
+                  <Pressable
+                    onPress={handleUseCurrentLocation}
+                    disabled={locating}
+                    style={({ pressed }) => [
+                      styles.useLocationBtn,
+                      pressed && !locating && styles.useLocationBtnPressed,
+                      locating && { opacity: 0.7 },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Use Current Location"
+                    accessibilityState={{ busy: locating, disabled: locating }}
+                  >
+                    {locating ? (
+                      <>
+                        <ActivityIndicator size="small" color={ONBOARDING_DARK.ink} />
+                        <Text style={styles.useLocationText}>Locating…</Text>
+                      </>
+                    ) : (
+                      <>
+                        {Platform.OS === 'ios' ? (
+                          <SymbolView name="location.fill" size={16} tintColor={ONBOARDING_DARK.ink} />
+                        ) : (
+                          <Ionicons name="location" size={16} color={ONBOARDING_DARK.ink} />
+                        )}
+                        <Text style={styles.useLocationText}>Use Current Location</Text>
+                      </>
+                    )}
+                  </Pressable>
+
+                  {locationError && (
+                    <Text style={styles.locationErrorText}>
+                      Couldn't get your location. Enter your zip code instead.
+                    </Text>
+                  )}
                 </View>
 
                 <View
@@ -1116,7 +1265,7 @@ export default function OnboardingDarkSteps({
         <View style={styles.bottomCtaBar}>
           <OnboardingPrimaryButton
             title={step === 5 ? (photoUri ? 'Continue' : 'Skip for Now') : 'Continue'}
-            onPress={step === 5 ? onFinish : onNext}
+            onPress={handlePrimaryContinue}
             disabled={(step < 5 && !canProceed) || isBusy}
             trailingSymbol="arrow.right"
           />
@@ -1230,81 +1379,71 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: ONBOARDING_DARK.ink,
   },
-  gradeSectionWrap: {
-    marginTop: 40,
-    gap: 16,
-  },
-  gradeRow: {
-    flexDirection: 'row',
-    gap: 16,
-  },
-  gradeTile: {
-    flex: 1,
-    minHeight: 128,
-    borderRadius: 22,
+  gradeGroupCard: {
+    marginTop: 32,
+    borderRadius: 12,
     backgroundColor: ONBOARDING_DARK.surface,
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: ONBOARDING_DARK.border,
-    padding: 16,
-    justifyContent: 'space-between',
-    position: 'relative',
+    overflow: 'hidden',
   },
-  gradeTileSelected: {
-    borderColor: ONBOARDING_DARK.ink,
-    backgroundColor: '#241B1B',
-  },
-  gradeCheckBadge: {
-    position: 'absolute',
-    top: 12,
-    right: 12,
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: ONBOARDING_DARK.maroonAccent,
+  gradeListRow: {
+    minHeight: 46,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  gradeRowSeparator: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: ONBOARDING_DARK.border,
+    marginLeft: 16,
+  },
+  gradeListLabel: {
+    fontFamily: fonts.medium,
+    fontSize: 17,
+    color: ONBOARDING_DARK.ink,
+  },
+  gradeListCheckFallback: {
+    color: BRAND_RED,
+    fontSize: 17,
+    fontFamily: fonts.bold,
   },
   gradeCheckFallback: {
     color: ONBOARDING_DARK.ink,
     fontSize: 14,
     fontFamily: fonts.bold,
   },
-  gradeNumeral: {
-    fontFamily: fonts.serif,
-    fontSize: 48,
-    lineHeight: 52,
-    color: ONBOARDING_DARK.ink,
-  },
-  gradeLabel: {
-    fontFamily: fonts.medium,
-    fontSize: 14,
-    color: ONBOARDING_DARK.muted,
-  },
-  otherGradeRow: {
-    minHeight: 56,
-    borderRadius: 18,
-    backgroundColor: ONBOARDING_DARK.surface,
+  useLocationBtn: {
+    width: '100%',
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 250, 245, 0.08)',
     borderWidth: 1,
     borderColor: ONBOARDING_DARK.border,
-    paddingHorizontal: 18,
-    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 12,
+    paddingHorizontal: 16,
   },
-  otherGradeRowSelected: {
-    borderColor: ONBOARDING_DARK.ink,
-    backgroundColor: '#241B1B',
+  useLocationBtnPressed: {
+    backgroundColor: 'rgba(255, 250, 245, 0.14)',
   },
-  otherGradeTitle: {
+  useLocationText: {
     fontFamily: fonts.semiBold,
-    fontSize: 15,
+    fontSize: 17,
     color: ONBOARDING_DARK.ink,
   },
-  otherGradeSelectedValue: {
+  locationErrorText: {
     fontFamily: fonts.medium,
     fontSize: 13,
-    color: ONBOARDING_DARK.green,
+    lineHeight: 18,
+    color: ONBOARDING_DARK.red,
+    textAlign: 'center',
     marginTop: 2,
   },
   selectedSchoolsWrap: {
