@@ -17,7 +17,7 @@
         "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "Citadel uses the camera to scan your notes and take a profile picture.",
         "NSPhotoLibraryUsageDescription": "Citadel uses your photos to add notes and a profile picture.",
-        "NSLocationWhenInUseUsageDescription": "Citadel uses your location to find schools near you."
+        "NSLocationWhenInUseUsageDescription": "Citadel uses your location to fill in your zip code and find schools near you."
       }
     },
     "android": {
@@ -50,7 +50,7 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Citadel uses your location to find schools near you.",
+          "locationWhenInUsePermission": "Citadel uses your location to fill in your zip code and find schools near you.",
           "locationAlwaysAndWhenInUsePermission": false,
           "locationAlwaysPermission": false,
           "motionUsagePermission": false,
