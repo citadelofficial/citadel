@@ -79,6 +79,9 @@ interface Props {
   onScanOpen?: () => void;
   onFilesOpen?: () => void;
   onFriendsOpen?: () => void;
+  aiConsentAt?: string | null;
+  aiOptedOut?: boolean;
+  requireAIConsent?: (featureName?: string) => Promise<boolean>;
 }
 
 interface AskSourceItem {
@@ -302,6 +305,9 @@ export function SearchScreen({
   onScanOpen,
   onFilesOpen,
   onFriendsOpen,
+  aiConsentAt,
+  aiOptedOut = false,
+  requireAIConsent,
 }: Props) {
   const insets = useSafeAreaInsets();
   const { bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
@@ -313,6 +319,7 @@ export function SearchScreen({
   const [remoteSearching, setRemoteSearching] = useState(false);
   const [askLoading, setAskLoading] = useState(false);
   const [askAnswer, setAskAnswer] = useState<AskAnswerState | null>(null);
+  const [askAiOff, setAskAiOff] = useState(false);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const askCacheRef = useRef<Map<string, AskAnswerState | null>>(new Map());
   const askRequestIdRef = useRef(0);
@@ -337,11 +344,30 @@ export function SearchScreen({
     askRequestIdRef.current += 1;
     setAskLoading(false);
     setAskAnswer(null);
+    setAskAiOff(false);
   }, [query]);
 
-  const runAskNotes = async (submittedQuery: string) => {
+  const runAskNotes = async (submittedQuery: string, skipConsentGate = false) => {
     const cleanQuery = submittedQuery.trim();
     if (!cleanQuery || !isQuestionQuery(cleanQuery)) return;
+
+    if (!skipConsentGate && !aiConsentAt) {
+      if (aiOptedOut) {
+        setAskLoading(false);
+        setAskAnswer(null);
+        setAskAiOff(true);
+        return;
+      }
+      const allowed = requireAIConsent ? await requireAIConsent('Ask your notes') : false;
+      if (!allowed) {
+        setAskLoading(false);
+        setAskAnswer(null);
+        setAskAiOff(true);
+        return;
+      }
+    }
+
+    setAskAiOff(false);
 
     const cacheKey = cleanQuery.toLowerCase();
     if (askCacheRef.current.has(cacheKey)) {
@@ -1044,6 +1070,35 @@ export function SearchScreen({
               </View>
             )}
 
+            {!askLoading && askAiOff && (
+              <View style={styles.section}>
+                <View style={styles.askAiOffRow}>
+                  <Ionicons name="sparkles-outline" size={18} color={ACCENT} />
+                  <Text style={styles.askAiOffText}>
+                    Ask your notes uses AI. Turn on AI features in Profile to use it.
+                  </Text>
+                  {requireAIConsent && (
+                    <TouchableOpacity
+                      style={styles.askTurnOnBtn}
+                      hitSlop={{ top: 4, bottom: 4 }}
+                      onPress={() => {
+                        void (async () => {
+                          const ok = await requireAIConsent('Ask your notes');
+                          if (ok) {
+                            await runAskNotes(trimmedQuery, true);
+                          }
+                        })();
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Turn on AI features"
+                    >
+                      <Text style={styles.askTurnOnText}>Turn On</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </View>
+            )}
+
             {!askLoading && askAnswer && (
               <View style={styles.section}>
                 <View style={styles.askCard} accessibilityLabel={askAnswer.answer}>
@@ -1286,7 +1341,7 @@ export function SearchScreen({
               </View>
             )}
 
-            {!hasAnyResults && !remoteSearching && !askLoading && !askAnswer && (
+            {!hasAnyResults && !remoteSearching && !askLoading && !askAnswer && !askAiOff && (
               <View style={styles.emptyCard}>
                 <Ionicons name="search-outline" size={24} color={colors.textTertiary} />
                 <Text style={styles.emptyTitle}>{`No results for "${trimmedQuery}"`}</Text>
@@ -1572,5 +1627,35 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: fonts.bold,
     color: ACCENT,
+  },
+  askAiOffRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 14,
+    borderRadius: 18,
+    backgroundColor: colors.bgPrimary,
+    borderWidth: 1.5,
+    borderColor: colors.warmBorder,
+  },
+  askAiOffText: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: fonts.medium,
+    color: colors.textPrimary,
+    lineHeight: 19,
+  },
+  askTurnOnBtn: {
+    minHeight: 36,
+    paddingHorizontal: 14,
+    borderRadius: 18,
+    backgroundColor: ACCENT,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  askTurnOnText: {
+    fontSize: 13,
+    fontFamily: fonts.bold,
+    color: '#FFFFFF',
   },
 });

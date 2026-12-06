@@ -67,7 +67,7 @@ export function InfoPageScreen({ page, onBack, supportEmail }: Props) {
                             <View style={styles.card}>
                                 <View style={styles.faqItem}>
                                     <Text style={styles.faqQ}>How do I create a class?</Text>
-                                    <Text style={styles.faqA}>Tap the "Create a New Class" card on the home screen. Choose a template, set your block and teacher, and you're good to go!</Text>
+                                    <Text style={styles.faqA}>Tap the "Add a Class" card on the home screen. Search your school to join a class, add from your schedule, or create a new one with a name and block.</Text>
                                 </View>
                                 <View style={styles.separator} />
                                 <View style={styles.faqItem}>
