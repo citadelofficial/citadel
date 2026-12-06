@@ -34,8 +34,8 @@ import {
 } from '../lib/classCodes';
 import { appendUserSchools } from '../lib/schoolUtils';
 import {
-  findMatchingUserSchool,
   normalizeTeacher,
+  resolveScheduleClassSchool,
   teachersMatch,
   titleKey,
   titlesSimilar,
@@ -56,7 +56,7 @@ type SchoolClassRow = {
 };
 
 type AddClassView = 'choice' | 'search' | 'create' | 'code' | 'school' | 'schedule';
-type ScheduleStage = 'idle' | 'ai-off' | 'reading' | 'pick-school' | 'review' | 'error';
+type ScheduleStage = 'idle' | 'ai-off' | 'reading' | 'review' | 'error';
 
 type ScheduleRow = {
   id: string;
@@ -64,6 +64,8 @@ type ScheduleRow = {
   teacher: string;
   block: number | null;
   room: string | null;
+  school: string | null;
+  detectedSchool: string | null;
   selected: boolean;
   status: 'ready' | 'added' | 'failed';
   error?: string;
@@ -73,6 +75,10 @@ type ScheduleRow = {
   choosing: boolean;
   editing: boolean;
 };
+
+type PendingSchoolTarget =
+  | { mode: 'row'; rowId: string }
+  | { mode: 'section'; fromSchool: string | null };
 
 interface Props {
   visible: boolean;
@@ -289,6 +295,10 @@ export function AddClassSheet({
   const viewRef = useRef<AddClassView>('choice');
   const codeOriginRef = useRef<'choice' | 'search'>('choice');
   const schoolPickerReturnRef = useRef<'search' | 'schedule' | null>(null);
+  const pendingSchoolTargetRef = useRef<PendingSchoolTarget | null>(null);
+  const schoolClassCacheRef = useRef<Map<string, SchoolClassRow[]>>(new Map());
+  const schoolClassPromiseRef = useRef<Map<string, Promise<SchoolClassRow[]>>>(new Map());
+  const scheduleRowsRef = useRef<ScheduleRow[]>([]);
   const detentRef = useRef(0);
 
   const userSchools = useMemo(
@@ -327,15 +337,11 @@ export function AddClassSheet({
 
   const [scheduleStage, setScheduleStage] = useState<ScheduleStage>('idle');
   const [scheduleRows, setScheduleRows] = useState<ScheduleRow[]>([]);
+  scheduleRowsRef.current = scheduleRows;
   const [scheduleError, setScheduleError] = useState('');
   const [scheduleProgress, setScheduleProgress] = useState('');
   const [addingSchedule, setAddingSchedule] = useState(false);
   const [addingRowId, setAddingRowId] = useState<string | null>(null);
-  const [scheduleSchool, setScheduleSchool] = useState('');
-  const [scheduleSchoolClasses, setScheduleSchoolClasses] = useState<SchoolClassRow[]>([]);
-  const [loadingScheduleSchoolClasses, setLoadingScheduleSchoolClasses] = useState(false);
-  const [parsedScheduleClasses, setParsedScheduleClasses] = useState<ScheduleClass[]>([]);
-  const [detectedScheduleSchool, setDetectedScheduleSchool] = useState<string | null>(null);
 
   // ── Present / dismiss ─────────────────────────────────────────
   useEffect(() => {
@@ -344,6 +350,9 @@ export function AddClassSheet({
       viewRef.current = 'choice';
       codeOriginRef.current = 'choice';
       schoolPickerReturnRef.current = null;
+      pendingSchoolTargetRef.current = null;
+      schoolClassCacheRef.current.clear();
+      schoolClassPromiseRef.current.clear();
       setSelectedSchool(preferredSchool);
       setQuery('');
       setSchoolClasses([]);
@@ -365,11 +374,6 @@ export function AddClassSheet({
       setScheduleProgress('');
       setAddingSchedule(false);
       setAddingRowId(null);
-      setScheduleSchool('');
-      setScheduleSchoolClasses([]);
-      setLoadingScheduleSchoolClasses(false);
-      setParsedScheduleClasses([]);
-      setDetectedScheduleSchool(null);
       inFlightRef.current = false;
 
       if (!isPresentedRef.current) {
@@ -505,6 +509,7 @@ export function AddClassSheet({
     if (view === 'school') {
       const returnTo = schoolPickerReturnRef.current || 'search';
       schoolPickerReturnRef.current = null;
+      pendingSchoolTargetRef.current = null;
       changeView(returnTo);
       return;
     }
@@ -512,10 +517,7 @@ export function AddClassSheet({
       setScheduleError('');
       setScheduleStage('idle');
       setScheduleRows([]);
-      setScheduleSchool('');
-      setScheduleSchoolClasses([]);
-      setParsedScheduleClasses([]);
-      setDetectedScheduleSchool(null);
+      pendingSchoolTargetRef.current = null;
       changeView('choice');
       return;
     }
@@ -900,29 +902,104 @@ export function AddClassSheet({
     []
   );
 
-  const buildScheduleRows = useCallback(
-    async (parsed: ScheduleClass[], pool: SchoolClassRow[], schoolName: string) => {
-      const rows: ScheduleRow[] = [];
-      for (let index = 0; index < parsed.length; index += 1) {
-        const item = parsed[index];
-        const title = String(item.title || '').trim().slice(0, 80);
-        if (!title) continue;
-        const teacher = String(item.teacher || '').trim().slice(0, 60);
-        const parsedBlock = typeof item.block === 'number' ? item.block : null;
-        const block =
-          parsedBlock !== null && parsedBlock >= 1 && parsedBlock <= 12 ? parsedBlock : null;
+  const loadCachedSchoolClasses = useCallback(
+    async (schoolName: string, forceRefresh = false): Promise<SchoolClassRow[]> => {
+      const clean = schoolName.trim();
+      if (!clean) return [];
+      const key = clean.toLowerCase();
+      if (forceRefresh) {
+        schoolClassCacheRef.current.delete(key);
+        schoolClassPromiseRef.current.delete(key);
+      }
+      const cached = schoolClassCacheRef.current.get(key);
+      if (cached) return cached;
 
-        const resolved = await resolveMatch(title, teacher, block, pool, schoolName);
+      const pending = schoolClassPromiseRef.current.get(key);
+      if (pending) return pending;
+
+      const request = (async () => {
+        try {
+          const rows = await fetchSchoolClassesFor(clean);
+          schoolClassCacheRef.current.set(key, rows);
+          return rows;
+        } catch {
+          return key === selectedSchool.trim().toLowerCase() ? schoolClasses : [];
+        } finally {
+          schoolClassPromiseRef.current.delete(key);
+        }
+      })();
+      schoolClassPromiseRef.current.set(key, request);
+      return request;
+    },
+    [schoolClasses, selectedSchool]
+  );
+
+  const buildScheduleRows = useCallback(
+    async (parsed: ScheduleClass[], topLevelSchool: string | null) => {
+      const staged = parsed
+        .map((item, index) => {
+          const title = String(item.title || '').trim().slice(0, 80);
+          if (!title) return null;
+          const teacher = String(item.teacher || '').trim().slice(0, 60);
+          const parsedBlock = typeof item.block === 'number' ? item.block : null;
+          const block =
+            parsedBlock !== null && parsedBlock >= 1 && parsedBlock <= 12 ? parsedBlock : null;
+          const { resolvedSchool, rawCandidate } = resolveScheduleClassSchool(
+            item.school,
+            topLevelSchool,
+            userSchools
+          );
+          return {
+            id: `schedule-${index}-${Date.now()}`,
+            title,
+            teacher,
+            block,
+            room: item.room ? String(item.room).trim().slice(0, 40) : null,
+            school: resolvedSchool,
+            detectedSchool: resolvedSchool ? null : rawCandidate,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+
+      const uniqueSchools = Array.from(
+        new Set(
+          staged
+            .map((item) => item.school)
+            .filter((item): item is string => Boolean(item))
+        )
+      );
+      await Promise.all(uniqueSchools.map((name) => loadCachedSchoolClasses(name)));
+
+      const rows: ScheduleRow[] = [];
+      for (const item of staged) {
+        if (!item.school) {
+          rows.push({
+            ...item,
+            selected: true,
+            status: 'ready',
+            match: null,
+            candidates: [],
+            ambiguous: false,
+            choosing: false,
+            editing: false,
+          });
+          continue;
+        }
+
+        const pool = schoolClassCacheRef.current.get(item.school.toLowerCase()) || [];
+        const resolved = await resolveMatch(
+          item.title,
+          item.teacher,
+          item.block,
+          pool,
+          item.school
+        );
         const local = resolved.match ? localClassForCode(resolved.match.code) : undefined;
         const alreadyAdded = Boolean(local) || Boolean(resolved.match?.isMember);
-        const canCreate = !resolved.match && block !== null;
+        const canCreate = !resolved.match && item.block !== null;
 
         rows.push({
-          id: `schedule-${index}-${Date.now()}`,
-          title,
-          teacher,
-          block,
-          room: item.room ? String(item.room).trim().slice(0, 40) : null,
+          ...item,
           selected: !alreadyAdded && !resolved.ambiguous && (Boolean(resolved.match) || canCreate),
           status: alreadyAdded ? 'added' : 'ready',
           match: resolved.match,
@@ -934,29 +1011,151 @@ export function AddClassSheet({
       }
       setScheduleRows(rows);
     },
-    [localClassForCode, resolveMatch]
+    [loadCachedSchoolClasses, localClassForCode, resolveMatch, userSchools]
   );
 
-  const resolveScheduleSchoolAndMatch = useCallback(
-    async (targetSchool: string, parsedClasses: ScheduleClass[]) => {
+  const assignSchoolToRows = useCallback(
+    async (rowIds: string[], targetSchool: string, forceRefresh = false) => {
       const cleanSchool = targetSchool.trim();
-      if (!cleanSchool) return;
-      setScheduleSchool(cleanSchool);
-      setLoadingScheduleSchoolClasses(true);
-      setScheduleStage('review');
-      let pool: SchoolClassRow[] = [];
-      try {
-        pool = await fetchSchoolClassesFor(cleanSchool);
-      } catch {
-        pool =
-          cleanSchool.toLowerCase() === selectedSchool.toLowerCase() ? schoolClasses : [];
-      } finally {
-        setLoadingScheduleSchoolClasses(false);
+      if (!cleanSchool || rowIds.length === 0) return;
+      const targetIdSet = new Set(rowIds);
+
+      setScheduleRows((prev) =>
+        prev.map((row) =>
+          targetIdSet.has(row.id)
+            ? {
+                ...row,
+                school: cleanSchool,
+                detectedSchool: null,
+                match: null,
+                candidates: [],
+                ambiguous: false,
+                choosing: false,
+                status: 'ready',
+                error: undefined,
+              }
+            : row
+        )
+      );
+
+      const pool = await loadCachedSchoolClasses(cleanSchool, forceRefresh);
+      const currentRows = scheduleRowsRef.current;
+
+      const resolvedById = new Map<
+        string,
+        {
+          match: SchoolClassRow | null;
+          candidates: SchoolClassRow[];
+          ambiguous: boolean;
+          alreadyAdded: boolean;
+          selected: boolean;
+        }
+      >();
+
+      for (const row of currentRows) {
+        if (!targetIdSet.has(row.id)) continue;
+        const resolved = await resolveMatch(row.title, row.teacher, row.block, pool, cleanSchool);
+        const local = resolved.match ? localClassForCode(resolved.match.code) : undefined;
+        const alreadyAdded = Boolean(local) || Boolean(resolved.match?.isMember);
+        const canCreate = !resolved.match && row.block !== null;
+        resolvedById.set(row.id, {
+          match: resolved.match,
+          candidates: resolved.candidates,
+          ambiguous: resolved.ambiguous,
+          alreadyAdded,
+          selected: !alreadyAdded && !resolved.ambiguous && (Boolean(resolved.match) || canCreate),
+        });
       }
-      setScheduleSchoolClasses(pool);
-      await buildScheduleRows(parsedClasses, pool, cleanSchool);
+
+      setScheduleRows((prev) =>
+        prev.map((row) => {
+          const updated = resolvedById.get(row.id);
+          if (!updated) return row;
+          return {
+            ...row,
+            school: cleanSchool,
+            detectedSchool: null,
+            match: updated.match,
+            candidates: updated.candidates,
+            ambiguous: updated.ambiguous,
+            choosing: false,
+            status: updated.alreadyAdded ? 'added' : 'ready',
+            selected: updated.selected,
+            error: undefined,
+          };
+        })
+      );
     },
-    [buildScheduleRows, schoolClasses, selectedSchool]
+    [loadCachedSchoolClasses, localClassForCode, resolveMatch]
+  );
+
+  const openSchoolPickerForTarget = useCallback(
+    (target: PendingSchoolTarget) => {
+      pendingSchoolTargetRef.current = target;
+      schoolPickerReturnRef.current = 'schedule';
+      changeView('school');
+    },
+    [changeView]
+  );
+
+  const openSchoolChoiceSheet = useCallback(
+    (title: string, target: PendingSchoolTarget, onSelectExisting: (schoolName: string) => void) => {
+      const options = [...userSchools, 'Find another school', 'Cancel'];
+      if (Platform.OS === 'ios') {
+        ActionSheetIOS.showActionSheetWithOptions(
+          {
+            title,
+            options,
+            cancelButtonIndex: options.length - 1,
+          },
+          (index) => {
+            if (index >= 0 && index < userSchools.length) {
+              onSelectExisting(userSchools[index]);
+            } else if (index === userSchools.length) {
+              openSchoolPickerForTarget(target);
+            }
+          }
+        );
+        return;
+      }
+
+      Alert.alert(title, undefined, [
+        ...userSchools.map((item) => ({
+          text: item,
+          onPress: () => onSelectExisting(item),
+        })),
+        { text: 'Find another school', onPress: () => openSchoolPickerForTarget(target) },
+        { text: 'Cancel', style: 'cancel' },
+      ]);
+    },
+    [openSchoolPickerForTarget, userSchools]
+  );
+
+  const promptRowSchool = useCallback(
+    (rowId: string) => {
+      openSchoolChoiceSheet('Choose School', { mode: 'row', rowId }, (picked) => {
+        void assignSchoolToRows([rowId], picked);
+      });
+    },
+    [assignSchoolToRows, openSchoolChoiceSheet]
+  );
+
+  const promptSectionMove = useCallback(
+    (fromSchool: string | null) => {
+      const targetIds = scheduleRowsRef.current
+        .filter((row) => (fromSchool === null ? row.school === null : row.school === fromSchool))
+        .map((row) => row.id);
+      if (targetIds.length === 0) return;
+
+      openSchoolChoiceSheet(
+        'Move all to...',
+        { mode: 'section', fromSchool },
+        (picked) => {
+          void assignSchoolToRows(targetIds, picked);
+        }
+      );
+    },
+    [assignSchoolToRows, openSchoolChoiceSheet]
   );
 
   const captureSchedule = useCallback(
@@ -964,10 +1163,8 @@ export function AddClassSheet({
       setScheduleStage('reading');
       setScheduleError('');
       setScheduleRows([]);
-      setScheduleSchool('');
-      setScheduleSchoolClasses([]);
-      setParsedScheduleClasses([]);
-      setDetectedScheduleSchool(null);
+      schoolClassCacheRef.current.clear();
+      schoolClassPromiseRef.current.clear();
       try {
         let result: ImagePicker.ImagePickerResult;
         if (source === 'camera') {
@@ -1043,23 +1240,14 @@ export function AddClassSheet({
           return;
         }
 
-        setParsedScheduleClasses(parsed.classes);
-        setDetectedScheduleSchool(parsed.school);
-
-        const matchedSchool = findMatchingUserSchool(parsed.school, userSchools);
-        if (matchedSchool) {
-          await resolveScheduleSchoolAndMatch(matchedSchool, parsed.classes);
-        } else if (!parsed.school && userSchools.length === 1) {
-          await resolveScheduleSchoolAndMatch(userSchools[0], parsed.classes);
-        } else {
-          setScheduleStage('pick-school');
-        }
+        await buildScheduleRows(parsed.classes, parsed.school);
+        setScheduleStage('review');
       } catch {
         setScheduleStage('error');
         setScheduleError("Couldn't read that image. Check your connection and try again.");
       }
     },
-    [resolveScheduleSchoolAndMatch, selectedSchool, userSchools]
+    [buildScheduleRows, selectedSchool]
   );
 
   const showScheduleSourceSheet = useCallback(() => {
@@ -1171,17 +1359,25 @@ export function AddClassSheet({
       const row = scheduleRows.find((item) => item.id === rowId);
       if (!row) return;
       updateScheduleRow(rowId, { editing: false });
-      const targetSchool = scheduleSchool || selectedSchool;
-      const pool =
-        scheduleSchoolClasses.length > 0 || scheduleSchool
-          ? scheduleSchoolClasses
-          : schoolClasses;
+      if (!row.school) {
+        updateScheduleRow(rowId, {
+          match: null,
+          candidates: [],
+          ambiguous: false,
+          choosing: false,
+          status: 'ready',
+          error: undefined,
+        });
+        return;
+      }
+
+      const pool = await loadCachedSchoolClasses(row.school);
       const resolved = await resolveMatch(
         row.title,
         row.teacher,
         row.block,
         pool,
-        targetSchool
+        row.school
       );
       const local = resolved.match ? localClassForCode(resolved.match.code) : undefined;
       const alreadyAdded = Boolean(local) || Boolean(resolved.match?.isMember);
@@ -1197,23 +1393,15 @@ export function AddClassSheet({
         error: undefined,
       });
     },
-    [
-      localClassForCode,
-      resolveMatch,
-      scheduleRows,
-      scheduleSchool,
-      scheduleSchoolClasses,
-      schoolClasses,
-      selectedSchool,
-      updateScheduleRow,
-    ]
+    [loadCachedSchoolClasses, localClassForCode, resolveMatch, scheduleRows, updateScheduleRow]
   );
 
   const addScheduleRow = useCallback(
     async (row: ScheduleRow): Promise<boolean> => {
       setAddingRowId(row.id);
-      const targetSchool = scheduleSchool || selectedSchool;
+      const targetSchool = row.school || '';
       try {
+        if (!targetSchool) throw new Error('school_missing');
         if (row.match) {
           const local = localClassForCode(row.match.code);
           if (!local) {
@@ -1248,7 +1436,7 @@ export function AddClassSheet({
             description: `${classTemplateLabel(template)} class`,
             files: [],
             units: buildStarterUnits(template),
-            school: targetSchool || undefined,
+            school: targetSchool,
             teacher: row.teacher.trim() || undefined,
             template,
           };
@@ -1258,14 +1446,17 @@ export function AddClassSheet({
         setScheduleRows((prev) => prev.filter((item) => item.id !== row.id));
         return true;
       } catch (err) {
+        const errCode = (err as Error)?.message;
         const message =
-          (err as Error)?.message === 'choose_first'
-            ? 'Choose a class first.'
-            : (err as Error)?.message === 'block_missing'
-              ? 'Choose a block to create this class.'
-              : (err as Error)?.message === 'title_missing'
-                ? 'Enter a class name first.'
-                : "Couldn't add this class. Tap Retry.";
+          errCode === 'school_missing'
+            ? 'Pick a school first.'
+            : errCode === 'choose_first'
+              ? 'Choose a class first.'
+              : errCode === 'block_missing'
+                ? 'Choose a block to create this class.'
+                : errCode === 'title_missing'
+                  ? 'Enter a class name first.'
+                  : "Couldn't add this class. Tap Retry.";
         setScheduleRows((prev) =>
           prev.map((item) =>
             item.id === row.id
@@ -1278,13 +1469,13 @@ export function AddClassSheet({
         setAddingRowId(null);
       }
     },
-    [localClassForCode, onAddClass, scheduleSchool, selectedSchool, userName]
+    [localClassForCode, onAddClass, userName]
   );
 
   const addSelectedSchedule = useCallback(async () => {
     if (addingSchedule) return;
     const selectedRows = scheduleRows.filter((row) => row.selected && row.status !== 'added');
-    if (selectedRows.length === 0) return;
+    if (selectedRows.length === 0 || selectedRows.some((row) => !row.school)) return;
 
     setAddingSchedule(true);
     let failures = 0;
@@ -1360,6 +1551,32 @@ export function AddClassSheet({
     (row) => row.selected && row.status !== 'added'
   ).length;
 
+  const unresolvedSelectedCount = scheduleRows.filter(
+    (row) => row.selected && row.status !== 'added' && !row.school
+  ).length;
+
+  const scheduleSections = useMemo(() => {
+    const unknownRows: ScheduleRow[] = [];
+    const bySchool = new Map<string, ScheduleRow[]>();
+    for (const row of scheduleRows) {
+      if (!row.school) {
+        unknownRows.push(row);
+        continue;
+      }
+      const existing = bySchool.get(row.school);
+      if (existing) existing.push(row);
+      else bySchool.set(row.school, [row]);
+    }
+    const sections: { title: string; school: string | null; rows: ScheduleRow[] }[] = [];
+    if (unknownRows.length > 0) {
+      sections.push({ title: 'Which school?', school: null, rows: unknownRows });
+    }
+    for (const [schoolName, rows] of bySchool.entries()) {
+      sections.push({ title: schoolName, school: schoolName, rows });
+    }
+    return sections;
+  }, [scheduleRows]);
+
   const createLabel = query.trim()
     ? `Create “${query.trim()}”`
     : 'Create a New Class';
@@ -1370,7 +1587,7 @@ export function AddClassSheet({
   const headerTitle =
     view === 'school'
       ? 'Add a School'
-      : view === 'schedule' && (scheduleStage === 'review' || scheduleStage === 'pick-school')
+      : view === 'schedule' && scheduleStage === 'review'
         ? 'Your Schedule'
         : 'Add a Class';
 
@@ -1912,9 +2129,25 @@ export function AddClassSheet({
             }
             setSelectedSchool(trimmed);
             if (schoolPickerReturnRef.current === 'schedule') {
+              const target = pendingSchoolTargetRef.current;
+              pendingSchoolTargetRef.current = null;
               schoolPickerReturnRef.current = null;
               changeView('schedule');
-              void resolveScheduleSchoolAndMatch(trimmed, parsedScheduleClasses);
+              if (target) {
+                const targetIds =
+                  target.mode === 'row'
+                    ? [target.rowId]
+                    : scheduleRowsRef.current
+                        .filter((row) =>
+                          target.fromSchool === null
+                            ? row.school === null
+                            : row.school === target.fromSchool
+                        )
+                        .map((row) => row.id);
+                if (targetIds.length > 0) {
+                  void assignSchoolToRows(targetIds, trimmed, true);
+                }
+              }
               return;
             }
             schoolPickerReturnRef.current = null;
@@ -1966,13 +2199,17 @@ export function AddClassSheet({
         ? 'Already added'
         : row.status === 'failed'
           ? row.error || "Couldn't add this class. Tap Retry."
-          : row.ambiguous
-            ? 'Choose'
-            : row.match
-              ? memberLabel(row.match.memberCount)
-              : row.block === null
-                ? 'Create new · Choose a block'
-                : 'Create new';
+          : !row.school
+            ? row.detectedSchool
+              ? `Choose a school (${row.detectedSchool})`
+              : 'Choose a school'
+            : row.ambiguous
+              ? 'Choose'
+              : row.match
+                ? memberLabel(row.match.memberCount)
+                : row.block === null
+                  ? 'Create new · Choose a block'
+                  : 'Create new';
 
     return (
       <View key={row.id} style={styles.scheduleRowWrap}>
@@ -2004,36 +2241,72 @@ export function AddClassSheet({
             />
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.scheduleRowBody}
-            onPress={() => updateScheduleRow(row.id, { editing: !row.editing, choosing: false })}
-            accessibilityRole="button"
-            accessibilityLabel={`Edit ${row.title}`}
-          >
-            <Text
-              style={[styles.scheduleTitle, row.status === 'added' && styles.scheduleTitleAdded]}
-              numberOfLines={1}
+          <View style={styles.scheduleRowBodyWrap}>
+            <TouchableOpacity
+              style={styles.scheduleRowBody}
+              onPress={() => updateScheduleRow(row.id, { editing: !row.editing, choosing: false })}
+              accessibilityRole="button"
+              accessibilityLabel={`Edit ${row.title}`}
             >
-              {row.title}
-            </Text>
-            <Text
-              style={[
-                styles.scheduleSub,
-                row.status === 'failed' && styles.scheduleSubError,
-                row.status === 'added' && styles.scheduleSubAdded,
-              ]}
-              numberOfLines={row.status === 'failed' ? 3 : 1}
-            >
-              {subtext}
-            </Text>
-            {row.teacher || row.block ? (
-              <Text style={styles.scheduleMeta} numberOfLines={1}>
-                {[row.teacher, row.block ? `Block ${row.block}` : null, row.room]
-                  .filter(Boolean)
-                  .join(' · ')}
+              <Text
+                style={[styles.scheduleTitle, row.status === 'added' && styles.scheduleTitleAdded]}
+                numberOfLines={1}
+              >
+                {row.title}
               </Text>
-            ) : null}
-          </TouchableOpacity>
+              <Text
+                style={[
+                  styles.scheduleSub,
+                  !row.school && styles.scheduleSubMissingSchool,
+                  row.status === 'failed' && styles.scheduleSubError,
+                  row.status === 'added' && styles.scheduleSubAdded,
+                ]}
+                numberOfLines={row.status === 'failed' ? 3 : 1}
+              >
+                {subtext}
+              </Text>
+              {row.teacher || row.block ? (
+                <Text style={styles.scheduleMeta} numberOfLines={1}>
+                  {[row.teacher, row.block ? `Block ${row.block}` : null, row.room]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </Text>
+              ) : null}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.rowSchoolBtn}
+              onPress={() => {
+                tap();
+                promptRowSchool(row.id);
+              }}
+              disabled={addingSchedule || row.status === 'added'}
+              hitSlop={{ top: 4, bottom: 6, left: 4, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel={
+                row.school
+                  ? `School: ${row.school}. Tap to change`
+                  : `Set school for ${row.title}`
+              }
+            >
+              <Ionicons
+                name="school-outline"
+                size={12}
+                color={row.school ? colors.textSecondary : colors.maroon}
+              />
+              <Text
+                style={[styles.rowSchoolText, !row.school && styles.rowSchoolTextMissing]}
+                numberOfLines={1}
+              >
+                {row.school || 'Set school'}
+              </Text>
+              <Ionicons
+                name="chevron-down"
+                size={11}
+                color={row.school ? colors.textTertiary : colors.maroon}
+              />
+            </TouchableOpacity>
+          </View>
 
           {row.status === 'failed' ? (
             <TouchableOpacity
@@ -2230,65 +2503,6 @@ export function AddClassSheet({
       );
     }
 
-    if (scheduleStage === 'pick-school') {
-      return (
-        <ScrollView
-          ref={formScrollRef}
-          style={styles.list}
-          contentContainerStyle={styles.scheduleList}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-        >
-          <Text style={styles.pickSchoolTitle}>Which school is this schedule for?</Text>
-          {detectedScheduleSchool ? (
-            <Text style={styles.pickSchoolSub}>
-              We spotted “{detectedScheduleSchool}” on your schedule. Choose your school to match classes.
-            </Text>
-          ) : (
-            <Text style={styles.pickSchoolSub}>
-              Choose a school so we can match classes with your classmates.
-            </Text>
-          )}
-
-          {userSchools.map((item) => (
-            <TouchableOpacity
-              key={item}
-              style={styles.pickSchoolRow}
-              onPress={() => {
-                tap();
-                void resolveScheduleSchoolAndMatch(item, parsedScheduleClasses);
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={`Use ${item}`}
-            >
-              <Ionicons name="school-outline" size={19} color={colors.maroon} />
-              <Text style={styles.pickSchoolRowText} numberOfLines={1}>
-                {item}
-              </Text>
-              <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
-            </TouchableOpacity>
-          ))}
-
-          <TouchableOpacity
-            style={styles.pickSchoolRow}
-            onPress={() => {
-              tap();
-              schoolPickerReturnRef.current = 'schedule';
-              changeView('school');
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Find another school"
-          >
-            <Ionicons name="add-circle-outline" size={19} color={colors.maroon} />
-            <Text style={[styles.pickSchoolRowText, { color: colors.maroon }]}>
-              Find another school
-            </Text>
-            <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
-          </TouchableOpacity>
-        </ScrollView>
-      );
-    }
-
     if (scheduleStage !== 'review') {
       return (
         <ScrollView
@@ -2302,6 +2516,9 @@ export function AddClassSheet({
       );
     }
 
+    const canSubmitSchedule =
+      selectedScheduleCount > 0 && unresolvedSelectedCount === 0 && !addingSchedule;
+
     return (
       <>
         <ScrollView
@@ -2312,55 +2529,71 @@ export function AddClassSheet({
           keyboardShouldPersistTaps="handled"
           automaticallyAdjustKeyboardInsets
         >
-          {scheduleSchool ? (
-            <TouchableOpacity
-              style={styles.scheduleSchoolRow}
-              onPress={() => {
-                tap();
-                setScheduleStage('pick-school');
-              }}
-              disabled={addingSchedule}
-              accessibilityRole="button"
-              accessibilityLabel={`School: ${scheduleSchool}. Tap to change school`}
-            >
-              <Ionicons name="school-outline" size={16} color={colors.maroon} />
-              <Text style={styles.scheduleSchoolText} numberOfLines={1}>
-                {scheduleSchool}
-              </Text>
-              <Text style={styles.scheduleSchoolChange}>Change</Text>
-              <Ionicons name="chevron-forward" size={14} color={colors.textTertiary} />
-            </TouchableOpacity>
-          ) : null}
-
-          {loadingScheduleSchoolClasses ? (
-            <View style={styles.loadingRow}>
-              <ActivityIndicator size="small" color={colors.maroon} />
-              <Text style={styles.loadingText}>Matching against {scheduleSchool}…</Text>
+          <Text style={styles.scheduleHint}>Review each class before adding it.</Text>
+          {scheduleRows.length === 0 ? (
+            <View style={styles.inlineNotice}>
+              <Ionicons name="checkmark-circle-outline" size={20} color="#059669" />
+              <Text style={styles.inlineNoticeText}>All of these classes are already on Citadel.</Text>
             </View>
           ) : (
-            <>
-              <Text style={styles.scheduleHint}>Review each class before adding it.</Text>
-              {scheduleRows.length === 0 ? (
-                <View style={styles.inlineNotice}>
-                  <Ionicons name="checkmark-circle-outline" size={20} color="#059669" />
-                  <Text style={styles.inlineNoticeText}>All of these classes are already on Citadel.</Text>
-                </View>
-              ) : (
-                scheduleRows.map(renderScheduleRow)
-              )}
-            </>
+            scheduleSections.map((section) => (
+              <View key={section.school ?? '__unknown__'} style={styles.scheduleSection}>
+                <TouchableOpacity
+                  style={styles.scheduleSectionHeader}
+                  onPress={() => {
+                    tap();
+                    promptSectionMove(section.school);
+                  }}
+                  disabled={addingSchedule}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    section.school
+                      ? `${section.title}. Tap to move all classes to another school`
+                      : 'Which school? Tap to assign a school to all classes here'
+                  }
+                >
+                  <Ionicons
+                    name={section.school ? 'school-outline' : 'help-circle-outline'}
+                    size={16}
+                    color={section.school ? colors.maroon : '#B45309'}
+                  />
+                  <Text
+                    style={[
+                      styles.scheduleSectionTitle,
+                      !section.school && styles.scheduleSectionTitleUnknown,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {section.title}
+                  </Text>
+                  <Text style={styles.scheduleSectionAction}>Move all</Text>
+                  <Ionicons name="chevron-forward" size={14} color={colors.textTertiary} />
+                </TouchableOpacity>
+                {section.rows.map(renderScheduleRow)}
+              </View>
+            ))
           )}
         </ScrollView>
 
         <View style={[styles.footer, !useGlass && styles.footerOpaque]}>
+          {unresolvedSelectedCount > 0 ? (
+            <Text style={styles.footerWarning}>
+              Pick a school for {unresolvedSelectedCount}{' '}
+              {unresolvedSelectedCount === 1 ? 'class' : 'classes'}
+            </Text>
+          ) : null}
           <GlassActionPill
             fullWidth
             label={`Add ${selectedScheduleCount} ${selectedScheduleCount === 1 ? 'Class' : 'Classes'}`}
             busyLabel={scheduleProgress || 'Adding…'}
             onPress={() => void addSelectedSchedule()}
-            disabled={selectedScheduleCount === 0 || addingSchedule || loadingScheduleSchoolClasses}
+            disabled={!canSubmitSchedule}
             busy={addingSchedule}
-            accessibilityLabel={`Add ${selectedScheduleCount} ${selectedScheduleCount === 1 ? 'Class' : 'Classes'}`}
+            accessibilityLabel={
+              unresolvedSelectedCount > 0
+                ? `Pick a school for ${unresolvedSelectedCount} ${unresolvedSelectedCount === 1 ? 'class' : 'classes'}`
+                : `Add ${selectedScheduleCount} ${selectedScheduleCount === 1 ? 'Class' : 'Classes'}`
+            }
             useGlass={useGlass}
             reduceTransparency={reduceTransparency}
           />
@@ -2963,8 +3196,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginLeft: -10,
   },
-  scheduleRowBody: {
+  scheduleRowBodyWrap: {
     flex: 1,
+    gap: 4,
+  },
+  scheduleRowBody: {
     paddingVertical: 2,
   },
   scheduleTitle: {
@@ -2980,6 +3216,9 @@ const styles = StyleSheet.create({
     fontFamily: fonts.medium,
     color: colors.textSecondary,
     marginTop: 2,
+  },
+  scheduleSubMissingSchool: {
+    color: '#B45309',
   },
   scheduleSubError: {
     color: '#dc2626',
@@ -3083,60 +3322,55 @@ const styles = StyleSheet.create({
     fontFamily: fonts.bold,
     color: 'white',
   },
-  pickSchoolTitle: {
-    fontSize: 19,
-    fontFamily: fonts.semiBold,
-    color: colors.textPrimary,
-    marginTop: 6,
-    marginBottom: 6,
-    letterSpacing: -0.3,
+  scheduleSection: {
+    marginTop: 10,
   },
-  pickSchoolSub: {
-    fontSize: 14,
-    fontFamily: fonts.regular,
-    color: colors.textSecondary,
-    lineHeight: 20,
-    marginBottom: 14,
-  },
-  pickSchoolRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    minHeight: 56,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 14,
-    backgroundColor: 'white',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(60, 60, 67, 0.14)',
-    marginBottom: 10,
-  },
-  pickSchoolRowText: {
-    flex: 1,
-    fontSize: 16,
-    fontFamily: fonts.medium,
-    color: colors.textPrimary,
-  },
-  scheduleSchoolRow: {
+  scheduleSectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    minHeight: 44,
+    minHeight: 40,
     paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(60, 60, 67, 0.16)',
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: 'rgba(60, 60, 67, 0.06)',
     marginBottom: 4,
   },
-  scheduleSchoolText: {
+  scheduleSectionTitle: {
     flex: 1,
-    fontSize: 14,
-    fontFamily: fonts.semiBold,
-    color: colors.textPrimary,
-  },
-  scheduleSchoolChange: {
     fontSize: 13,
-    fontFamily: fonts.medium,
+    fontFamily: fonts.bold,
+    color: colors.textPrimary,
+    letterSpacing: -0.1,
+  },
+  scheduleSectionTitleUnknown: {
+    color: '#B45309',
+  },
+  scheduleSectionAction: {
+    fontSize: 12,
+    fontFamily: fonts.semiBold,
     color: colors.maroon,
+  },
+  rowSchoolBtn: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: 'rgba(60, 60, 67, 0.06)',
+    marginTop: 2,
+  },
+  rowSchoolText: {
+    fontSize: 12,
+    fontFamily: fonts.medium,
+    color: colors.textSecondary,
+    maxWidth: 190,
+  },
+  rowSchoolTextMissing: {
+    color: colors.maroon,
+    fontFamily: fonts.semiBold,
   },
   footer: {
     paddingHorizontal: 20,
@@ -3144,6 +3378,13 @@ const styles = StyleSheet.create({
     paddingBottom: 6,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: 'rgba(60, 60, 67, 0.16)',
+  },
+  footerWarning: {
+    textAlign: 'center',
+    fontSize: 12,
+    fontFamily: fonts.semiBold,
+    color: '#B45309',
+    marginBottom: 8,
   },
   footerOpaque: {
     backgroundColor: colors.bgSecondary,

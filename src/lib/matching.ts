@@ -191,3 +191,26 @@ export function findMatchingUserSchool(
   }
   return null;
 }
+
+/**
+ * Resolves a single parsed class's school in priority order:
+ * class.school ?? top-level school ?? (user's sole school when they have 1).
+ * Returns the matched user school, or null if unknown / not on the user's profile.
+ */
+export function resolveScheduleClassSchool(
+  classSchool: string | null | undefined,
+  topLevelSchool: string | null | undefined,
+  userSchools: string[]
+): { resolvedSchool: string | null; rawCandidate: string | null } {
+  const cleanClass = (classSchool || '').trim() || null;
+  const cleanTop = (topLevelSchool || '').trim() || null;
+  const candidate = cleanClass ?? cleanTop ?? (userSchools.length === 1 ? userSchools[0] : null);
+  if (!candidate) {
+    return { resolvedSchool: null, rawCandidate: null };
+  }
+  const matched = findMatchingUserSchool(candidate, userSchools);
+  return {
+    resolvedSchool: matched,
+    rawCandidate: matched || candidate,
+  };
+}

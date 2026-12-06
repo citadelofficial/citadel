@@ -920,6 +920,7 @@ export interface ScheduleClass {
   teacher: string | null;
   block: number | null;
   room: string | null;
+  school?: string | null;
 }
 
 export type ParseScheduleResult =

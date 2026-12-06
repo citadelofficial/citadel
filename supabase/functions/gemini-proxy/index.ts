@@ -74,13 +74,14 @@ function looksLikeImage(base64: string): boolean {
 
 /**
  * Validates a parsed schedule payload.
- * Max 12 classes, title 1-80 chars, teacher up to 60, block integer 1-12 or null.
+ * Max 12 classes, title 1-80 chars, teacher up to 60, block integer 1-12 or null, school up to 100.
  */
 function normalizeScheduleClasses(payload: unknown): {
   title: string;
   teacher: string | null;
   block: number | null;
   room: string | null;
+  school: string | null;
 }[] {
   const rawClasses = (payload as { classes?: unknown })?.classes;
   if (!Array.isArray(rawClasses)) return [];
@@ -90,6 +91,7 @@ function normalizeScheduleClasses(payload: unknown): {
     teacher: string | null;
     block: number | null;
     room: string | null;
+    school: string | null;
   }[] = [];
 
   for (const raw of rawClasses) {
@@ -111,8 +113,9 @@ function normalizeScheduleClasses(payload: unknown): {
     if (block !== null && (block < 1 || block > 12)) block = null;
 
     const room = cleanText(entry.room, 40) || null;
+    const school = cleanText(entry.school, 100) || null;
 
-    classes.push({ title, teacher, block, room });
+    classes.push({ title, teacher, block, room, school });
   }
 
   return classes;
@@ -216,10 +219,11 @@ Deno.serve(async (req) => {
 
 Return ONLY JSON. No markdown, no code fences, no commentary.
 Use exactly this shape:
-{"school":string|null,"classes":[{"title":string,"teacher":string|null,"block":number|null,"room":string|null}]}
+{"school":string|null,"classes":[{"title":string,"teacher":string|null,"block":number|null,"room":string|null,"school":string|null}]}
 
 Rules:
-- school = the school name if printed anywhere on the schedule, otherwise null.
+- school = the primary school name if printed anywhere on the schedule, otherwise null.
+- classes[].school = if the schedule shows which school or campus a class is at (a section header, a location column, a building name, or a different school name next to some periods), put that school or campus name on that class; otherwise null.
 - One entry per class.
 - Skip lunch, homeroom, advisory, study hall, and breaks.
 - Keep course names as printed.
