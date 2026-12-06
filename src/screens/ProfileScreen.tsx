@@ -446,7 +446,8 @@ export function ProfileScreen({
                                                 onDeleteAccountEnd?.();
                                                 hapticError();
                                                 if (res.requiresSignIn) {
-                                                    const msg = res.error || 'Please sign in again to delete your account.';
+                                                    console.log('Account deletion failed:', res.step, res.error);
+const msg = res.step === 'auth' ? 'Please sign in again to delete your account.' : "We couldn't delete your account. Please try again.";
                                                     setDeleteAccountError(msg);
                                                     if (onRequireSignIn) {
                                                         await onRequireSignIn(msg);
