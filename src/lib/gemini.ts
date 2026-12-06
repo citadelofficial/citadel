@@ -923,7 +923,7 @@ export interface ScheduleClass {
 }
 
 export type ParseScheduleResult =
-  | { ok: true; classes: ScheduleClass[] }
+  | { ok: true; school: string | null; classes: ScheduleClass[] }
   | { ok: false; kind: 'ai_disabled' | 'no_classes' | 'too_large' | 'error'; message?: string };
 
 /**
@@ -966,7 +966,11 @@ export async function parseScheduleImage(
     if (data?.error === 'ai_disabled') return { ok: false, kind: 'ai_disabled' };
     if (data?.error === 'no_classes') return { ok: false, kind: 'no_classes' };
     if (Array.isArray(data?.classes)) {
-      return { ok: true, classes: data.classes as ScheduleClass[] };
+      const detectedSchool =
+        typeof data?.school === 'string' && data.school.trim()
+          ? data.school.trim().slice(0, 100)
+          : null;
+      return { ok: true, school: detectedSchool, classes: data.classes as ScheduleClass[] };
     }
     return { ok: false, kind: 'error' };
   } catch {

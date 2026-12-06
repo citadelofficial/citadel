@@ -5,6 +5,7 @@ import {
   Alert,
   Keyboard,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,9 +14,13 @@ import {
   View,
 } from 'react-native';
 import { TrueSheet } from '@lodev09/react-native-true-sheet';
+import { BlurView } from 'expo-blur';
+import { GlassView } from 'expo-glass-effect';
+import { SymbolView } from 'expo-symbols';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
+import { GlassIconButton, canUseLiquidGlass, useReduceTransparency } from './GlassIconButton';
 import { SchoolPicker } from './SchoolPicker';
 import { colors, fonts } from '../theme';
 import type { ClassData, UserData } from '../types';
@@ -28,6 +33,13 @@ import {
   type ExistingClassMatch,
 } from '../lib/classCodes';
 import { appendUserSchools } from '../lib/schoolUtils';
+import {
+  findMatchingUserSchool,
+  normalizeTeacher,
+  teachersMatch,
+  titleKey,
+  titlesSimilar,
+} from '../lib/matching';
 import { buildStarterUnits, classTemplateLabel, pickClassTemplate } from '../lib/classTemplates';
 import { getClassImage } from '../data/classImages';
 import { parseScheduleImage, type ScheduleClass } from '../lib/gemini';
@@ -43,8 +55,8 @@ type SchoolClassRow = {
   isMember: boolean;
 };
 
-type AddClassView = 'search' | 'create' | 'code' | 'school' | 'schedule';
-type ScheduleStage = 'idle' | 'ai-off' | 'reading' | 'review' | 'error';
+type AddClassView = 'choice' | 'search' | 'create' | 'code' | 'school' | 'schedule';
+type ScheduleStage = 'idle' | 'ai-off' | 'reading' | 'pick-school' | 'review' | 'error';
 
 type ScheduleRow = {
   id: string;
@@ -94,24 +106,154 @@ function blockNumber(value: string | number | null | undefined): number | null {
   return match ? Number(match[0]) : null;
 }
 
-/** Lowercase, punctuation-free, collapsed key for class-name matching. */
-function titleKey(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
-
-/** Last name of a teacher, lowercase with punctuation removed. */
-function teacherLastNameKey(value: string): string {
-  const parts = value.trim().split(/\s+/);
-  const last = parts[parts.length - 1] || '';
-  return last.toLowerCase().replace(/[^a-z]/g, '');
-}
-
 function memberLabel(count: number): string {
   if (!count || count < 1) return 'Join';
   return `Join · ${count} ${count === 1 ? 'classmate' : 'classmates'}`;
+}
+
+/**
+ * Queries get_school_classes for one school and parses the normalized class rows.
+ */
+async function fetchSchoolClassesFor(schoolName: string): Promise<SchoolClassRow[]> {
+  const { data, error } = await supabase.rpc('get_school_classes', {
+    p_school: schoolName.trim(),
+  });
+  if (error || !Array.isArray(data)) {
+    throw error ?? new Error('invalid_school_classes');
+  }
+  return (data as any[])
+    .map((row) => ({
+      title: String(row?.title || '').trim(),
+      block: String(row?.block || '').trim(),
+      teacher: String(row?.teacher || '').trim(),
+      code: String(row?.class_code || '').trim(),
+      memberCount: Number(row?.member_count) || 0,
+      isMember: Boolean(row?.is_member),
+    }))
+    .filter((row) => row.title && row.code);
+}
+
+interface GlassActionPillProps {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  busy?: boolean;
+  busyLabel?: string;
+  accessibilityLabel: string;
+  fullWidth?: boolean;
+  useGlass: boolean;
+  reduceTransparency: boolean;
+}
+
+/** Prominent trailing or primary pill CTA rendered with Liquid Glass on iOS 26+. */
+function GlassActionPill({
+  label,
+  onPress,
+  disabled = false,
+  busy = false,
+  busyLabel,
+  accessibilityLabel,
+  fullWidth = false,
+  useGlass,
+  reduceTransparency,
+}: GlassActionPillProps) {
+  const isTinted = !disabled || busy;
+  const isBlocked = disabled || busy;
+  const height = fullWidth ? 50 : 44;
+  const radius = height / 2;
+
+  const content = (
+    <Pressable
+      onPress={() => {
+        if (isBlocked) return;
+        tap();
+        onPress();
+      }}
+      disabled={isBlocked}
+      hitSlop={4}
+      style={({ pressed }) => [
+        styles.pillPressable,
+        fullWidth ? styles.pillPressableFull : styles.pillPressableCompact,
+        { minHeight: height },
+        pressed && !isBlocked && { opacity: 0.8 },
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled: isBlocked, busy }}
+    >
+      {busy ? (
+        <View style={styles.pillBusyRow}>
+          <ActivityIndicator size="small" color="#FFFFFF" />
+          {busyLabel ? <Text style={[styles.glassPillText, styles.glassPillTextActive]}>{busyLabel}</Text> : null}
+        </View>
+      ) : (
+        <Text
+          style={[
+            styles.glassPillText,
+            isTinted ? styles.glassPillTextActive : styles.glassPillTextDisabled,
+          ]}
+          numberOfLines={1}
+        >
+          {label}
+        </Text>
+      )}
+    </Pressable>
+  );
+
+  if (useGlass) {
+    return (
+      <GlassView
+        glassEffectStyle="regular"
+        tintColor={isTinted ? colors.maroon : undefined}
+        isInteractive={!isBlocked}
+        style={[
+          styles.glassPillShell,
+          fullWidth ? styles.glassPillFull : styles.glassPillCompact,
+          { borderRadius: radius, minHeight: height },
+        ]}
+      >
+        {content}
+      </GlassView>
+    );
+  }
+
+  if (!reduceTransparency && Platform.OS === 'ios') {
+    return (
+      <BlurView
+        intensity={70}
+        tint={isTinted ? 'dark' : 'light'}
+        style={[
+          styles.glassPillShell,
+          fullWidth ? styles.glassPillFull : styles.glassPillCompact,
+          {
+            borderRadius: radius,
+            minHeight: height,
+            backgroundColor: isTinted ? 'rgba(115, 10, 10, 0.88)' : 'rgba(255, 255, 255, 0.55)',
+            borderWidth: isTinted ? 0 : StyleSheet.hairlineWidth,
+            borderColor: 'rgba(60, 60, 67, 0.18)',
+          },
+        ]}
+      >
+        {content}
+      </BlurView>
+    );
+  }
+
+  return (
+    <View
+      style={[
+        styles.glassPillShell,
+        fullWidth ? styles.glassPillFull : styles.glassPillCompact,
+        {
+          borderRadius: radius,
+          minHeight: height,
+          backgroundColor: isTinted ? colors.maroon : 'rgba(120, 120, 128, 0.16)',
+        },
+      ]}
+    >
+      {content}
+    </View>
+  );
 }
 
 /**
@@ -134,6 +276,9 @@ export function AddClassSheet({
   onClassCreated,
   initialBlock,
 }: Props) {
+  const reduceTransparency = useReduceTransparency();
+  const useGlass = !reduceTransparency && canUseLiquidGlass();
+
   const sheetRef = useRef<TrueSheet>(null);
   const isPresentedRef = useRef(false);
   const inFlightRef = useRef(false);
@@ -141,7 +286,9 @@ export function AddClassSheet({
   const formScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const searchInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const codeInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
-  const viewRef = useRef<AddClassView>('search');
+  const viewRef = useRef<AddClassView>('choice');
+  const codeOriginRef = useRef<'choice' | 'search'>('choice');
+  const schoolPickerReturnRef = useRef<'search' | 'schedule' | null>(null);
   const detentRef = useRef(0);
 
   const userSchools = useMemo(
@@ -157,7 +304,7 @@ export function AddClassSheet({
     return userSchools[0] || '';
   }, [school, userSchools]);
 
-  const [view, setView] = useState<AddClassView>('search');
+  const [view, setView] = useState<AddClassView>('choice');
   const [selectedSchool, setSelectedSchool] = useState(preferredSchool);
   const [schoolClasses, setSchoolClasses] = useState<SchoolClassRow[]>([]);
   const [loadingClasses, setLoadingClasses] = useState(false);
@@ -184,12 +331,19 @@ export function AddClassSheet({
   const [scheduleProgress, setScheduleProgress] = useState('');
   const [addingSchedule, setAddingSchedule] = useState(false);
   const [addingRowId, setAddingRowId] = useState<string | null>(null);
+  const [scheduleSchool, setScheduleSchool] = useState('');
+  const [scheduleSchoolClasses, setScheduleSchoolClasses] = useState<SchoolClassRow[]>([]);
+  const [loadingScheduleSchoolClasses, setLoadingScheduleSchoolClasses] = useState(false);
+  const [parsedScheduleClasses, setParsedScheduleClasses] = useState<ScheduleClass[]>([]);
+  const [detectedScheduleSchool, setDetectedScheduleSchool] = useState<string | null>(null);
 
   // ── Present / dismiss ─────────────────────────────────────────
   useEffect(() => {
     if (visible) {
-      setView('search');
-      viewRef.current = 'search';
+      setView('choice');
+      viewRef.current = 'choice';
+      codeOriginRef.current = 'choice';
+      schoolPickerReturnRef.current = null;
       setSelectedSchool(preferredSchool);
       setQuery('');
       setSchoolClasses([]);
@@ -211,6 +365,11 @@ export function AddClassSheet({
       setScheduleProgress('');
       setAddingSchedule(false);
       setAddingRowId(null);
+      setScheduleSchool('');
+      setScheduleSchoolClasses([]);
+      setLoadingScheduleSchoolClasses(false);
+      setParsedScheduleClasses([]);
+      setDetectedScheduleSchool(null);
       inFlightRef.current = false;
 
       if (!isPresentedRef.current) {
@@ -246,9 +405,8 @@ export function AddClassSheet({
     (next: AddClassView) => {
       viewRef.current = next;
       setView(next);
-      // The find view is always medium. A keyboard that is still dismissing
-      // will be handled by the keyboard listener.
-      resizeSheet(next === 'search' ? 0 : 1);
+      // Choice and find views open at medium detent; keyboard grows the sheet.
+      resizeSheet(next === 'choice' || next === 'search' ? 0 : 1);
     },
     [resizeSheet]
   );
@@ -261,7 +419,7 @@ export function AddClassSheet({
       resizeSheet(1);
     });
     const hideSub = Keyboard.addListener(hideEvent, () => {
-      if (viewRef.current === 'search') resizeSheet(0);
+      if (viewRef.current === 'choice' || viewRef.current === 'search') resizeSheet(0);
     });
     return () => {
       showSub.remove();
@@ -288,37 +446,9 @@ export function AddClassSheet({
     setLoadingClasses(true);
     (async () => {
       try {
-        const { data, error } = await supabase.rpc('get_school_classes', {
-          p_school: schoolName.trim(),
-        });
-        if (__DEV__) {
-          console.log('[AddClassSheet] get_school_classes', {
-            school: schoolName,
-            count: Array.isArray(data) ? data.length : 0,
-            error: error?.message ?? null,
-            first: Array.isArray(data) ? data[0] : null,
-          });
-        }
+        const rows = await fetchSchoolClassesFor(schoolName);
         if (cancelled) return;
-        if (error || !Array.isArray(data)) {
-          setSchoolClasses([]);
-          setClassesError("Couldn't load classes for this school. Check your connection and try again.");
-          return;
-        }
-        const rows: SchoolClassRow[] = (data as any[])
-          .map((row) => ({
-            title: String(row?.title || '').trim(),
-            block: String(row?.block || '').trim(),
-            teacher: String(row?.teacher || '').trim(),
-            code: String(row?.class_code || '').trim(),
-            memberCount: Number(row?.member_count) || 0,
-            isMember: Boolean(row?.is_member),
-          }))
-          .filter((row) => row.title && row.code);
         setSchoolClasses(rows);
-        if (rows.length === 0 && data.length > 0) {
-          setClassesError("Couldn't read this school's class list. Tap Retry.");
-        }
       } catch {
         if (!cancelled) {
           setSchoolClasses([]);
@@ -359,6 +489,39 @@ export function AddClassSheet({
     setScheduleStage('idle');
     setScheduleRows([]);
   }, [changeView]);
+
+  const handleBack = useCallback(() => {
+    if (addingSchedule) return;
+    Keyboard.dismiss();
+    if (view === 'create') {
+      goBackToSearch();
+      return;
+    }
+    if (view === 'code') {
+      setJoinError('');
+      changeView(codeOriginRef.current);
+      return;
+    }
+    if (view === 'school') {
+      const returnTo = schoolPickerReturnRef.current || 'search';
+      schoolPickerReturnRef.current = null;
+      changeView(returnTo);
+      return;
+    }
+    if (view === 'schedule') {
+      setScheduleError('');
+      setScheduleStage('idle');
+      setScheduleRows([]);
+      setScheduleSchool('');
+      setScheduleSchoolClasses([]);
+      setParsedScheduleClasses([]);
+      setDetectedScheduleSchool(null);
+      changeView('choice');
+      return;
+    }
+    setJoinError('');
+    changeView('choice');
+  }, [addingSchedule, changeView, goBackToSearch, view]);
 
   // ── Joining ───────────────────────────────────────────────────
   const addJoinedClass = useCallback(
@@ -561,15 +724,45 @@ export function AddClassSheet({
     setCreateBusy('checking');
     try {
       const teacher = createTeacher.trim();
-      if (teacher) {
+      const wantedBlock = blockNumber(createBlock);
+      if (teacher && normalizeTeacher(teacher).last) {
+        let pool = schoolClasses;
+        if (pool.length === 0 && selectedSchool) {
+          try {
+            pool = await fetchSchoolClassesFor(selectedSchool);
+          } catch {
+            pool = [];
+          }
+        }
+        const localDup = pool.find(
+          (row) =>
+            blockNumber(row.block) === wantedBlock &&
+            teachersMatch(teacher, row.teacher) &&
+            titlesSimilar(createName, row.title)
+        );
+        if (localDup) {
+          setDuplicateMatch({
+            class_code: localDup.code,
+            title: localDup.title,
+            block: localDup.block,
+            teacher: localDup.teacher,
+            school: selectedSchool,
+          });
+          setCreateBusy(null);
+          return;
+        }
+
         let matches: ExistingClassMatch[] = [];
         try {
           matches = await findExistingClasses(selectedSchool, createName.trim(), teacher);
         } catch {
           matches = [];
         }
-        const wantedBlock = blockNumber(createBlock);
-        const sameBlock = matches.find((match) => blockNumber(match.block) === wantedBlock);
+        const sameBlock = matches.find(
+          (match) =>
+            blockNumber(match.block) === wantedBlock &&
+            teachersMatch(teacher, match.teacher || '')
+        );
         if (sameBlock) {
           setDuplicateMatch(sameBlock);
           setCreateBusy(null);
@@ -588,7 +781,7 @@ export function AddClassSheet({
       inFlightRef.current = false;
       setCreateBusy(null);
     }
-  }, [createBlock, createClass, createName, createTeacher, selectedSchool]);
+  }, [createBlock, createClass, createName, createTeacher, schoolClasses, selectedSchool]);
 
   const handleCreateAnyway = useCallback(async () => {
     if (inFlightRef.current || !createName.trim() || !createBlock) return;
@@ -630,48 +823,66 @@ export function AddClassSheet({
     async (
       title: string,
       teacher: string,
-      block: number | null
+      block: number | null,
+      pool: SchoolClassRow[],
+      schoolName: string
     ): Promise<{ candidates: SchoolClassRow[]; match: SchoolClassRow | null; ambiguous: boolean }> => {
       const key = titleKey(title);
       if (!key) return { candidates: [], match: null, ambiguous: false };
 
-      let candidates = schoolClasses.filter((row) => titleKey(row.title) === key);
+      const hasTeacher = Boolean(normalizeTeacher(teacher).last);
+      let candidates: SchoolClassRow[];
 
-      // When the schedule names a teacher, only a class with that teacher's
-      // last name is a safe match. Never fall back to title-only here: that
-      // would join a class taught by someone else.
-      const lastName = teacher ? teacherLastNameKey(teacher) : '';
-      if (lastName) {
-        candidates = candidates.filter((row) =>
-          teacherLastNameKey(row.teacher).includes(lastName)
+      if (hasTeacher) {
+        // Teacher + (matching block OR similar title) avoids rejecting
+        // reordered or AP-prefixed titles taught by the same teacher.
+        candidates = pool.filter(
+          (row) =>
+            teachersMatch(teacher, row.teacher) &&
+            ((block !== null && blockNumber(row.block) === block) ||
+              titlesSimilar(title, row.title))
         );
-      }
 
-      if (teacher) {
-        try {
-          const rpcMatches = await findExistingClasses(selectedSchool, title, teacher);
-          for (const item of rpcMatches) {
-            const code = (item.class_code || '').trim();
-            if (!code) continue;
-            if (candidates.some((row) => normalizeClassCode(row.code) === normalizeClassCode(code))) {
-              continue;
+        if (candidates.length === 0 && schoolName) {
+          try {
+            const rpcMatches = await findExistingClasses(schoolName, title, teacher);
+            for (const item of rpcMatches) {
+              const code = (item.class_code || '').trim();
+              if (!code) continue;
+              const itemTeacher = (item.teacher || '').trim();
+              const itemTitle = (item.title || title).trim();
+              if (
+                !teachersMatch(teacher, itemTeacher) ||
+                !((block !== null && blockNumber(item.block) === block) || titlesSimilar(title, itemTitle))
+              ) {
+                continue;
+              }
+              if (candidates.some((row) => normalizeClassCode(row.code) === normalizeClassCode(code))) {
+                continue;
+              }
+              const count = await getClassMemberCount(code);
+              candidates = [
+                ...candidates,
+                {
+                  title: itemTitle,
+                  block: (item.block || '').trim(),
+                  teacher: itemTeacher || teacher,
+                  code,
+                  memberCount: count ?? 1,
+                  isMember: false,
+                },
+              ];
             }
-            const count = await getClassMemberCount(code);
-            candidates = [
-              ...candidates,
-              {
-                title: (item.title || title).trim(),
-                block: (item.block || '').trim(),
-                teacher: (item.teacher || teacher).trim(),
-                code,
-                memberCount: count ?? 1,
-                isMember: false,
-              },
-            ];
+          } catch {
+            // Keep the local matches when the RPC is unavailable.
           }
-        } catch {
-          // Keep the local matches when the RPC is unavailable.
         }
+      } else if (block !== null) {
+        candidates = pool.filter(
+          (row) => titlesSimilar(title, row.title) && blockNumber(row.block) === block
+        );
+      } else {
+        candidates = pool.filter((row) => titleKey(row.title) === key);
       }
 
       if (candidates.length === 1) {
@@ -679,18 +890,18 @@ export function AddClassSheet({
       }
       if (candidates.length > 1) {
         if (block !== null) {
-          const sameBlock = candidates.find((row) => blockNumber(row.block) === block);
-          if (sameBlock) return { candidates, match: sameBlock, ambiguous: false };
+          const sameBlock = candidates.filter((row) => blockNumber(row.block) === block);
+          if (sameBlock.length === 1) return { candidates, match: sameBlock[0], ambiguous: false };
         }
         return { candidates, match: null, ambiguous: true };
       }
       return { candidates: [], match: null, ambiguous: false };
     },
-    [schoolClasses, selectedSchool]
+    []
   );
 
   const buildScheduleRows = useCallback(
-    async (parsed: ScheduleClass[]) => {
+    async (parsed: ScheduleClass[], pool: SchoolClassRow[], schoolName: string) => {
       const rows: ScheduleRow[] = [];
       for (let index = 0; index < parsed.length; index += 1) {
         const item = parsed[index];
@@ -701,7 +912,7 @@ export function AddClassSheet({
         const block =
           parsedBlock !== null && parsedBlock >= 1 && parsedBlock <= 12 ? parsedBlock : null;
 
-        const resolved = await resolveMatch(title, teacher, block);
+        const resolved = await resolveMatch(title, teacher, block, pool, schoolName);
         const local = resolved.match ? localClassForCode(resolved.match.code) : undefined;
         const alreadyAdded = Boolean(local) || Boolean(resolved.match?.isMember);
         const canCreate = !resolved.match && block !== null;
@@ -726,11 +937,37 @@ export function AddClassSheet({
     [localClassForCode, resolveMatch]
   );
 
+  const resolveScheduleSchoolAndMatch = useCallback(
+    async (targetSchool: string, parsedClasses: ScheduleClass[]) => {
+      const cleanSchool = targetSchool.trim();
+      if (!cleanSchool) return;
+      setScheduleSchool(cleanSchool);
+      setLoadingScheduleSchoolClasses(true);
+      setScheduleStage('review');
+      let pool: SchoolClassRow[] = [];
+      try {
+        pool = await fetchSchoolClassesFor(cleanSchool);
+      } catch {
+        pool =
+          cleanSchool.toLowerCase() === selectedSchool.toLowerCase() ? schoolClasses : [];
+      } finally {
+        setLoadingScheduleSchoolClasses(false);
+      }
+      setScheduleSchoolClasses(pool);
+      await buildScheduleRows(parsedClasses, pool, cleanSchool);
+    },
+    [buildScheduleRows, schoolClasses, selectedSchool]
+  );
+
   const captureSchedule = useCallback(
     async (source: 'camera' | 'library') => {
       setScheduleStage('reading');
       setScheduleError('');
       setScheduleRows([]);
+      setScheduleSchool('');
+      setScheduleSchoolClasses([]);
+      setParsedScheduleClasses([]);
+      setDetectedScheduleSchool(null);
       try {
         let result: ImagePicker.ImagePickerResult;
         if (source === 'camera') {
@@ -806,14 +1043,23 @@ export function AddClassSheet({
           return;
         }
 
-        await buildScheduleRows(parsed.classes);
-        setScheduleStage('review');
+        setParsedScheduleClasses(parsed.classes);
+        setDetectedScheduleSchool(parsed.school);
+
+        const matchedSchool = findMatchingUserSchool(parsed.school, userSchools);
+        if (matchedSchool) {
+          await resolveScheduleSchoolAndMatch(matchedSchool, parsed.classes);
+        } else if (!parsed.school && userSchools.length === 1) {
+          await resolveScheduleSchoolAndMatch(userSchools[0], parsed.classes);
+        } else {
+          setScheduleStage('pick-school');
+        }
       } catch {
         setScheduleStage('error');
         setScheduleError("Couldn't read that image. Check your connection and try again.");
       }
     },
-    [buildScheduleRows, selectedSchool]
+    [resolveScheduleSchoolAndMatch, selectedSchool, userSchools]
   );
 
   const showScheduleSourceSheet = useCallback(() => {
@@ -925,7 +1171,18 @@ export function AddClassSheet({
       const row = scheduleRows.find((item) => item.id === rowId);
       if (!row) return;
       updateScheduleRow(rowId, { editing: false });
-      const resolved = await resolveMatch(row.title, row.teacher, row.block);
+      const targetSchool = scheduleSchool || selectedSchool;
+      const pool =
+        scheduleSchoolClasses.length > 0 || scheduleSchool
+          ? scheduleSchoolClasses
+          : schoolClasses;
+      const resolved = await resolveMatch(
+        row.title,
+        row.teacher,
+        row.block,
+        pool,
+        targetSchool
+      );
       const local = resolved.match ? localClassForCode(resolved.match.code) : undefined;
       const alreadyAdded = Boolean(local) || Boolean(resolved.match?.isMember);
       updateScheduleRow(rowId, {
@@ -940,12 +1197,22 @@ export function AddClassSheet({
         error: undefined,
       });
     },
-    [localClassForCode, resolveMatch, scheduleRows, updateScheduleRow]
+    [
+      localClassForCode,
+      resolveMatch,
+      scheduleRows,
+      scheduleSchool,
+      scheduleSchoolClasses,
+      schoolClasses,
+      selectedSchool,
+      updateScheduleRow,
+    ]
   );
 
   const addScheduleRow = useCallback(
     async (row: ScheduleRow): Promise<boolean> => {
       setAddingRowId(row.id);
+      const targetSchool = scheduleSchool || selectedSchool;
       try {
         if (row.match) {
           const local = localClassForCode(row.match.code);
@@ -964,7 +1231,7 @@ export function AddClassSheet({
             title,
             block,
             teacher: row.teacher.trim(),
-            school: selectedSchool,
+            school: targetSchool,
           });
           if (!claimedCode) throw new Error('create_failed');
           const template = pickClassTemplate(title);
@@ -981,7 +1248,7 @@ export function AddClassSheet({
             description: `${classTemplateLabel(template)} class`,
             files: [],
             units: buildStarterUnits(template),
-            school: selectedSchool || undefined,
+            school: targetSchool || undefined,
             teacher: row.teacher.trim() || undefined,
             template,
           };
@@ -1011,7 +1278,7 @@ export function AddClassSheet({
         setAddingRowId(null);
       }
     },
-    [localClassForCode, onAddClass, selectedSchool, userName]
+    [localClassForCode, onAddClass, scheduleSchool, selectedSchool, userName]
   );
 
   const addSelectedSchedule = useCallback(async () => {
@@ -1103,67 +1370,155 @@ export function AddClassSheet({
   const headerTitle =
     view === 'school'
       ? 'Add a School'
-      : view === 'schedule' && scheduleStage === 'review'
+      : view === 'schedule' && (scheduleStage === 'review' || scheduleStage === 'pick-school')
         ? 'Your Schedule'
         : 'Add a Class';
 
   const renderHeader = () => {
-    const isRoot = view === 'search';
+    const isRoot = view === 'choice';
     return (
       <View style={styles.headerRow}>
-        <TouchableOpacity
-          onPress={isRoot ? onClose : goBackToSearch}
-          disabled={addingSchedule}
-          style={[styles.sideBtn, addingSchedule && { opacity: 0.5 }]}
-          hitSlop={10}
-          accessibilityRole="button"
-          accessibilityLabel={isRoot ? 'Cancel' : 'Back'}
+        <View
+          style={addingSchedule && !isRoot ? { opacity: 0.5 } : undefined}
+          pointerEvents={addingSchedule && !isRoot ? 'none' : 'auto'}
         >
-          <Text style={styles.sideBtnText}>{isRoot ? 'Cancel' : 'Back'}</Text>
-        </TouchableOpacity>
+          {isRoot ? (
+            <GlassIconButton
+              icon="close"
+              sfSymbol="xmark"
+              onPress={onClose}
+              accessibilityLabel="Cancel"
+              size={44}
+            />
+          ) : (
+            <GlassIconButton
+              icon="chevron-back"
+              sfSymbol="chevron.left"
+              onPress={handleBack}
+              accessibilityLabel="Back"
+              size={44}
+            />
+          )}
+        </View>
 
-        <Text style={styles.headerTitle} numberOfLines={1}>
-          {headerTitle}
-        </Text>
+        <View style={styles.headerTitleWrap} pointerEvents="none">
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            {headerTitle}
+          </Text>
+        </View>
 
         {view === 'create' ? (
-          <TouchableOpacity
-            onPress={handleCreate}
+          <GlassActionPill
+            label="Create"
+            onPress={() => void handleCreate()}
             disabled={!canCreate}
-            style={[styles.headerPill, !canCreate && styles.headerPillDisabled]}
-            hitSlop={8}
-            accessibilityRole="button"
+            busy={createBusy !== null}
             accessibilityLabel="Create class"
-            accessibilityState={{ disabled: !canCreate, busy: createBusy !== null }}
-          >
-            {createBusy ? (
-              <ActivityIndicator size="small" color="white" />
-            ) : (
-              <Text style={styles.headerPillText}>Create</Text>
-            )}
-          </TouchableOpacity>
+            useGlass={useGlass}
+            reduceTransparency={reduceTransparency}
+          />
         ) : view === 'code' ? (
-          <TouchableOpacity
-            onPress={submitCode}
+          <GlassActionPill
+            label="Join"
+            onPress={() => void submitCode()}
             disabled={!codeIsReady || codeBusy}
-            style={[styles.headerPill, (!codeIsReady || codeBusy) && styles.headerPillDisabled]}
-            hitSlop={8}
-            accessibilityRole="button"
+            busy={codeBusy}
             accessibilityLabel="Join class"
-            accessibilityState={{ disabled: !codeIsReady || codeBusy, busy: codeBusy }}
-          >
-            {codeBusy ? (
-              <ActivityIndicator size="small" color="white" />
-            ) : (
-              <Text style={styles.headerPillText}>Join</Text>
-            )}
-          </TouchableOpacity>
+            useGlass={useGlass}
+            reduceTransparency={reduceTransparency}
+          />
         ) : (
           <View style={styles.sideBtnRight} />
         )}
       </View>
     );
   };
+
+  // ── Choice view ───────────────────────────────────────────────
+  const renderChoice = () => (
+    <ScrollView
+      ref={formScrollRef}
+      style={styles.list}
+      contentContainerStyle={styles.choiceContent}
+      showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+    >
+      <Pressable
+        onPress={() => {
+          tap();
+          void beginSchedule();
+        }}
+        style={({ pressed }) => [
+          styles.choiceCard,
+          useGlass && styles.choiceCardGlassSurface,
+          pressed && styles.choiceCardPressed,
+        ]}
+        accessibilityRole="button"
+        accessibilityLabel="Scan Your Schedule. Snap or pick a screenshot and we'll add every class."
+      >
+        <View style={styles.choiceIconWrap}>
+          <SymbolView
+            name="camera.viewfinder"
+            size={24}
+            tintColor={colors.maroon}
+            fallback={<Ionicons name="camera-outline" size={24} color={colors.maroon} />}
+          />
+        </View>
+        <View style={styles.choiceTextWrap}>
+          <Text style={styles.choiceTitle}>Scan Your Schedule</Text>
+          <Text style={styles.choiceSub} numberOfLines={2}>
+            Snap or pick a screenshot and we'll add every class.
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
+      </Pressable>
+
+      <Pressable
+        onPress={() => {
+          tap();
+          goBackToSearch();
+        }}
+        style={({ pressed }) => [
+          styles.choiceCard,
+          useGlass && styles.choiceCardGlassSurface,
+          pressed && styles.choiceCardPressed,
+        ]}
+        accessibilityRole="button"
+        accessibilityLabel="Add Manually. Search your school's classes or create one."
+      >
+        <View style={styles.choiceIconWrap}>
+          <SymbolView
+            name="plus.magnifyingglass"
+            size={24}
+            tintColor={colors.maroon}
+            fallback={<Ionicons name="search" size={24} color={colors.maroon} />}
+          />
+        </View>
+        <View style={styles.choiceTextWrap}>
+          <Text style={styles.choiceTitle}>Add Manually</Text>
+          <Text style={styles.choiceSub} numberOfLines={2}>
+            Search your school's classes or create one.
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
+      </Pressable>
+
+      <TouchableOpacity
+        style={styles.codeButton}
+        onPress={() => {
+          tap();
+          codeOriginRef.current = 'choice';
+          changeView('code');
+          setJoinError('');
+          setTimeout(() => codeInputRef.current?.focus(), 260);
+        }}
+        accessibilityRole="button"
+        accessibilityLabel="Join with a Code"
+      >
+        <Text style={styles.codeButtonText}>Join with a Code</Text>
+      </TouchableOpacity>
+    </ScrollView>
+  );
 
   // ── Search view ───────────────────────────────────────────────
   const renderSearch = () => (
@@ -1209,7 +1564,6 @@ export function AddClassSheet({
           onChangeText={setQuery}
           placeholder={selectedSchool ? `Search classes at ${selectedSchool}` : 'Search classes'}
           placeholderTextColor={colors.textTertiary}
-          autoFocus
           autoCapitalize="none"
           autoCorrect={false}
           returnKeyType="search"
@@ -1238,7 +1592,10 @@ export function AddClassSheet({
         {userSchools.length === 0 && (
           <TouchableOpacity
             style={styles.joinSchoolRow}
-            onPress={() => changeView('school')}
+            onPress={() => {
+              schoolPickerReturnRef.current = 'search';
+              changeView('school');
+            }}
             accessibilityRole="button"
             accessibilityLabel="Join a school to see its classes"
           >
@@ -1336,19 +1693,6 @@ export function AddClassSheet({
 
         <TouchableOpacity
           style={styles.actionRow}
-          onPress={() => void beginSchedule()}
-          accessibilityRole="button"
-          accessibilityLabel="Add from Schedule"
-        >
-          <View style={styles.actionIcon}>
-            <Ionicons name="camera-outline" size={19} color={colors.maroon} />
-          </View>
-          <Text style={styles.actionText}>Add from Schedule</Text>
-          <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.actionRow}
           onPress={() => openCreate(query)}
           accessibilityRole="button"
           accessibilityLabel={createLabel}
@@ -1365,6 +1709,7 @@ export function AddClassSheet({
         <TouchableOpacity
           style={styles.codeButton}
           onPress={() => {
+            codeOriginRef.current = 'search';
             changeView('code');
             setJoinError('');
             setTimeout(() => codeInputRef.current?.focus(), 260);
@@ -1566,6 +1911,13 @@ export function AddClassSheet({
               });
             }
             setSelectedSchool(trimmed);
+            if (schoolPickerReturnRef.current === 'schedule') {
+              schoolPickerReturnRef.current = null;
+              changeView('schedule');
+              void resolveScheduleSchoolAndMatch(trimmed, parsedScheduleClasses);
+              return;
+            }
+            schoolPickerReturnRef.current = null;
             changeView('search');
           })();
         }}
@@ -1878,6 +2230,65 @@ export function AddClassSheet({
       );
     }
 
+    if (scheduleStage === 'pick-school') {
+      return (
+        <ScrollView
+          ref={formScrollRef}
+          style={styles.list}
+          contentContainerStyle={styles.scheduleList}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <Text style={styles.pickSchoolTitle}>Which school is this schedule for?</Text>
+          {detectedScheduleSchool ? (
+            <Text style={styles.pickSchoolSub}>
+              We spotted “{detectedScheduleSchool}” on your schedule. Choose your school to match classes.
+            </Text>
+          ) : (
+            <Text style={styles.pickSchoolSub}>
+              Choose a school so we can match classes with your classmates.
+            </Text>
+          )}
+
+          {userSchools.map((item) => (
+            <TouchableOpacity
+              key={item}
+              style={styles.pickSchoolRow}
+              onPress={() => {
+                tap();
+                void resolveScheduleSchoolAndMatch(item, parsedScheduleClasses);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={`Use ${item}`}
+            >
+              <Ionicons name="school-outline" size={19} color={colors.maroon} />
+              <Text style={styles.pickSchoolRowText} numberOfLines={1}>
+                {item}
+              </Text>
+              <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
+            </TouchableOpacity>
+          ))}
+
+          <TouchableOpacity
+            style={styles.pickSchoolRow}
+            onPress={() => {
+              tap();
+              schoolPickerReturnRef.current = 'schedule';
+              changeView('school');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Find another school"
+          >
+            <Ionicons name="add-circle-outline" size={19} color={colors.maroon} />
+            <Text style={[styles.pickSchoolRowText, { color: colors.maroon }]}>
+              Find another school
+            </Text>
+            <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
+          </TouchableOpacity>
+        </ScrollView>
+      );
+    }
+
     if (scheduleStage !== 'review') {
       return (
         <ScrollView
@@ -1901,40 +2312,58 @@ export function AddClassSheet({
           keyboardShouldPersistTaps="handled"
           automaticallyAdjustKeyboardInsets
         >
-          <Text style={styles.scheduleHint}>Review each class before adding it.</Text>
-          {scheduleRows.length === 0 ? (
-            <View style={styles.inlineNotice}>
-              <Ionicons name="checkmark-circle-outline" size={20} color="#059669" />
-              <Text style={styles.inlineNoticeText}>All of these classes are already on Citadel.</Text>
+          {scheduleSchool ? (
+            <TouchableOpacity
+              style={styles.scheduleSchoolRow}
+              onPress={() => {
+                tap();
+                setScheduleStage('pick-school');
+              }}
+              disabled={addingSchedule}
+              accessibilityRole="button"
+              accessibilityLabel={`School: ${scheduleSchool}. Tap to change school`}
+            >
+              <Ionicons name="school-outline" size={16} color={colors.maroon} />
+              <Text style={styles.scheduleSchoolText} numberOfLines={1}>
+                {scheduleSchool}
+              </Text>
+              <Text style={styles.scheduleSchoolChange}>Change</Text>
+              <Ionicons name="chevron-forward" size={14} color={colors.textTertiary} />
+            </TouchableOpacity>
+          ) : null}
+
+          {loadingScheduleSchoolClasses ? (
+            <View style={styles.loadingRow}>
+              <ActivityIndicator size="small" color={colors.maroon} />
+              <Text style={styles.loadingText}>Matching against {scheduleSchool}…</Text>
             </View>
           ) : (
-            scheduleRows.map(renderScheduleRow)
+            <>
+              <Text style={styles.scheduleHint}>Review each class before adding it.</Text>
+              {scheduleRows.length === 0 ? (
+                <View style={styles.inlineNotice}>
+                  <Ionicons name="checkmark-circle-outline" size={20} color="#059669" />
+                  <Text style={styles.inlineNoticeText}>All of these classes are already on Citadel.</Text>
+                </View>
+              ) : (
+                scheduleRows.map(renderScheduleRow)
+              )}
+            </>
           )}
         </ScrollView>
 
-        <View style={styles.footer}>
-          <TouchableOpacity
-            style={[
-              styles.addButton,
-              (selectedScheduleCount === 0 || addingSchedule) && styles.addButtonDisabled,
-            ]}
+        <View style={[styles.footer, !useGlass && styles.footerOpaque]}>
+          <GlassActionPill
+            fullWidth
+            label={`Add ${selectedScheduleCount} ${selectedScheduleCount === 1 ? 'Class' : 'Classes'}`}
+            busyLabel={scheduleProgress || 'Adding…'}
             onPress={() => void addSelectedSchedule()}
-            disabled={selectedScheduleCount === 0 || addingSchedule}
-            accessibilityRole="button"
+            disabled={selectedScheduleCount === 0 || addingSchedule || loadingScheduleSchoolClasses}
+            busy={addingSchedule}
             accessibilityLabel={`Add ${selectedScheduleCount} ${selectedScheduleCount === 1 ? 'Class' : 'Classes'}`}
-            accessibilityState={{ disabled: selectedScheduleCount === 0 || addingSchedule, busy: addingSchedule }}
-          >
-            {addingSchedule ? (
-              <>
-                <ActivityIndicator size="small" color="white" />
-                <Text style={styles.addButtonText}>{scheduleProgress || 'Adding…'}</Text>
-              </>
-            ) : (
-              <Text style={styles.addButtonText}>
-                Add {selectedScheduleCount} {selectedScheduleCount === 1 ? 'Class' : 'Classes'}
-              </Text>
-            )}
-          </TouchableOpacity>
+            useGlass={useGlass}
+            reduceTransparency={reduceTransparency}
+          />
         </View>
       </>
     );
@@ -1947,8 +2376,8 @@ export function AddClassSheet({
       grabber
       dismissible={!addingSchedule}
       cornerRadius={24}
-      backgroundColor={colors.bgSecondary}
-      backgroundStyle={{ backgroundColor: colors.bgSecondary }}
+      backgroundColor={useGlass ? undefined : colors.bgSecondary}
+      backgroundStyle={useGlass ? undefined : { backgroundColor: colors.bgSecondary }}
       style={styles.sheet}
       scrollableRef={view === 'search' ? searchListRef : formScrollRef}
       scrollableOptions={{ scrollingExpandsSheet: false }}
@@ -1961,7 +2390,7 @@ export function AddClassSheet({
       onDidPresent={(event) => {
         isPresentedRef.current = true;
         detentRef.current = event?.nativeEvent?.index ?? 0;
-        if (Keyboard.isVisible() || viewRef.current !== 'search') {
+        if (Keyboard.isVisible() || (viewRef.current !== 'choice' && viewRef.current !== 'search')) {
           resizeSheet(1);
         }
       }}
@@ -1971,8 +2400,9 @@ export function AddClassSheet({
       }}
       accessibilityOptions={{ paneTitle: 'Add a Class' }}
     >
-      <View style={styles.sheetContent}>
+      <View style={[styles.sheetContent, !useGlass && styles.sheetContentOpaque]}>
         {renderHeader()}
+        {view === 'choice' && renderChoice()}
         {view === 'search' && renderSearch()}
         {view === 'create' && renderCreate()}
         {view === 'code' && renderCode()}
@@ -1989,57 +2419,127 @@ const styles = StyleSheet.create({
   },
   sheetContent: {
     flex: 1,
-    paddingTop: 6,
+    paddingTop: 22,
     paddingBottom: 20,
   },
+  sheetContentOpaque: {
+    backgroundColor: colors.bgSecondary,
+  },
   headerRow: {
+    position: 'relative',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 20,
-    minHeight: 48,
+    height: 44,
     marginBottom: 10,
   },
-  sideBtn: {
-    minWidth: 68,
-    minHeight: 44,
-    justifyContent: 'center',
-    alignItems: 'flex-start',
-  },
   sideBtnRight: {
-    minWidth: 68,
-    minHeight: 44,
+    width: 44,
+    height: 44,
   },
-  sideBtnText: {
-    fontSize: 16,
-    fontFamily: fonts.medium,
-    color: colors.textSecondary,
+  headerTitleWrap: {
+    position: 'absolute',
+    left: 88,
+    right: 88,
+    top: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   headerTitle: {
-    flex: 1,
     textAlign: 'center',
     fontSize: 17,
     fontFamily: fonts.semiBold,
     color: colors.textPrimary,
     letterSpacing: -0.3,
-    marginHorizontal: 8,
   },
-  headerPill: {
-    minWidth: 68,
-    minHeight: 36,
-    paddingHorizontal: 14,
-    borderRadius: 18,
-    backgroundColor: colors.maroon,
+  glassPillShell: {
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headerPillDisabled: {
-    opacity: 0.4,
+  glassPillCompact: {
+    minWidth: 74,
   },
-  headerPillText: {
-    fontSize: 14,
+  glassPillFull: {
+    width: '100%',
+  },
+  pillPressable: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pillPressableCompact: {
+    paddingHorizontal: 16,
+  },
+  pillPressableFull: {
+    width: '100%',
+    paddingHorizontal: 20,
+  },
+  pillBusyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  glassPillText: {
+    fontSize: 15,
     fontFamily: fonts.bold,
-    color: 'white',
+    letterSpacing: -0.1,
+  },
+  glassPillTextActive: {
+    color: '#FFFFFF',
+  },
+  glassPillTextDisabled: {
+    color: colors.textSecondary,
+  },
+  choiceContent: {
+    paddingHorizontal: 20,
+    paddingTop: 4,
+    paddingBottom: 16,
+    gap: 12,
+  },
+  choiceCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    minHeight: 74,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderRadius: 18,
+    backgroundColor: '#FFFFFF',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(60, 60, 67, 0.12)',
+  },
+  choiceCardGlassSurface: {
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
+  },
+  choiceCardPressed: {
+    opacity: 0.72,
+  },
+  choiceIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: 'rgba(115, 10, 10, 0.09)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  choiceTextWrap: {
+    flex: 1,
+    gap: 2,
+  },
+  choiceTitle: {
+    fontSize: 17,
+    fontFamily: fonts.semiBold,
+    color: colors.textPrimary,
+    letterSpacing: -0.2,
+  },
+  choiceSub: {
+    fontSize: 13,
+    fontFamily: fonts.regular,
+    color: colors.textSecondary,
+    lineHeight: 18,
   },
   schoolChipsScroll: {
     flexGrow: 0,
@@ -2583,29 +3083,69 @@ const styles = StyleSheet.create({
     fontFamily: fonts.bold,
     color: 'white',
   },
+  pickSchoolTitle: {
+    fontSize: 19,
+    fontFamily: fonts.semiBold,
+    color: colors.textPrimary,
+    marginTop: 6,
+    marginBottom: 6,
+    letterSpacing: -0.3,
+  },
+  pickSchoolSub: {
+    fontSize: 14,
+    fontFamily: fonts.regular,
+    color: colors.textSecondary,
+    lineHeight: 20,
+    marginBottom: 14,
+  },
+  pickSchoolRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 56,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 14,
+    backgroundColor: 'white',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(60, 60, 67, 0.14)',
+    marginBottom: 10,
+  },
+  pickSchoolRowText: {
+    flex: 1,
+    fontSize: 16,
+    fontFamily: fonts.medium,
+    color: colors.textPrimary,
+  },
+  scheduleSchoolRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 44,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(60, 60, 67, 0.16)',
+    marginBottom: 4,
+  },
+  scheduleSchoolText: {
+    flex: 1,
+    fontSize: 14,
+    fontFamily: fonts.semiBold,
+    color: colors.textPrimary,
+  },
+  scheduleSchoolChange: {
+    fontSize: 13,
+    fontFamily: fonts.medium,
+    color: colors.maroon,
+  },
   footer: {
     paddingHorizontal: 20,
     paddingTop: 10,
     paddingBottom: 6,
-    borderTopWidth: 1,
-    borderTopColor: colors.warmBorder,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(60, 60, 67, 0.16)',
+  },
+  footerOpaque: {
     backgroundColor: colors.bgSecondary,
-  },
-  addButton: {
-    minHeight: 52,
-    borderRadius: 18,
-    backgroundColor: colors.maroon,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexDirection: 'row',
-    gap: 8,
-  },
-  addButtonDisabled: {
-    opacity: 0.4,
-  },
-  addButtonText: {
-    fontSize: 16,
-    fontFamily: fonts.bold,
-    color: 'white',
   },
 });

@@ -216,9 +216,10 @@ Deno.serve(async (req) => {
 
 Return ONLY JSON. No markdown, no code fences, no commentary.
 Use exactly this shape:
-{"classes":[{"title":string,"teacher":string|null,"block":number|null,"room":string|null}]}
+{"school":string|null,"classes":[{"title":string,"teacher":string|null,"block":number|null,"room":string|null}]}
 
 Rules:
+- school = the school name if printed anywhere on the schedule, otherwise null.
 - One entry per class.
 - Skip lunch, homeroom, advisory, study hall, and breaks.
 - Keep course names as printed.
@@ -226,7 +227,7 @@ Rules:
 - teacher = the teacher's name if shown, otherwise null.
 - room = the room if shown, otherwise null.
 - Do not invent classes or details that are not in the image.
-${schoolName ? `\nSchool: ${schoolName}` : ''}`;
+${schoolName ? `\nSchool hint: ${schoolName}` : ''}`;
 
       const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
 
@@ -260,13 +261,16 @@ ${schoolName ? `\nSchool: ${schoolName}` : ''}`;
 
       const data = await geminiResponse.json();
       const text = (data as any)?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      const classes = normalizeScheduleClasses(extractJsonObject(text));
+      const parsedPayload = extractJsonObject(text);
+      const classes = normalizeScheduleClasses(parsedPayload);
+      const detectedSchool =
+        cleanText((parsedPayload as { school?: unknown } | null)?.school, 100) || null;
 
       if (classes.length === 0) {
         return jsonResponse({ error: 'no_classes' }, 422);
       }
 
-      return jsonResponse({ classes });
+      return jsonResponse({ school: detectedSchool, classes });
     }
 
     // ── General AI proxy ───────────────────────────────────────────
