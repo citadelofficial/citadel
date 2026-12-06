@@ -17,6 +17,7 @@ import { colors, fonts } from '../theme';
 import { select } from '../utils/haptics';
 import { supabase } from '../lib/supabase';
 import { askNotesWithAI, type AskNoteExcerpt } from '../lib/gemini';
+import { noteToPreviewSnippet } from '../lib/notePreview';
 import { useTabBottomPadding } from '../lib/activeTaskStore';
 import type { ClassData, FriendData } from '../types';
 
@@ -120,19 +121,8 @@ function isQuestionQuery(raw: string): boolean {
   return trimmed.endsWith('?') || QUESTION_START_REGEX.test(trimmed);
 }
 
-function stripMarkdown(input: string): string {
-  if (!input) return '';
-  return input
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^\s{0,3}(?:[-*+]|(?:\d+\.))\s+/gm, '')
-    .replace(/^\s*>\s?/gm, '')
-    .replace(/(\*\*|__|\*|_|~~)/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+function stripMarkdown(input: string, title?: string): string {
+  return noteToPreviewSnippet(input, title);
 }
 
 function extractQuestionKeywords(query: string): string[] {
@@ -755,16 +745,19 @@ export function SearchScreen({
 
             let matchContext: string | undefined;
             if (note.content) {
-              const lowerContent = note.content.toLowerCase();
-              const hitWord = words.find((w) => lowerContent.includes(w));
+              const cleanContent = noteToPreviewSnippet(note.content, note.title);
+              const lowerClean = cleanContent.toLowerCase();
+              const hitWord = words.find((w) => lowerClean.includes(w));
               if (hitWord) {
-                const idx = lowerContent.indexOf(hitWord);
+                const idx = lowerClean.indexOf(hitWord);
                 const start = Math.max(0, idx - 28);
-                const end = Math.min(note.content.length, idx + hitWord.length + 32);
+                const end = Math.min(cleanContent.length, idx + hitWord.length + 32);
                 matchContext =
                   (start > 0 ? '…' : '') +
-                  note.content.slice(start, end).replace(/\s+/g, ' ').trim() +
-                  (end < note.content.length ? '…' : '');
+                  cleanContent.slice(start, end).replace(/\s+/g, ' ').trim() +
+                  (end < cleanContent.length ? '…' : '');
+              } else if (cleanContent) {
+                matchContext = cleanContent.slice(0, 80) + (cleanContent.length > 80 ? '…' : '');
               }
             }
 

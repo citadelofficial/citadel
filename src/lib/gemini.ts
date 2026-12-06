@@ -85,6 +85,12 @@ export interface MergeResult {
   title: string;     // AI-suggested title on success, fallback on failure
 }
 
+const NOTE_FORMATTING_RULES = `- All math must use LaTeX: $...$ inline, and $$...$$ on its own line for any standalone equation or step result.
+- Format tables as GFM markdown tables with a blank line before and after. Transcribe every table you see in full; never write a placeholder like "[Table showing ...]".
+- Format worked examples with a bold label line (**Example 1: ...**), then a numbered list (1. 2. 3.) of steps; each step is one sentence of text followed by its equation as display math ($$...$$) on the next line. Do NOT make every line a bullet.
+- Chemistry formulas and reactions must use LaTeX mhchem syntax: $\\ce{...}$ (for example, $\\ce{2H2 + O2 -> 2H2O}$).
+- Do NOT include "Name:", student name, date, period, or worksheet header lines copied from the student's paper.`;
+
 // ─── Merge Notes ─────────────────────────────────────────────────
 export async function mergeNotesWithAI(notes: NoteInput[]): Promise<MergeResult> {
   const fallbackTitle = `Merged (${notes.length} Notes)`;
@@ -106,8 +112,7 @@ Rules:
 - Use - for bullet points
 - Use **bold** for key terms and definitions
 - Use *italic* for emphasis
-- For math formulas, use clear inline notation: ^ for exponents, / for fractions, sqrt() for square roots
-- For chemical formulas, write them clearly: H2O, CO2, NaCl
+${NOTE_FORMATTING_RULES}
 - Keep the tone concise and study-friendly
 - Do NOT add information that is not in the original notes
 - Start with a brief 1-sentence overview, then organize by topic
@@ -181,9 +186,8 @@ You are NOT a raw OCR tool. Do NOT just transcribe exactly what you see. Instead
   - **Further indented (    -)** for specific data points, formulas, or edge cases
 - Use **bold** for key terms, vocabulary, names, and definitions
 - Use *italics* for emphasis, variable names, or foreign terms
-- Use numbered lists (1. 2. 3.) only for sequential processes or steps
-- For math: use clear inline notation — ^ for exponents (x^2), / for fractions (a/b), sqrt() for square roots
-- For science formulas: write them clearly — H₂O, CO₂, NaCl
+- Use numbered lists (1. 2. 3.) for sequential processes and worked example steps
+${NOTE_FORMATTING_RULES}
 - Use > blockquotes for important theorems, rules, or definitions worth memorizing
 - Separate sections with blank lines for visual breathing room
 
@@ -268,7 +272,8 @@ Your job is to read ALL ${images.length} pages, understand them as a unified who
 - Use bullet hierarchy: - for main ideas, indented - for details, further indented - for specifics
 - Use **bold** for key terms and definitions
 - Use *italics* for emphasis
-- Use numbered lists for sequential processes
+- Use numbered lists for sequential processes and worked example steps
+${NOTE_FORMATTING_RULES}
 - Use > blockquotes for important theorems or rules worth memorizing
 - Separate sections with blank lines
 

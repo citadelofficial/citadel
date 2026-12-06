@@ -16,11 +16,10 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as FileSystem from 'expo-file-system/legacy';
-import * as Sharing from 'expo-sharing';
 import { TipBubble } from '../components/TipBubble';
 import { useOneTimeTip, type TipId } from '../lib/tips';
-import { FormattedText } from '../components/FormattedText';
+import { NoteBodyWebView } from '../components/NoteBodyWebView';
+import { exportNoteAsPdf } from '../lib/notePdf';
 import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
 import { tap, select, success, warning, error as hapticError } from '../utils/haptics';
@@ -523,27 +522,34 @@ export function FilesScreen({
 
   const downloadMergedToDevice = async () => {
     if (!mergedResult) return;
-    try {
-      const fileName = mergedResult.title.replace(/[^a-zA-Z0-9 ]/g, '').replace(/\s+/g, '_');
-      const fileUri = `${FileSystem.documentDirectory}${fileName}.txt`;
-      await FileSystem.writeAsStringAsync(fileUri, `${mergedResult.title}\n\n${mergedResult.content}`);
-
-      const canShare = await Sharing.isAvailableAsync();
-      if (canShare) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: 'text/plain',
-          dialogTitle: `Save ${mergedResult.title}`,
-        });
-      } else {
-        setStatus('Sharing not available on this device.');
-      }
-    } catch {
-      setStatus('Could not save to device.');
+    const res = await exportNoteAsPdf({
+      title: mergedResult.title,
+      sectionTitle: currentClass?.title,
+      content: mergedResult.content,
+      accentColor: classAccent,
+      mode: 'download',
+    });
+    if (!res.ok) {
+      setStatus(res.error || 'Could not save to device.');
     }
   };
 
   const shareFile = async () => {
     if (!selectedFile || !currentClass) return;
+    if (selectedFile.previewText?.trim()) {
+      const res = await exportNoteAsPdf({
+        title: selectedFile.previewTitle || selectedFile.name,
+        sectionTitle: currentClass.title,
+        date: selectedFile.date,
+        content: selectedFile.previewText,
+        accentColor: classAccent,
+        mode: 'share',
+      });
+      if (!res.ok) {
+        setStatus(res.error || 'Could not share file.');
+      }
+      return;
+    }
     await Share.share({
       message: `${selectedFile.name} (${currentClass.title})\n${selectedFile.previewText}`,
       title: selectedFile.name,
@@ -796,7 +802,7 @@ export function FilesScreen({
             <View style={styles.detailSection}>
               <Text style={styles.previewHeading}>{selectedFile.previewTitle}</Text>
               <View style={{ marginTop: 8 }}>
-                <FormattedText accentColor={classAccent}>{selectedFile.previewText}</FormattedText>
+                <NoteBodyWebView content={selectedFile.previewText} accentColor={classAccent} />
               </View>
 
               <View style={styles.quickActionsRow}>
@@ -1098,7 +1104,7 @@ export function FilesScreen({
                     </View>
 
                     <ScrollView style={styles.viewerScroll} showsVerticalScrollIndicator={false}>
-                      <FormattedText accentColor={classAccent}>{mergedResult.content}</FormattedText>
+                      <NoteBodyWebView content={mergedResult.content} accentColor={classAccent} />
                     </ScrollView>
 
                     <View style={styles.viewerActions}>
@@ -1113,7 +1119,13 @@ export function FilesScreen({
                         style={[styles.viewerActionBtn, { backgroundColor: `${classAccent}12`, borderColor: `${classAccent}30` }]}
                         onPress={async () => {
                           if (!mergedResult) return;
-                          await Share.share({ title: mergedResult.title, message: `${mergedResult.title}\n\n${mergedResult.content}` });
+                          await exportNoteAsPdf({
+                            title: mergedResult.title,
+                            sectionTitle: currentClass?.title,
+                            content: mergedResult.content,
+                            accentColor: classAccent,
+                            mode: 'share',
+                          });
                         }}
                       >
                         <Ionicons name="share-social-outline" size={15} color={classAccent} />

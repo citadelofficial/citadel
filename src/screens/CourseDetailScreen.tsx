@@ -36,7 +36,9 @@ import { ClassCover } from '../components/ClassCover';
 import { TipBubble } from '../components/TipBubble';
 import { PermissionDeniedBanner } from '../components/PermissionDeniedBanner';
 import { useOneTimeTip, type TipId } from '../lib/tips';
-import { FormattedText } from '../components/FormattedText';
+import { NoteBodyWebView } from '../components/NoteBodyWebView';
+import { noteToPreviewSnippet } from '../lib/notePreview';
+import { exportNoteAsPdf } from '../lib/notePdf';
 import AIWorkingSteps, { AIRotatingStepRow } from '../components/AIWorkingSteps';
 import { SheetHeader } from '../components/SheetHeader';
 import { ShortSheet } from '../components/ShortSheet';
@@ -53,7 +55,6 @@ import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, 
 import { uploadScanImage } from '../lib/storage';
 import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding } from '../lib/activeTaskStore';
 import * as FileSystemLegacy from 'expo-file-system/legacy';
-import * as Sharing from 'expo-sharing';
 import type { ClassData, FileData, SubUnitNote, UnitData, Quiz, QuizQuestion, QuizAttempt } from '../types';
 
 interface Props {
@@ -2311,33 +2312,32 @@ export function CourseDetailScreen({
 
   const downloadMergedToDevice = async () => {
     if (!mergedResult) return;
-    try {
-      const fileName = mergedResult.title.replace(/[^a-zA-Z0-9 ]/g, '').replace(/\s+/g, '_');
-      const fileUri = `${FileSystemLegacy.documentDirectory}${fileName}.txt`;
-      await FileSystemLegacy.writeAsStringAsync(fileUri, `${mergedResult.title}\n\n${mergedResult.content}`);
-
-      const canShare = await Sharing.isAvailableAsync();
-      if (canShare) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: 'text/plain',
-          dialogTitle: `Save ${mergedResult.title}`,
-        });
-      } else {
-        setNoteActionStatus('Sharing not available on this device.');
-        setTimeout(() => setNoteActionStatus(''), 1400);
-      }
-    } catch {
-      setNoteActionStatus('Could not save to device.');
+    const res = await exportNoteAsPdf({
+      title: mergedResult.title,
+      sectionTitle: classData.title,
+      content: mergedResult.content,
+      accentColor: classAccent,
+      mode: 'download',
+    });
+    if (!res.ok) {
+      setNoteActionStatus(res.error || 'Could not save to device.');
       setTimeout(() => setNoteActionStatus(''), 1400);
     }
   };
 
   const shareMergedNote = async () => {
     if (!mergedResult) return;
-    await Share.share({
+    const res = await exportNoteAsPdf({
       title: mergedResult.title,
-      message: `${mergedResult.title}\n\n${mergedResult.content}`,
+      sectionTitle: classData.title,
+      content: mergedResult.content,
+      accentColor: classAccent,
+      mode: 'share',
     });
+    if (!res.ok) {
+      setNoteActionStatus(res.error || 'Could not share note.');
+      setTimeout(() => setNoteActionStatus(''), 1400);
+    }
   };
 
   const openNoteModal = (note: SubUnitNote, sectionTitle: string) => {
@@ -2355,32 +2355,34 @@ export function CourseDetailScreen({
   };
   const shareActiveNote = async () => {
     if (!activeNote) return;
-    await Share.share({
+    const res = await exportNoteAsPdf({
       title: activeNote.note.title,
-      message: `${activeNote.note.title}\n${activeNote.note.author} • ${activeNote.note.date}\n\n${activeNote.note.content}`,
+      author: activeNote.note.author,
+      date: activeNote.note.date,
+      sectionTitle: activeNote.sectionTitle,
+      content: activeNote.note.content,
+      accentColor: classAccent,
+      mode: 'share',
     });
+    if (!res.ok) {
+      setNoteActionStatus(res.error || 'Could not share note.');
+      setTimeout(() => setNoteActionStatus(''), 1400);
+    }
   };
 
   const downloadActiveNote = async () => {
     if (!activeNote) return;
-    try {
-      const fileName = activeNote.note.title.replace(/[^a-zA-Z0-9 ]/g, '').replace(/\s+/g, '_');
-      const fileUri = `${FileSystemLegacy.documentDirectory}${fileName}.txt`;
-      const fileContent = `${activeNote.note.title}\n${activeNote.note.author} • ${activeNote.note.date}\n\n${activeNote.note.content}`;
-      await FileSystemLegacy.writeAsStringAsync(fileUri, fileContent);
-
-      const canShare = await Sharing.isAvailableAsync();
-      if (canShare) {
-        await Sharing.shareAsync(fileUri, {
-          mimeType: 'text/plain',
-          dialogTitle: `Save ${activeNote.note.title}`,
-        });
-      } else {
-        setNoteActionStatus('Sharing not available on this device.');
-        setTimeout(() => setNoteActionStatus(''), 1400);
-      }
-    } catch {
-      setNoteActionStatus('Could not download note.');
+    const res = await exportNoteAsPdf({
+      title: activeNote.note.title,
+      author: activeNote.note.author,
+      date: activeNote.note.date,
+      sectionTitle: activeNote.sectionTitle,
+      content: activeNote.note.content,
+      accentColor: classAccent,
+      mode: 'download',
+    });
+    if (!res.ok) {
+      setNoteActionStatus(res.error || 'Could not download note.');
       setTimeout(() => setNoteActionStatus(''), 1400);
     }
   };
@@ -2727,7 +2729,7 @@ export function CourseDetailScreen({
                                   <Text style={[styles.noteAuthorPill, { color: classAccent, backgroundColor: `${classAccent}12` }]}>{note.author}</Text>
                                 </View>
                                 <Text style={styles.noteMeta}>{note.date}</Text>
-                                <Text style={styles.noteContent} numberOfLines={2}>{note.content}</Text>
+                                <Text style={styles.noteContent} numberOfLines={2}>{noteToPreviewSnippet(note.content, note.title)}</Text>
                               </TouchableOpacity>
                             ))}
                           </View>
@@ -3810,7 +3812,7 @@ export function CourseDetailScreen({
                   </View>
 
                   <ScrollView style={styles.viewerScroll} showsVerticalScrollIndicator={false}>
-                    <FormattedText accentColor={classAccent}>{mergedResult.content}</FormattedText>
+                    <NoteBodyWebView content={mergedResult.content} accentColor={classAccent} />
                   </ScrollView>
 
                   {noteActionStatus.length > 0 && <Text style={styles.noteActionStatus}>{noteActionStatus}</Text>}
@@ -3911,7 +3913,7 @@ export function CourseDetailScreen({
                       </View>
 
                       <ScrollView style={[styles.viewerScroll, { maxHeight: undefined, flexShrink: 1 }]} showsVerticalScrollIndicator={false}>
-                        <FormattedText accentColor={classAccent}>{activeNote.note.content}</FormattedText>
+                        <NoteBodyWebView content={activeNote.note.content} accentColor={classAccent} />
                       </ScrollView>
 
                       {noteActionStatus.length > 0 && <Text style={styles.noteActionStatus}>{noteActionStatus}</Text>}
