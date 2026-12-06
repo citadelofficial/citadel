@@ -21,6 +21,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import { GlassIconButton, canUseLiquidGlass, useReduceTransparency } from './GlassIconButton';
+import { ClassPreviewSheet, type ClassPreviewTarget } from './ClassPreviewSheet';
 import { SchoolPicker } from './SchoolPicker';
 import { colors, fonts } from '../theme';
 import type { ClassData, UserData } from '../types';
@@ -344,6 +345,9 @@ export function AddClassSheet({
   const [scheduleProgress, setScheduleProgress] = useState('');
   const [addingSchedule, setAddingSchedule] = useState(false);
   const [addingRowId, setAddingRowId] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<
+    (ClassPreviewTarget & { scheduleRowId?: string; candidate?: SchoolClassRow }) | null
+  >(null);
 
   // ── Present / dismiss ─────────────────────────────────────────
   useEffect(() => {
@@ -380,6 +384,7 @@ export function AddClassSheet({
       setScheduleProgress('');
       setAddingSchedule(false);
       setAddingRowId(null);
+      setPreviewTarget(null);
       inFlightRef.current = false;
 
       if (!isPresentedRef.current) {
@@ -1905,38 +1910,81 @@ export function AddClassSheet({
           const local = localClassForCode(row.code);
           const joined = Boolean(local);
           const busy = joiningCode === row.code;
-          return (
-            <TouchableOpacity
-              key={row.code}
-              style={styles.classRow}
-              onPress={() => void handleRowJoin(row)}
-              disabled={busy}
-              accessibilityRole="button"
-              accessibilityLabel={`${row.title}${row.teacher ? `, ${row.teacher}` : ''}${row.block ? `, ${row.block}` : ''}, ${row.memberCount} ${row.memberCount === 1 ? 'classmate' : 'classmates'}${joined ? ', joined' : ''}`}
-              accessibilityState={{ busy }}
-            >
-              <View style={styles.classRowText}>
-                <Text style={styles.classRowTitle} numberOfLines={1}>
-                  {row.title}
-                </Text>
-                <Text style={styles.classRowSub} numberOfLines={1}>
-                  {row.teacher ? `${row.teacher} · ${row.block || 'No block'}` : row.block || 'No block'}
-                </Text>
-              </View>
-              {busy ? (
-                <ActivityIndicator size="small" color={colors.maroon} />
-              ) : joined ? (
+          if (joined) {
+            return (
+              <TouchableOpacity
+                key={row.code}
+                style={styles.classRow}
+                onPress={() => void handleRowJoin(row)}
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityLabel={`${row.title}${row.teacher ? `, ${row.teacher}` : ''}${row.block ? `, ${row.block}` : ''}, joined`}
+                accessibilityState={{ busy }}
+              >
+                <View style={styles.classRowText}>
+                  <Text style={styles.classRowTitle} numberOfLines={1}>
+                    {row.title}
+                  </Text>
+                  <Text style={styles.classRowSub} numberOfLines={1}>
+                    {row.teacher ? `${row.teacher} · ${row.block || 'No block'}` : row.block || 'No block'}
+                  </Text>
+                </View>
                 <View style={styles.joinedPill}>
                   <Ionicons name="checkmark" size={13} color="#059669" />
                   <Text style={styles.joinedPillText}>Joined</Text>
                 </View>
-              ) : (
-                <Text style={styles.memberCount}>
-                  {row.memberCount} {row.memberCount === 1 ? 'classmate' : 'classmates'}
+                <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
+              </TouchableOpacity>
+            );
+          }
+
+          return (
+            <View key={row.code} style={styles.classRow}>
+              <TouchableOpacity
+                style={styles.classRowText}
+                onPress={() =>
+                  setPreviewTarget({
+                    code: row.code,
+                    title: row.title,
+                    teacher: row.teacher,
+                    block: row.block,
+                    school: selectedSchool,
+                    memberCount: row.memberCount,
+                  })
+                }
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityLabel={`Preview ${row.title}${row.teacher ? `, ${row.teacher}` : ''}${row.block ? `, ${row.block}` : ''}, ${row.memberCount} ${row.memberCount === 1 ? 'classmate' : 'classmates'}`}
+              >
+                <Text style={styles.classRowTitle} numberOfLines={1}>
+                  {row.title}
                 </Text>
-              )}
-              <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
-            </TouchableOpacity>
+                <Text style={styles.classRowSub} numberOfLines={1}>
+                  {[
+                    row.teacher || null,
+                    row.block || 'No block',
+                    `${row.memberCount} ${row.memberCount === 1 ? 'classmate' : 'classmates'}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.searchJoinBtn}
+                onPress={() => void handleRowJoin(row)}
+                disabled={busy}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
+                accessibilityRole="button"
+                accessibilityLabel={`Join ${row.title}`}
+                accessibilityState={{ busy }}
+              >
+                {busy ? (
+                  <ActivityIndicator size="small" color="white" />
+                ) : (
+                  <Text style={styles.searchJoinBtnText}>Join</Text>
+                )}
+              </TouchableOpacity>
+            </View>
           );
         })}
 
@@ -2375,28 +2423,67 @@ export function AddClassSheet({
             {row.candidates.map((candidate) => {
               const local = localClassForCode(candidate.code);
               const alreadyAdded = Boolean(local);
+              if (alreadyAdded) {
+                return (
+                  <TouchableOpacity
+                    key={candidate.code}
+                    style={styles.chooseRow}
+                    onPress={() => chooseCandidate(row.id, candidate)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${candidate.title} ${candidate.block} ${candidate.teacher}, already added`}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.chooseRowTitle}>{candidate.title}</Text>
+                      <Text style={styles.chooseRowSub}>
+                        {[candidate.block || 'No block', candidate.teacher, 'Already added']
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </Text>
+                    </View>
+                    <Ionicons name="checkmark" size={16} color="#059669" />
+                  </TouchableOpacity>
+                );
+              }
               return (
-                <TouchableOpacity
-                  key={candidate.code}
-                  style={styles.chooseRow}
-                  onPress={() => chooseCandidate(row.id, candidate)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${candidate.title} ${candidate.block} ${candidate.teacher}${alreadyAdded ? ', already added' : ''}`}
-                >
-                  <View style={{ flex: 1 }}>
+                <View key={candidate.code} style={styles.chooseRow}>
+                  <TouchableOpacity
+                    style={{ flex: 1 }}
+                    onPress={() =>
+                      setPreviewTarget({
+                        code: candidate.code,
+                        title: candidate.title,
+                        teacher: candidate.teacher,
+                        block: candidate.block,
+                        school: row.school,
+                        memberCount: candidate.memberCount,
+                        scheduleRowId: row.id,
+                        candidate,
+                      })
+                    }
+                    accessibilityRole="button"
+                    accessibilityLabel={`Preview ${candidate.title} ${candidate.block} ${candidate.teacher}`}
+                  >
                     <Text style={styles.chooseRowTitle}>{candidate.title}</Text>
                     <Text style={styles.chooseRowSub}>
-                      {[candidate.block || 'No block', candidate.teacher, alreadyAdded ? 'Already added' : null]
+                      {[
+                        candidate.block || 'No block',
+                        candidate.teacher,
+                        `${candidate.memberCount} ${candidate.memberCount === 1 ? 'classmate' : 'classmates'}`,
+                      ]
                         .filter(Boolean)
                         .join(' · ')}
                     </Text>
-                  </View>
-                  {alreadyAdded ? (
-                    <Ionicons name="checkmark" size={16} color="#059669" />
-                  ) : (
-                    <Ionicons name="chevron-forward" size={15} color={colors.textTertiary} />
-                  )}
-                </TouchableOpacity>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.chooseBtn}
+                    onPress={() => chooseCandidate(row.id, candidate)}
+                    hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Select ${candidate.title}`}
+                  >
+                    <Text style={styles.chooseText}>Select</Text>
+                  </TouchableOpacity>
+                </View>
               );
             })}
           </View>
@@ -2675,6 +2762,38 @@ export function AddClassSheet({
         {view === 'code' && renderCode()}
         {view === 'school' && renderSchoolPicker()}
         {view === 'schedule' && renderSchedule()}
+
+        <ClassPreviewSheet
+          visible={previewTarget !== null}
+          target={previewTarget}
+          isAlreadyAdded={Boolean(previewTarget && localClassForCode(previewTarget.code))}
+          onClose={() => setPreviewTarget(null)}
+          onJoin={async (target) => {
+            if (previewTarget?.scheduleRowId && previewTarget.candidate) {
+              const joined = await lookupClassByCode(target.code, userName);
+              if (joined) {
+                onAddClass(joined);
+                success();
+              }
+              chooseCandidate(previewTarget.scheduleRowId, previewTarget.candidate);
+              return;
+            }
+            const matchingRow = filteredClasses.find(
+              (item) => normalizeClassCode(item.code) === normalizeClassCode(target.code)
+            );
+            if (matchingRow) {
+              await handleRowJoin(matchingRow);
+            } else {
+              await joinClassCode(target.code);
+            }
+          }}
+          onOpenClass={(target) => {
+            const local = localClassForCode(target.code);
+            if (local) {
+              closeAndOpen(local.id);
+            }
+          }}
+        />
       </View>
     </TrueSheet>
   );
@@ -2929,6 +3048,20 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: fonts.medium,
     color: colors.textTertiary,
+  },
+  searchJoinBtn: {
+    minWidth: 56,
+    minHeight: 32,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    backgroundColor: colors.maroon,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchJoinBtnText: {
+    fontSize: 13,
+    fontFamily: fonts.bold,
+    color: 'white',
   },
   joinedPill: {
     flexDirection: 'row',

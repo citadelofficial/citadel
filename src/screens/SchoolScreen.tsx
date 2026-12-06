@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '../theme';
 import { GlassIconButton } from '../components/GlassIconButton';
 import { AddClassSheet } from '../components/AddClassSheet';
+import { ClassPreviewSheet, type ClassPreviewTarget } from '../components/ClassPreviewSheet';
 import { supabase } from '../lib/supabase';
 import { getClassMemberCount, normalizeClassCode } from '../lib/classCodes';
 import { resolveClassImage } from '../data/classImages';
@@ -214,6 +215,7 @@ export function SchoolScreen({
   const [expandedClassTitle, setExpandedClassTitle] = useState<string | null>(null);
   const [schoolImage, setSchoolImage] = useState<string | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<ClassPreviewTarget | null>(null);
 
   // Fetch school image from schools_meta
   useEffect(() => {
@@ -315,6 +317,83 @@ export function SchoolScreen({
       hapticError();
       Alert.alert('Could Not Join Class', 'Please try again.');
     }
+  };
+
+  const openClassPreview = (cls: SchoolClassEntry) => {
+    setPreviewTarget({
+      code: cls.code,
+      title: cls.title,
+      teacher: cls.teacher,
+      block: cls.block,
+      school: schoolName,
+      memberCount: cls.memberCount,
+      image: cls.classData?.image,
+    });
+  };
+
+  const ensureSchoolMembershipThenJoin = (cls: SchoolClassEntry, afterConfirm?: () => void) => {
+    const isSchoolMember = userSchools.some(
+      (s) => s.toLowerCase() === schoolName.toLowerCase()
+    );
+    if (!isSchoolMember && onUpdateProfile) {
+      Alert.alert(
+        `Join ${schoolName}?`,
+        `This class is at ${schoolName}. Add it to your schools to join the class.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Join School',
+            isPreferred: true,
+            onPress: async () => {
+              try {
+                const merged = appendUserSchools(userSchools, [schoolName], primarySchool);
+                await onUpdateProfile({
+                  schools: merged.schools,
+                  primarySchool: merged.primarySchool,
+                });
+                await joinSchoolClass(cls);
+                afterConfirm?.();
+              } catch (err: any) {
+                hapticError();
+                Alert.alert('Could Not Join School', err?.message || 'Please try again.');
+              }
+            },
+          },
+        ]
+      );
+      return;
+    }
+    if (afterConfirm) {
+      afterConfirm();
+    } else {
+      void joinSchoolClass(cls);
+    }
+  };
+
+  const confirmDirectJoin = (cls: SchoolClassEntry, message: string, joinText: string) => {
+    if (!onAddClass) return;
+    ensureSchoolMembershipThenJoin(cls, () => {
+      Alert.alert(`Join ${cls.title}?`, message, [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: joinText,
+          onPress: () => {
+            void joinSchoolClass(cls);
+          },
+        },
+      ]);
+    });
+  };
+
+  const joinFromPreview = async (cls: SchoolClassEntry) => {
+    const isSchoolMember = userSchools.some(
+      (s) => s.toLowerCase() === schoolName.toLowerCase()
+    );
+    if (!isSchoolMember && onUpdateProfile) {
+      ensureSchoolMembershipThenJoin(cls);
+      return;
+    }
+    await joinSchoolClass(cls);
   };
 
   const filteredClasses = useMemo(() => {
@@ -647,83 +726,67 @@ export function SchoolScreen({
                   );
                   const isJoined = !!localClass;
 
-                  const handlePress = () => {
+                  const handleOpenJoined = () => {
                     if (isJoined && localClass && onCourseOpen) {
                       onCourseOpen(localClass.id);
-                    } else if (!isJoined && onAddClass) {
-                      const addJoinedClass = () => {
-                        void joinSchoolClass(cls);
-                      };
-
-                      const isMember = userSchools.some(
-                        (s) => s.toLowerCase() === schoolName.toLowerCase()
-                      );
-
-                      if (!isMember && onUpdateProfile) {
-                        Alert.alert(
-                          `Join ${schoolName}?`,
-                          `This class is at ${schoolName}. Add it to your schools to join the class.`,
-                          [
-                            { text: 'Cancel', style: 'cancel' },
-                            {
-                              text: 'Join School',
-                              isPreferred: true,
-                              onPress: async () => {
-                                try {
-                                  const merged = appendUserSchools(userSchools, [schoolName], primarySchool);
-                                  await onUpdateProfile({
-                                    schools: merged.schools,
-                                    primarySchool: merged.primarySchool,
-                                  });
-                                  addJoinedClass();
-                                } catch (err: any) {
-                                  hapticError();
-                                  Alert.alert('Could Not Join School', err?.message || 'Please try again.');
-                                }
-                              },
-                            },
-                          ]
-                        );
-                        return;
-                      }
-
-                      Alert.alert(
-                        `Join ${cls.title}?`,
-                        `${cls.block}${cls.teacher ? ` • ${cls.teacher}` : ''}\nThis will add "${cls.title}" to your classes.`,
-                        [
-                          { text: 'Cancel', style: 'cancel' },
-                          {
-                            text: 'Join Class',
-                            onPress: addJoinedClass,
-                          },
-                        ]
-                      );
                     }
+                  };
+
+                  const handleDirectJoin = () => {
+                    confirmDirectJoin(
+                      cls,
+                      `${cls.block}${cls.teacher ? ` • ${cls.teacher}` : ''}\nThis will add "${cls.title}" to your classes.`,
+                      'Join Class'
+                    );
                   };
 
                   return (
                     <View key={cls.code}>
                       {gi > 0 && <View style={styles.separator} />}
-                      <TouchableOpacity style={styles.classRow} onPress={handlePress} activeOpacity={0.7}>
-                        <View style={[styles.classColorDot, { backgroundColor: colors.maroon }]} />
-                        <View style={styles.classInfo}>
-                          <Text style={styles.className}>{cls.title}</Text>
-                          <Text style={styles.classDetail}>
-                            {cls.block}{cls.teacher ? ` • ${cls.teacher}` : ''} • {cls.memberCount} {cls.memberCount === 1 ? 'member' : 'members'}
-                          </Text>
-                        </View>
-                        {isJoined ? (
+                      {isJoined ? (
+                        <TouchableOpacity style={styles.classRow} onPress={handleOpenJoined} activeOpacity={0.7}>
+                          <View style={[styles.classColorDot, { backgroundColor: colors.maroon }]} />
+                          <View style={styles.classInfo}>
+                            <Text style={styles.className}>{cls.title}</Text>
+                            <Text style={styles.classDetail}>
+                              {cls.block}{cls.teacher ? ` • ${cls.teacher}` : ''} • {cls.memberCount} {cls.memberCount === 1 ? 'member' : 'members'}
+                            </Text>
+                          </View>
                           <View style={styles.joinedBadge}>
                             <Ionicons name="checkmark-circle" size={14} color="#059669" />
                             <Text style={styles.joinedBadgeText}>Joined</Text>
                           </View>
-                        ) : (
-                          <View style={styles.joinBtn}>
+                        </TouchableOpacity>
+                      ) : (
+                        <View style={styles.classRow}>
+                          <TouchableOpacity
+                            style={styles.classRowMain}
+                            onPress={() => openClassPreview(cls)}
+                            activeOpacity={0.7}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Preview ${cls.title}${cls.block ? `, ${cls.block}` : ''}`}
+                          >
+                            <View style={[styles.classColorDot, { backgroundColor: colors.maroon }]} />
+                            <View style={styles.classInfo}>
+                              <Text style={styles.className}>{cls.title}</Text>
+                              <Text style={styles.classDetail}>
+                                {cls.block}{cls.teacher ? ` • ${cls.teacher}` : ''} • {cls.memberCount} {cls.memberCount === 1 ? 'member' : 'members'}
+                              </Text>
+                            </View>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.joinBtn}
+                            onPress={handleDirectJoin}
+                            hitSlop={{ top: 8, bottom: 8, left: 6, right: 8 }}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Join ${cls.title}`}
+                          >
                             <Ionicons name="add" size={14} color="white" />
                             <Text style={styles.joinBtnText}>Join</Text>
-                          </View>
-                        )}
-                      </TouchableOpacity>
+                          </TouchableOpacity>
+                        </View>
+                      )}
                     </View>
                   );
                 }
@@ -761,81 +824,67 @@ export function SchoolScreen({
                           );
                           const isJoined = !!localClass;
 
-                          const handleBlockPress = () => {
+                          const handleOpenJoinedBlock = () => {
                             if (isJoined && localClass && onCourseOpen) {
                               onCourseOpen(localClass.id);
-                            } else if (!isJoined && onAddClass) {
-                              const addJoinedVariant = () => {
-                                void joinSchoolClass(cls);
-                              };
-
-                              const isMember = userSchools.some(
-                                (s) => s.toLowerCase() === schoolName.toLowerCase()
-                              );
-
-                              if (!isMember && onUpdateProfile) {
-                                Alert.alert(
-                                  `Join ${schoolName}?`,
-                                  `This class is at ${schoolName}. Add it to your schools to join the class.`,
-                                  [
-                                    { text: 'Cancel', style: 'cancel' },
-                                    {
-                                      text: 'Join School',
-                                      isPreferred: true,
-                                      onPress: async () => {
-                                        try {
-                                          const merged = appendUserSchools(userSchools, [schoolName], primarySchool);
-                                          await onUpdateProfile({
-                                            schools: merged.schools,
-                                            primarySchool: merged.primarySchool,
-                                          });
-                                          addJoinedVariant();
-                                        } catch (err: any) {
-                                          hapticError();
-                                          Alert.alert('Could Not Join School', err?.message || 'Please try again.');
-                                        }
-                                      },
-                                    },
-                                  ]
-                                );
-                                return;
-                              }
-
-                              Alert.alert(
-                                `Join ${cls.title}?`,
-                                `${cls.block}${cls.teacher ? ` • Teacher: ${cls.teacher}` : ''}\n${cls.memberCount} ${cls.memberCount === 1 ? 'member' : 'members'}`,
-                                [
-                                  { text: 'Cancel', style: 'cancel' },
-                                  {
-                                    text: 'Join',
-                                    onPress: addJoinedVariant,
-                                  },
-                                ]
-                              );
                             }
                           };
 
-                          return (
-                            <TouchableOpacity key={cls.code} style={styles.blockRow} onPress={handleBlockPress} activeOpacity={0.7}>
-                              <View style={styles.blockDot} />
-                              <View style={{ flex: 1 }}>
-                                <Text style={styles.blockTitle}>{cls.block}</Text>
-                                <Text style={styles.blockSub}>
-                                  {cls.teacher ? `${cls.teacher} • ` : ''}{cls.memberCount} {cls.memberCount === 1 ? 'member' : 'members'}
-                                </Text>
-                              </View>
-                              {isJoined ? (
+                          const handleDirectBlockJoin = () => {
+                            confirmDirectJoin(
+                              cls,
+                              `${cls.block}${cls.teacher ? ` • Teacher: ${cls.teacher}` : ''}\n${cls.memberCount} ${cls.memberCount === 1 ? 'member' : 'members'}`,
+                              'Join'
+                            );
+                          };
+
+                          if (isJoined) {
+                            return (
+                              <TouchableOpacity key={cls.code} style={styles.blockRow} onPress={handleOpenJoinedBlock} activeOpacity={0.7}>
+                                <View style={styles.blockDot} />
+                                <View style={{ flex: 1 }}>
+                                  <Text style={styles.blockTitle}>{cls.block}</Text>
+                                  <Text style={styles.blockSub}>
+                                    {cls.teacher ? `${cls.teacher} • ` : ''}{cls.memberCount} {cls.memberCount === 1 ? 'member' : 'members'}
+                                  </Text>
+                                </View>
                                 <View style={styles.joinedBadge}>
                                   <Ionicons name="checkmark-circle" size={14} color="#059669" />
                                   <Text style={styles.joinedBadgeText}>Joined</Text>
                                 </View>
-                              ) : (
-                                <View style={styles.joinBtn}>
-                                  <Ionicons name="add" size={14} color="white" />
-                                  <Text style={styles.joinBtnText}>Join</Text>
+                              </TouchableOpacity>
+                            );
+                          }
+
+                          return (
+                            <View key={cls.code} style={styles.blockRow}>
+                              <TouchableOpacity
+                                style={styles.blockRowMain}
+                                onPress={() => openClassPreview(cls)}
+                                activeOpacity={0.7}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Preview ${cls.title} ${cls.block}`}
+                              >
+                                <View style={styles.blockDot} />
+                                <View style={{ flex: 1 }}>
+                                  <Text style={styles.blockTitle}>{cls.block}</Text>
+                                  <Text style={styles.blockSub}>
+                                    {cls.teacher ? `${cls.teacher} • ` : ''}{cls.memberCount} {cls.memberCount === 1 ? 'member' : 'members'}
+                                  </Text>
                                 </View>
-                              )}
-                            </TouchableOpacity>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={styles.joinBtn}
+                                onPress={handleDirectBlockJoin}
+                                hitSlop={{ top: 8, bottom: 8, left: 6, right: 8 }}
+                                activeOpacity={0.75}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Join ${cls.title} ${cls.block}`}
+                              >
+                                <Ionicons name="add" size={14} color="white" />
+                                <Text style={styles.joinBtnText}>Join</Text>
+                              </TouchableOpacity>
+                            </View>
                           );
                         })}
                       </View>
@@ -880,6 +929,34 @@ export function SchoolScreen({
           onOpenClass={(classId) => onCourseOpen?.(classId)}
         />
       )}
+
+      <ClassPreviewSheet
+        visible={previewTarget !== null}
+        target={previewTarget}
+        isAlreadyAdded={Boolean(
+          previewTarget &&
+            classes.some(
+              (c) => normalizeClassCode(c.classCode || '') === normalizeClassCode(previewTarget.code)
+            )
+        )}
+        onClose={() => setPreviewTarget(null)}
+        onJoin={async (target) => {
+          const entry = schoolClasses.find(
+            (item) => normalizeClassCode(item.code) === normalizeClassCode(target.code)
+          );
+          if (entry) {
+            await joinFromPreview(entry);
+          }
+        }}
+        onOpenClass={(target) => {
+          const local = classes.find(
+            (c) => normalizeClassCode(c.classCode || '') === normalizeClassCode(target.code)
+          );
+          if (local && onCourseOpen) {
+            onCourseOpen(local.id);
+          }
+        }}
+      />
     </View>
   );
 }
@@ -1083,6 +1160,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 14,
   },
+  classRowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingRight: 10,
+  },
   classColorDot: {
     width: 12,
     height: 12,
@@ -1151,6 +1234,9 @@ const styles = StyleSheet.create({
     paddingVertical: 10, paddingHorizontal: 8,
     backgroundColor: 'white', borderRadius: 14, marginTop: 6,
     borderWidth: 1.5, borderColor: '#F0E0D0',
+  },
+  blockRowMain: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10,
   },
   blockDot: {
     width: 8, height: 8, borderRadius: 4, backgroundColor: colors.maroon, opacity: 0.6,
