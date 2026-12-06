@@ -9,9 +9,20 @@ interface Props {
   onError?: (error: any) => void;
   style?: StyleProp<ViewStyle>;
   onBeforeSignIn?: () => boolean;
+  buttonStyle?: 'black' | 'white';
+  cornerRadius?: number;
+  height?: number;
 }
 
-export function AppleSignInButton({ onSuccess, onError, style, onBeforeSignIn }: Props = {}) {
+export function AppleSignInButton({
+  onSuccess,
+  onError,
+  style,
+  onBeforeSignIn,
+  buttonStyle = 'black',
+  cornerRadius = 16,
+  height = 52,
+}: Props = {}) {
   const [isAvailable, setIsAvailable] = useState(Platform.OS === 'ios');
 
   useEffect(() => {
@@ -25,9 +36,13 @@ export function AppleSignInButton({ onSuccess, onError, style, onBeforeSignIn }:
   return (
     <AppleAuthentication.AppleAuthenticationButton
       buttonType={AppleAuthentication.AppleAuthenticationButtonType.CONTINUE}
-      buttonStyle={AppleAuthentication.AppleAuthenticationButtonStyle.BLACK}
-      cornerRadius={16}
-      style={[{ width: '100%', height: 52 }, style]}
+      buttonStyle={
+        buttonStyle === 'white'
+          ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE
+          : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK
+      }
+      cornerRadius={cornerRadius}
+      style={[{ width: '100%', height }, style]}
       accessibilityLabel="Continue with Apple"
       accessibilityRole="button"
       onPress={async () => {

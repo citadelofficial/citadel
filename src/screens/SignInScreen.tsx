@@ -1,39 +1,46 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View,
+  ActivityIndicator,
+  Alert,
+  Animated,
+  AppState,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  ScrollView,
-  Image,
-  StyleSheet,
-  KeyboardAvoidingView,
-  Platform,
-  Animated,
-  Easing,
-  Linking,
-  Modal,
-  ActivityIndicator,
-  Alert,
-  AppState,
+  View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import * as ImagePicker from 'expo-image-picker';
-import { colors, fonts } from '../theme';
+import { SymbolView } from 'expo-symbols';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { TrueSheet } from '@lodev09/react-native-true-sheet';
+import DateTimePicker from '@react-native-community/datetimepicker';
+import { fonts } from '../theme';
 import { supabase } from '../lib/supabase';
 import { containsObjectionableContent } from '../lib/contentFilter';
 import { AppleSignInButton } from '../components/AppleSignInButton';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
-import { SheetHeader } from '../components/SheetHeader';
-import { ShortSheet } from '../components/ShortSheet';
-import { select, error as hapticError } from '../utils/haptics';
+import LegalSheetModal from '../components/LegalSheetModal';
+import {
+  ONBOARDING_DARK,
+  OnboardingDarkHeader,
+  OnboardingPrimaryButton,
+  useKeyboardTransition,
+} from '../components/OnboardingChrome';
+import SignUpDarkSteps, { SignUpSubStep } from '../components/SignUpDarkSteps';
+import { DEFAULT_AVATAR_COLOR } from '../lib/pickAvatar';
+import { error as hapticError } from '../utils/haptics';
 import { getPrivacyPolicy, getTermsOfService, DEFAULT_SUPPORT_EMAIL } from '../content/legal';
 import { setRecoveryInProgress } from '../lib/passwordRecovery';
 
 const CURRENT_YEAR = new Date().getFullYear();
 const MIN_AGE = 13;
 const MAX_ALLOWED_BIRTH_YEAR = CURRENT_YEAR - MIN_AGE;
-const BIRTH_YEAR_OPTIONS = Array.from({ length: 85 }, (_, i) => CURRENT_YEAR - i);
 
 interface Props {
   onSignIn: (profilePicture: string | null, displayName?: string, isNewAccount?: boolean) => void;
@@ -46,17 +53,52 @@ interface Props {
   userGrade?: string;
   userSchool?: string;
   userSchools?: string[];
+  initialProfilePicture?: string | null;
+  initialAvatarColor?: string;
   supportEmail?: string;
 }
 
-export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, signInOnly, userName, userUsername, userGrade, userSchool, userSchools, supportEmail }: Props) {
+function DarkErrorRow({ message }: { message: string }) {
+  return (
+    <View style={styles.errorRow}>
+      {Platform.OS === 'ios' ? (
+        <SymbolView
+          name="exclamationmark.circle.fill"
+          size={16}
+          tintColor={ONBOARDING_DARK.red}
+        />
+      ) : (
+        <Ionicons name="alert-circle" size={16} color={ONBOARDING_DARK.red} />
+      )}
+      <Text style={styles.errorText}>{message}</Text>
+    </View>
+  );
+}
+
+export function SignInScreen({
+  onSignIn,
+  onBack,
+  onBeforeSignUp,
+  onGoToSignUp,
+  signInOnly,
+  userName,
+  userUsername,
+  userGrade,
+  userSchool,
+  userSchools,
+  initialProfilePicture = null,
+  initialAvatarColor = DEFAULT_AVATAR_COLOR,
+  supportEmail,
+}: Props) {
   const effectiveSupportEmail = supportEmail || DEFAULT_SUPPORT_EMAIL;
   const privacyDoc = getPrivacyPolicy(effectiveSupportEmail);
   const termsDoc = getTermsOfService(effectiveSupportEmail);
   const [mode, setMode] = useState<'signin' | 'signup'>(signInOnly ? 'signin' : 'signup');
-  const [profilePicture, setProfilePicture] = useState<string | null>(null);
+  const [signupSubStep, setSignupSubStep] = useState<SignUpSubStep>('terms');
+  const [aiOptIn, setAiOptIn] = useState(false);
+  const [profilePicture] = useState<string | null>(initialProfilePicture ?? null);
   const [showPassword, setShowPassword] = useState(false);
-  const [displayName, setDisplayName] = useState(userName || '');
+  const [displayName] = useState(userName || '');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -65,15 +107,28 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   const [agreedToPrivacy, setAgreedToPrivacy] = useState(false);
   const [birthYear, setBirthYear] = useState<number | null>(null);
   const [showBirthYearModal, setShowBirthYearModal] = useState(false);
-  const birthYearScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const [pendingBirthDate, setPendingBirthDate] = useState<Date>(() => new Date(CURRENT_YEAR - 16, 0, 1));
+  const birthYearSheetRef = useRef<TrueSheet>(null);
+  const birthYearSheetPresentedRef = useRef(false);
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
 
-  // Bug 1: "already has account" card
+  // "already has account" card (signup Step 7)
   const [showAlreadyExists, setShowAlreadyExists] = useState(false);
 
-  // OTP Verification state (signup)
+  // Sign-in focus & shake
+  const [signInFocusedField, setSignInFocusedField] = useState<'email' | 'password' | null>(null);
+  const [signInShake] = useState(new Animated.Value(0));
+  const signInPasswordRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const { progress } = useKeyboardTransition(250);
+
+  const signInTopGap = 24;
+  const signInTitleSize = progress.interpolate({ inputRange: [0, 1], outputRange: [44, 36] });
+  const signInTitleLineHeight = progress.interpolate({ inputRange: [0, 1], outputRange: [48, 40] });
+  const signInSubtitleToContentGap = progress.interpolate({ inputRange: [0, 1], outputRange: [40, 24] });
+
+  // OTP Verification state (signup Step 8)
   const [showOtp, setShowOtp] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpLoading, setOtpLoading] = useState(false);
@@ -84,18 +139,18 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   const [showUnconfirmedPrompt, setShowUnconfirmedPrompt] = useState(false);
   const otpInputRef = useRef<any>(null);
 
-  // Bug 3: double-submit race prevention (signup OTP)
+  // Double-submit race prevention (signup OTP)
   const verifyingRef = useRef(false);
   const lastVerifiedCodeRef = useRef('');
 
-  // H-1: Login rate limiting — brute-force protection
+  // Login rate limiting
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockoutUntil, setLockoutUntil] = useState(0);
 
-  // H-3: OTP attempt limiting
+  // OTP attempt limiting
   const [otpAttempts, setOtpAttempts] = useState(0);
 
-  // Bug 2: Password reset by code
+  // Password reset by code
   const [resetStep, setResetStep] = useState<'email' | 'code' | 'password' | 'done'>('email');
   const [showReset, setShowReset] = useState(false);
   const [resetCode, setResetCode] = useState('');
@@ -105,20 +160,18 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   const [resetPasswordError, setResetPasswordError] = useState<string | null>(null);
   const [resetPasswordFieldError, setResetPasswordFieldError] = useState(false);
   const [resetCodeShake] = useState(new Animated.Value(0));
+  const [resetCodeFocused, setResetCodeFocused] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
   const [resetResendCooldown, setResetResendCooldown] = useState(0);
   const [resetResendLoading, setResetResendLoading] = useState(false);
   const resetCodeInputRef = useRef<any>(null);
   const newPasswordInputRef = useRef<any>(null);
-  // Bug 3: double-submit race prevention (reset OTP)
+  const confirmNewPasswordInputRef = useRef<any>(null);
   const resetVerifyingRef = useRef(false);
   const lastResetCodeRef = useRef('');
-
-  const introOpacity = useRef(new Animated.Value(0)).current;
-  const introTranslate = useRef(new Animated.Value(18)).current;
-  const avatarPulse = useRef(new Animated.Value(0)).current;
 
   const triggerShake = useCallback((anim: Animated.Value) => {
     anim.setValue(0);
@@ -132,24 +185,10 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   }, []);
 
   useEffect(() => {
-    introOpacity.setValue(0);
-    introTranslate.setValue(18);
-
-    Animated.parallel([
-      Animated.timing(introOpacity, {
-        toValue: 1,
-        duration: 320,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(introTranslate, {
-        toValue: 0,
-        duration: 340,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [mode, showOtp, showReset, resetStep, introOpacity, introTranslate]);
+    if (showOtp) {
+      setSignupSubStep('verify');
+    }
+  }, [showOtp]);
 
   useEffect(() => {
     if (showReset && resetStep === 'password') {
@@ -226,75 +265,6 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     focusResetCode,
   ]);
 
-  useEffect(() => {
-    const pulseLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(avatarPulse, {
-          toValue: 1,
-          duration: 1100,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(avatarPulse, {
-          toValue: 0,
-          duration: 1100,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: true,
-        }),
-      ])
-    );
-
-    if (mode === 'signup') pulseLoop.start();
-    return () => pulseLoop.stop();
-  }, [mode, avatarPulse]);
-
-  const pickFromLibrary = async () => {
-    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (status !== 'granted') {
-      Alert.alert('Permission Needed', 'Please allow access to your photo library in Settings.');
-      return;
-    }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.7,
-      allowsMultipleSelection: false,
-    });
-    if (!result.canceled && result.assets[0]) {
-      setProfilePicture(result.assets[0].uri);
-    }
-  };
-
-  const takePhoto = async () => {
-    const { status } = await ImagePicker.requestCameraPermissionsAsync();
-    if (status !== 'granted') {
-      Alert.alert('Permission Needed', 'Please allow camera access in Settings to take a photo.');
-      return;
-    }
-    const result = await ImagePicker.launchCameraAsync({
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.7,
-      cameraType: ImagePicker.CameraType.front,
-    });
-    if (!result.canceled && result.assets[0]) {
-      setProfilePicture(result.assets[0].uri);
-    }
-  };
-
-  const pickImage = () => {
-    Alert.alert(
-      'Profile Photo',
-      'How would you like to add your photo?',
-      [
-        { text: 'Take Photo', onPress: takePhoto },
-        { text: 'Choose from Library', onPress: pickFromLibrary },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
-  };
-
   const handleSelectBirthYear = (year: number) => {
     setShowBirthYearModal(false);
     if (year > MAX_ALLOWED_BIRTH_YEAR) {
@@ -306,20 +276,26 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
       setBirthYear(null);
       return;
     }
-    select();
     setBirthYear(year);
   };
 
   const handleAuth = async () => {
     setError(null);
 
-    // Validation
+    const failSignIn = (message: string) => {
+      hapticError();
+      triggerShake(signInShake);
+      setError(message);
+    };
+
     if (!email.trim()) {
-      setError('Please enter your email address.');
+      if (mode === 'signin') failSignIn('Please enter your email address.');
+      else setError('Please enter your email address.');
       return;
     }
     if (!password) {
-      setError('Please enter your password.');
+      if (mode === 'signin') failSignIn('Please enter your password.');
+      else setError('Please enter your password.');
       return;
     }
 
@@ -328,12 +304,12 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         setError('Display name contains prohibited language.');
         return;
       }
-      if (password.length < 6) {
-        setError('Password must be at least 6 characters.');
+      if (password.length < 8 || !/\d/.test(password)) {
+        setError('Password must be at least 8 characters and include at least 1 number.');
         return;
       }
       if (password !== confirmPassword) {
-        setError('Passwords don\'t match.');
+        setError("Passwords don't match.");
         return;
       }
       if (!birthYear || birthYear > MAX_ALLOWED_BIRTH_YEAR) {
@@ -350,19 +326,14 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
       }
     }
 
-    if (mode === 'signin') {
-      if (!agreedToTerms) {
-        setError('Please read and agree to the Terms of Service to sign in.');
-        return;
-      }
-    }
-
-    // H-1: Check if user is locked out from too many failed attempts
+    // Check if user is locked out from too many failed attempts
     if (mode === 'signin') {
       const now = Date.now();
       if (lockoutUntil > now) {
         const remaining = Math.ceil((lockoutUntil - now) / 1000);
-        setError(`Too many failed attempts. Please wait ${remaining} second${remaining !== 1 ? 's' : ''} and try again.`);
+        failSignIn(
+          `Too many failed attempts. Please wait ${remaining} second${remaining !== 1 ? 's' : ''} and try again.`
+        );
         return;
       }
     }
@@ -371,8 +342,6 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
 
     try {
       if (mode === 'signup') {
-        // Signal to App.tsx BEFORE the auth call so the tutorial flag is set
-        // before onAuthStateChange fires
         onBeforeSignUp?.();
 
         const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
@@ -390,7 +359,6 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           },
         });
 
-        // Bug 1: Catch "User already registered" error string
         if (signUpError) {
           if (signUpError.message?.toLowerCase().includes('user already registered')) {
             setShowAlreadyExists(true);
@@ -402,18 +370,15 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           return;
         }
 
-        // Bug 1: signUp for existing email with confirmation on returns identities=[]
         if (signUpData?.user && (signUpData.user.identities?.length ?? 1) === 0) {
           setShowAlreadyExists(true);
           setLoading(false);
           return;
         }
 
-        // Check if session was returned immediately (e.g. if email confirmation is disabled in Supabase)
         if (signUpData?.session) {
           onSignIn(profilePicture, displayName.trim() || undefined, true);
         } else {
-          // Show 6-digit input for email OTP verification
           setShowOtp(true);
           setOtpCode('');
           setOtpError(null);
@@ -428,38 +393,33 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
 
         if (signInError) {
           if (signInError.message?.toLowerCase().includes('email not confirmed')) {
-            setError(signInError.message);
             setShowUnconfirmedPrompt(true);
-          } else {
-            setError(signInError.message);
           }
-          // H-1: Track failed login attempts with exponential backoff
-          setFailedAttempts(prev => {
+          failSignIn(signInError.message);
+          setFailedAttempts((prev) => {
             const next = prev + 1;
-            if (next >= 8) setLockoutUntil(Date.now() + 300_000);      // 5 min
-            else if (next >= 5) setLockoutUntil(Date.now() + 60_000);  // 1 min
-            else if (next >= 3) setLockoutUntil(Date.now() + 30_000);  // 30 sec
+            if (next >= 8) setLockoutUntil(Date.now() + 300_000);
+            else if (next >= 5) setLockoutUntil(Date.now() + 60_000);
+            else if (next >= 3) setLockoutUntil(Date.now() + 30_000);
             return next;
           });
           setLoading(false);
           return;
         }
 
-        // H-1: Reset on successful sign-in
         setFailedAttempts(0);
         setLockoutUntil(0);
-        // Sign-in successful — onAuthStateChange in App.tsx will handle navigation
         onSignIn(profilePicture, undefined, false);
       }
     } catch (err: any) {
-      setError(err?.message || 'An unexpected error occurred.');
+      if (mode === 'signin') failSignIn(err?.message || 'An unexpected error occurred.');
+      else setError(err?.message || 'An unexpected error occurred.');
     } finally {
       setLoading(false);
     }
   };
 
   const handleOtpChange = (text: string) => {
-    // Bug 4: paste support — strip spaces, dashes, non-digits
     const cleaned = text.replace(/[\s\-]/g, '').replace(/[^0-9]/g, '').slice(0, 6);
     setOtpCode(cleaned);
     setOtpError(null);
@@ -469,10 +429,8 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
   };
 
   const verifyOtpCode = async (codeToVerify: string) => {
-    // Bug 3: synchronous lock — prevents double-submit from iOS autofill
     if (verifyingRef.current) return;
     if (codeToVerify === lastVerifiedCodeRef.current && otpLoading) return;
-    // H-3: Block after too many failed OTP attempts
     if (otpAttempts >= 5) {
       setOtpLoading(false);
       verifyingRef.current = false;
@@ -484,8 +442,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     setOtpLoading(true);
     setOtpError(null);
     try {
-      // Bug 3: try 'signup' first; fall back to 'email' on ANY error
-      let { data, error: verifyError } = await supabase.auth.verifyOtp({
+      let { error: verifyError } = await supabase.auth.verifyOtp({
         email: email.trim(),
         token: codeToVerify.trim(),
         type: 'signup' as any,
@@ -497,20 +454,17 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
           token: codeToVerify.trim(),
           type: 'email',
         });
-        data = fallback.data;
         verifyError = fallback.error;
       }
 
-      // Bug 3: if second attempt also errors, check if session already exists before surfacing
       if (verifyError) {
         const { data: sessionData } = await supabase.auth.getSession();
         if (sessionData?.session) {
-          // A parallel call already verified — just proceed
           onSignIn(profilePicture, displayName.trim() || undefined, true);
           return;
         }
-        setOtpAttempts(prev => prev + 1); // H-3: Track failed OTP attempts
-        // Bug 4: shake animation + clear code on wrong code
+        setOtpAttempts((prev) => prev + 1);
+        hapticError();
         triggerShake(otpShake);
         setOtpCode('');
         lastVerifiedCodeRef.current = '';
@@ -519,7 +473,6 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         return;
       }
 
-      // Successful verification! onAuthStateChange will trigger in App.tsx
       onSignIn(profilePicture, displayName.trim() || undefined, true);
     } catch (err: any) {
       setOtpError(err?.message || 'Verification failed. Please try again.');
@@ -552,10 +505,24 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     }
   };
 
-  // Bug 2: Password reset — send code then verify with 'recovery' type
+  // Password reset — email entry -> code -> new password -> done
+  const handleOpenResetEntry = () => {
+    setError(null);
+    setResetCodeError(null);
+    setResetPasswordError(null);
+    setResetPasswordFieldError(false);
+    if (email.trim()) {
+      handleStartReset();
+    } else {
+      setResetStep('email');
+      setShowReset(true);
+    }
+  };
+
   const handleStartReset = async () => {
     const resetEmail = email.trim();
     if (!resetEmail) {
+      hapticError();
       setError('Please enter your email address first.');
       return;
     }
@@ -564,6 +531,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     try {
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(resetEmail);
       if (resetError) {
+        hapticError();
         setError(resetError.message);
       } else {
         setResetStep('code');
@@ -577,6 +545,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
         setResetResendCooldown(60);
       }
     } catch (err: any) {
+      hapticError();
       setError(err?.message || 'Failed to send reset code.');
     } finally {
       setLoading(false);
@@ -622,7 +591,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
       setResetPasswordError(null);
       setResetPasswordFieldError(false);
       setResetStep('password');
-    } catch (err: any) {
+    } catch {
       setRecoveryInProgress(false);
       hapticError();
       triggerShake(resetCodeShake);
@@ -642,11 +611,13 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     setResetPasswordFieldError(false);
 
     if (newPassword.length < 6) {
+      hapticError();
       setResetPasswordFieldError(true);
       setResetPasswordError('Password must be at least 6 characters.');
       return;
     }
     if (newPassword !== confirmNewPassword) {
+      hapticError();
       setResetPasswordFieldError(true);
       setResetPasswordError("Passwords don't match.");
       return;
@@ -656,6 +627,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     try {
       const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
       if (updateError) {
+        hapticError();
         const errorCode = (updateError as { code?: string })?.code;
         const message = updateError.message || '';
         setResetPasswordFieldError(true);
@@ -671,6 +643,7 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
       setResetPasswordFieldError(false);
       setResetStep('done');
     } catch (err: any) {
+      hapticError();
       setResetPasswordFieldError(true);
       setResetPasswordError(err?.message || 'Could not update password. Please try again.');
     } finally {
@@ -697,1237 +670,944 @@ export function SignInScreen({ onSignIn, onBack, onBeforeSignUp, onGoToSignUp, s
     }
   };
 
-  const pulseScale = avatarPulse.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1, 1.16],
-  });
+  const handlePersistPendingSignupPrefs = () => {
+    AsyncStorage.setItem('citadel_pending_ai_consent', aiOptIn ? '1' : '0').catch(() => {});
+    AsyncStorage.setItem('citadel_pending_age_verified', new Date().toISOString()).catch(() => {});
+  };
 
-  const pulseOpacity = avatarPulse.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.28, 0.08],
-  });
+  const handleSocialSignUpSuccess = async () => {
+    handlePersistPendingSignupPrefs();
+    const nowIso = new Date().toISOString();
+    try {
+      await supabase.auth.updateUser({
+        data: {
+          ...(userName ? { display_name: userName } : {}),
+          ...(userUsername ? { username: userUsername } : {}),
+          ...(userGrade ? { grade: userGrade } : {}),
+          ...(userSchool ? { school: userSchool } : {}),
+          ...(userSchools && userSchools.length > 0 ? { schools: userSchools } : {}),
+          age_verified_at: nowIso,
+        },
+      });
+    } catch {}
+    onSignIn(profilePicture, displayName.trim() || undefined, true);
+  };
 
-  return (
-    <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={styles.blobTop} />
-      <View style={styles.blobBottom} />
+  useEffect(() => {
+    if (showBirthYearModal) {
+      setPendingBirthDate(new Date(birthYear ?? CURRENT_YEAR - 16, 0, 1));
+      if (!birthYearSheetPresentedRef.current) {
+        birthYearSheetPresentedRef.current = true;
+        birthYearSheetRef.current?.present().catch(() => {
+          birthYearSheetPresentedRef.current = false;
+        });
+      }
+    } else if (birthYearSheetPresentedRef.current) {
+      birthYearSheetPresentedRef.current = false;
+      birthYearSheetRef.current?.dismiss().catch(() => {});
+    }
+  }, [showBirthYearModal, birthYear]);
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-        <TouchableOpacity
-          onPress={
-            showReset
-              ? () => {
-                  if (resetStep === 'password') {
-                    setRecoveryInProgress(false);
-                    supabase.auth.signOut().catch(() => {});
-                  }
-                  setShowReset(false);
-                  setResetStep('email');
-                  setResetCodeError(null);
-                  setResetPasswordError(null);
-                  setResetPasswordFieldError(false);
-                  setResetCodeLoading(false);
-                  setResetPasswordLoading(false);
-                  resetVerifyingRef.current = false;
-                }
-              : showOtp
-              ? () => {
-                  setShowOtp(false);
-                  setOtpLoading(false);
-                  verifyingRef.current = false;
-                }
-              : onBack
-          }
-          style={styles.backBtn}
-          accessibilityRole="button"
-          accessibilityLabel={showReset ? 'Back to sign in' : showOtp ? 'Go back to sign in form' : 'Go back'}
-        >
-          <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
-        </TouchableOpacity>
+  const legalModals = (
+    <>
+      <TrueSheet
+        ref={birthYearSheetRef}
+        detents={['auto']}
+        grabber={true}
+        cornerRadius={24}
+        backgroundColor={ONBOARDING_DARK.surface}
+        backgroundStyle={{ backgroundColor: ONBOARDING_DARK.surface }}
+        onDidPresent={() => {
+          birthYearSheetPresentedRef.current = true;
+        }}
+        onDidDismiss={() => {
+          birthYearSheetPresentedRef.current = false;
+          setShowBirthYearModal(false);
+        }}
+      >
+        <View style={styles.birthSheetContent}>
+          <Text style={styles.birthSheetTitle}>When were you born?</Text>
+          <Text style={styles.birthSheetSubtitle}>We only keep the year.</Text>
 
-        <View style={styles.logoRow}>
-          <Image source={require('../../assets/citadel-logo.png')} style={styles.logoImg} />
-          <Text style={styles.logoText}>Citadel</Text>
-        </View>
+          <DateTimePicker
+            mode="date"
+            display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+            themeVariant="dark"
+            textColor={ONBOARDING_DARK.ink}
+            maximumDate={new Date()}
+            minimumDate={new Date(1900, 0, 1)}
+            value={pendingBirthDate}
+            onChange={(_, selected) => {
+              if (selected) setPendingBirthDate(selected);
+            }}
+            style={styles.birthDatePicker}
+          />
 
-        {!signInOnly && !showOtp && !showReset && (
-          <View style={styles.toggleRow}>
-            <TouchableOpacity style={[styles.toggleBtn, mode === 'signup' && styles.toggleActive]} onPress={() => { setMode('signup'); setError(null); }} accessibilityRole="tab" accessibilityLabel="Sign Up" accessibilityState={{ selected: mode === 'signup' }}>
-              <Text style={[styles.toggleText, mode === 'signup' && styles.toggleTextActive]}>Sign Up</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.toggleBtn, mode === 'signin' && styles.toggleActive]} onPress={() => { setMode('signin'); setError(null); }} accessibilityRole="tab" accessibilityLabel="Sign In" accessibilityState={{ selected: mode === 'signin' }}>
-              <Text style={[styles.toggleText, mode === 'signin' && styles.toggleTextActive]}>Sign In</Text>
-            </TouchableOpacity>
+          <View style={styles.birthSheetFooter}>
+            <OnboardingPrimaryButton
+              title="Done"
+              onPress={() => {
+                const chosenYear = pendingBirthDate.getFullYear();
+                setShowBirthYearModal(false);
+                handleSelectBirthYear(chosenYear);
+              }}
+            />
           </View>
-        )}
+        </View>
+      </TrueSheet>
 
-        <Animated.View
-          style={{
-            opacity: introOpacity,
-            transform: [{ translateY: introTranslate }],
+      <LegalSheetModal
+        visible={showPrivacyModal}
+        kind="privacy"
+        doc={privacyDoc}
+        supportEmail={effectiveSupportEmail}
+        onClose={() => setShowPrivacyModal(false)}
+        onAgree={mode === 'signup' ? () => setAgreedToPrivacy(true) : undefined}
+      />
+
+      <LegalSheetModal
+        visible={showTermsModal}
+        kind="terms"
+        doc={termsDoc}
+        supportEmail={effectiveSupportEmail}
+        onClose={() => setShowTermsModal(false)}
+        onAgree={mode === 'signup' ? () => setAgreedToTerms(true) : undefined}
+      />
+    </>
+  );
+
+  // Dark 3-step sign-up flow (Terms -> Account -> Verify)
+  if (mode === 'signup' && !signInOnly && !showReset) {
+    return (
+      <View style={{ flex: 1, backgroundColor: ONBOARDING_DARK.bg }}>
+        <SignUpDarkSteps
+          subStep={signupSubStep}
+          userName={userName || displayName || ''}
+          userUsername={userUsername || ''}
+          userGrade={userGrade || ''}
+          userSchool={userSchool || ''}
+          profilePicture={profilePicture}
+          avatarColor={initialAvatarColor}
+          agreedToTerms={agreedToTerms}
+          agreedToPrivacy={agreedToPrivacy}
+          onToggleLegalAgreed={() => {
+            const next = !(agreedToTerms && agreedToPrivacy);
+            setAgreedToTerms(next);
+            setAgreedToPrivacy(next);
           }}
+          birthYear={birthYear}
+          onOpenBirthYearPicker={() => setShowBirthYearModal(true)}
+          onOpenTermsModal={() => setShowTermsModal(true)}
+          onOpenPrivacyModal={() => setShowPrivacyModal(true)}
+          aiOptIn={aiOptIn}
+          onChangeAiOptIn={(val) => {
+            setAiOptIn(val);
+            AsyncStorage.setItem('citadel_pending_ai_consent', val ? '1' : '0').catch(() => {});
+          }}
+          onContinueFromTerms={() => {
+            handlePersistPendingSignupPrefs();
+            setError(null);
+            setSignupSubStep('account');
+          }}
+          email={email}
+          onChangeEmail={(v) => {
+            setEmail(v);
+            if (error) setError(null);
+          }}
+          password={password}
+          onChangePassword={(v) => {
+            setPassword(v);
+            setConfirmPassword(v);
+            if (error) setError(null);
+          }}
+          showPassword={showPassword}
+          onToggleShowPassword={() => setShowPassword((prev) => !prev)}
+          loading={loading}
+          error={error}
+          showAlreadyExists={showAlreadyExists}
+          onSwitchToSignIn={() => {
+            setShowAlreadyExists(false);
+            setError(null);
+            setPassword('');
+            setConfirmPassword('');
+            setMode('signin');
+          }}
+          onAlreadyExistsForgotPassword={() => {
+            setShowAlreadyExists(false);
+            setMode('signin');
+            setError(null);
+            setPassword('');
+            setConfirmPassword('');
+            handleStartReset();
+          }}
+          onSubmitAccount={() => {
+            handlePersistPendingSignupPrefs();
+            handleAuth();
+          }}
+          onBeforeSocialAuth={() => {
+            if (!birthYear || birthYear > MAX_ALLOWED_BIRTH_YEAR || !agreedToPrivacy || !agreedToTerms) {
+              setSignupSubStep('terms');
+              return false;
+            }
+            onBeforeSignUp?.();
+            handlePersistPendingSignupPrefs();
+            return true;
+          }}
+          onSocialSuccess={handleSocialSignUpSuccess}
+          onSocialError={(msg) => setError(msg)}
+          otpCode={otpCode}
+          onChangeOtpCode={handleOtpChange}
+          otpInputRef={otpInputRef}
+          otpLoading={otpLoading}
+          otpError={otpError}
+          otpShake={otpShake}
+          resendCooldown={resendCooldown}
+          resendLoading={resendLoading}
+          onVerifyOtp={() => verifyOtpCode(otpCode)}
+          onResendOtp={handleResendOtp}
+          onBack={() => {
+            if (signupSubStep === 'verify') {
+              setShowOtp(false);
+              setOtpCode('');
+              setOtpError(null);
+              setSignupSubStep('account');
+            } else if (signupSubStep === 'account') {
+              setError(null);
+              setSignupSubStep('terms');
+            } else {
+              onBack();
+            }
+          }}
+        />
+        {legalModals}
+      </View>
+    );
+  }
+
+  // Dark Password Reset flow (email -> code -> password -> done)
+  if (showReset) {
+    const handleResetBack = () => {
+      if (resetStep === 'password') {
+        setRecoveryInProgress(false);
+        supabase.auth.signOut().catch(() => {});
+      }
+      setShowReset(false);
+      setResetStep('email');
+      setResetCodeError(null);
+      setResetPasswordError(null);
+      setResetPasswordFieldError(false);
+      setResetCodeLoading(false);
+      setResetPasswordLoading(false);
+      resetVerifyingRef.current = false;
+    };
+
+    return (
+      <SafeAreaView style={styles.darkRoot} edges={['top', 'bottom']}>
+        <OnboardingDarkHeader showProgress={false} onBack={handleResetBack} backLabel="Back to sign in" />
+
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
-          {showReset ? (
-            /* ── Bug 2: Password Reset by Code ── */
-            <View>
-              {resetStep === 'code' ? (
-                <>
-                  <View style={styles.otpHeaderCard}>
-                    <View style={styles.otpIconBadge}>
-                      <Ionicons name="lock-open" size={30} color={colors.maroon} />
-                    </View>
-                    <Text style={styles.h1}>Reset your password</Text>
-                    <Text style={styles.subtitle}>
-                      Code sent to{'\n'}
-                      <Text style={{ fontFamily: fonts.bold, color: colors.textPrimary }}>{email.trim()}</Text>
-                      {'  '}
-                      <Text
-                        style={{ color: colors.maroon, fontFamily: fonts.semiBold }}
-                        onPress={() => {
-                          setRecoveryInProgress(false);
-                          setShowReset(false);
-                          setResetStep('email');
-                          setResetCodeError(null);
-                        }}
-                      >
-                        Wrong email?
-                      </Text>
-                    </Text>
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={styles.darkScrollContent}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            showsVerticalScrollIndicator={false}
+          >
+            {resetStep === 'email' && (
+              <Animated.View style={{ marginTop: signInTopGap }}>
+                <Animated.Text style={[styles.darkTitle, { fontSize: signInTitleSize, lineHeight: signInTitleLineHeight }]}>
+                  Reset your password
+                </Animated.Text>
+                <Text style={styles.darkSubtitle}>
+                  Enter your email address and we'll send you a 6-digit code.
+                </Text>
+
+                <Animated.View style={{ marginTop: signInSubtitleToContentGap, gap: 24 }}>
+                  <View style={styles.darkInputShell}>
+                    <TextInput
+                      style={styles.darkTextInput}
+                      value={email}
+                      onChangeText={(t) => {
+                        setEmail(t);
+                        if (error) setError(null);
+                      }}
+                      placeholder="Email address"
+                      placeholderTextColor={ONBOARDING_DARK.subtle}
+                      selectionColor={ONBOARDING_DARK.ink}
+                      keyboardType="email-address"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      textContentType="username"
+                      autoComplete="email"
+                      autoFocus
+                      returnKeyType="done"
+                      onSubmitEditing={handleStartReset}
+                      accessibilityLabel="Email address"
+                    />
                   </View>
 
-                  <View style={styles.otpCard}>
-                    <Text style={styles.otpInstructions}>
-                      Enter the 6-digit code sent to your email.
-                    </Text>
+                  {error && <DarkErrorRow message={error} />}
+                </Animated.View>
+              </Animated.View>
+            )}
 
-                    {/* Bug 4 UX: shake-able OTP boxes for reset */}
-                    <Animated.View style={[styles.otpInputContainer, { transform: [{ translateX: resetCodeShake }] }]}>
-                      <TouchableOpacity
-                        activeOpacity={1}
-                        onPress={focusResetCode}
-                        style={styles.otpBoxesRow}
-                      >
-                        {[0, 1, 2, 3, 4, 5].map((index) => {
-                          const char = resetCode[index] || '';
-                          const isCurrent = resetCode.length === index;
+            {resetStep === 'code' && (
+              <Animated.View style={{ marginTop: signInTopGap }}>
+                <Animated.Text style={[styles.darkTitle, { fontSize: signInTitleSize, lineHeight: signInTitleLineHeight }]}>
+                  Reset your password
+                </Animated.Text>
+                <Text style={styles.darkSubtitle}>
+                  Code sent to <Text style={styles.emailHighlight}>{email.trim()}</Text>
+                </Text>
+
+                <Animated.View style={{ marginTop: signInSubtitleToContentGap, gap: 24 }}>
+                  <TouchableOpacity
+                    onPress={handleResetBack}
+                    style={styles.wrongEmailBtn}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.wrongEmailText}>Wrong email?</Text>
+                  </TouchableOpacity>
+
+                  <Animated.View style={{ transform: [{ translateX: resetCodeShake }] }}>
+                    <Pressable onPress={focusResetCode} accessible={false} style={styles.otpPressable}>
+                      <View style={styles.otpBoxesRow}>
+                        {Array.from({ length: 6 }).map((_, idx) => {
+                          const char = resetCode[idx] || '';
+                          const isActive =
+                            resetCodeFocused && idx === Math.min(resetCode.length, 5) && resetCode.length < 6;
                           return (
                             <View
-                              key={index}
+                              key={idx}
                               style={[
-                                styles.otpBox,
-                                char ? styles.otpBoxFilled : null,
-                                isCurrent && !resetCodeLoading ? styles.otpBoxActive : null,
-                                resetCodeLoading ? { opacity: 0.5 } : null,
-                                resetCodeError ? styles.otpBoxError : null,
+                                styles.otpDigitBox,
+                                char !== '' && styles.otpDigitBoxFilled,
+                                isActive && styles.otpDigitBoxActive,
+                                resetCodeError ? styles.otpDigitBoxError : null,
+                                resetCodeLoading ? { opacity: 0.55 } : null,
                               ]}
                             >
-                              <Text style={styles.otpBoxText}>{char}</Text>
+                              {char ? (
+                                <Text style={styles.otpDigitText}>{char}</Text>
+                              ) : isActive ? (
+                                <View style={styles.otpCaret} />
+                              ) : null}
                             </View>
                           );
                         })}
-                      </TouchableOpacity>
+                      </View>
 
                       <TextInput
                         ref={resetCodeInputRef}
-                        style={styles.otpHiddenInput}
                         value={resetCode}
                         onChangeText={handleResetCodeChange}
                         keyboardType="number-pad"
-                        maxLength={6}
                         textContentType="oneTimeCode"
                         autoComplete="one-time-code"
+                        maxLength={6}
                         autoFocus
                         editable={!resetCodeLoading}
+                        onFocus={() => setResetCodeFocused(true)}
+                        onBlur={() => setResetCodeFocused(false)}
+                        style={styles.otpHiddenInput}
                         accessibilityLabel="Enter 6-digit reset code"
                       />
-                    </Animated.View>
+                    </Pressable>
+                  </Animated.View>
 
-                    {resetCodeLoading && (
-                      <View style={{ alignItems: 'center', marginBottom: 12 }}>
-                        <ActivityIndicator size="small" color={colors.maroon} />
-                      </View>
-                    )}
+                  {resetCodeLoading && (
+                    <ActivityIndicator size="small" color={ONBOARDING_DARK.ink} />
+                  )}
 
-                    {resetCodeError && (
-                      <View style={styles.errorBox}>
-                        <Ionicons name="alert-circle" size={16} color="#dc2626" />
-                        <Text style={styles.errorText}>{resetCodeError}</Text>
-                      </View>
-                    )}
+                  {resetCodeError && <DarkErrorRow message={resetCodeError} />}
 
-                    <View style={{ alignItems: 'center', marginTop: 18 }}>
-                      <TouchableOpacity
-                        onPress={handleResendResetCode}
-                        disabled={resetResendCooldown > 0 || resetResendLoading}
-                        style={{ paddingVertical: 8, paddingHorizontal: 12 }}
-                        accessibilityRole="button"
-                        accessibilityLabel={resetResendCooldown > 0 ? `Resend code in ${resetResendCooldown} seconds` : 'Resend reset code'}
-                      >
-                        {resetResendLoading ? (
-                          <ActivityIndicator size="small" color={colors.maroon} />
-                        ) : (
-                          <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textSecondary }}>
-                            Didn't receive the code?{' '}
-                            <Text style={{ fontFamily: fonts.bold, color: resetResendCooldown > 0 ? colors.textTertiary : colors.maroon }}>
-                              {resetResendCooldown > 0 ? `Resend in ${resetResendCooldown}s` : 'Resend Code'}
-                            </Text>
-                          </Text>
-                        )}
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                </>
-              ) : resetStep === 'password' ? (
-                <>
-                  <View style={styles.otpHeaderCard}>
-                    <View style={styles.otpIconBadge}>
-                      <Ionicons name="key" size={30} color={colors.maroon} />
-                    </View>
-                    <Text style={styles.h1}>Choose a new password</Text>
-                    <Text style={styles.subtitle}>
-                      Create a strong password for{' '}
-                      <Text style={{ fontFamily: fonts.bold, color: colors.textPrimary }}>{email.trim()}</Text>
-                    </Text>
-                  </View>
-
-                  <View style={styles.otpCard}>
-                    <View style={styles.field}>
-                      <Text style={styles.label}>New Password</Text>
-                      <View style={styles.passwordWrap}>
-                        <TextInput
-                          ref={newPasswordInputRef}
-                          style={[styles.input, styles.inputPassword, resetPasswordFieldError && styles.inputError]}
-                          placeholder="New password (min 6 characters)"
-                          placeholderTextColor={colors.textTertiary}
-                          value={newPassword}
-                          onChangeText={(t) => {
-                            setNewPassword(t);
-                            setResetPasswordError(null);
-                            setResetPasswordFieldError(false);
-                          }}
-                          secureTextEntry={!showNewPassword}
-                          autoFocus
-                          accessibilityLabel="New password"
-                        />
-                        <TouchableOpacity
-                          onPress={() => setShowNewPassword(!showNewPassword)}
-                          style={styles.eyeBtn}
-                          accessibilityRole="button"
-                          accessibilityLabel={showNewPassword ? 'Hide password' : 'Show password'}
-                        >
-                          <Ionicons name={showNewPassword ? 'eye-off' : 'eye'} size={18} color={colors.textTertiary} />
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-
-                    <View style={styles.field}>
-                      <Text style={styles.label}>Confirm New Password</Text>
-                      <TextInput
-                        style={[styles.input, resetPasswordFieldError && styles.inputError]}
-                        placeholder="Repeat new password"
-                        placeholderTextColor={colors.textTertiary}
-                        value={confirmNewPassword}
-                        onChangeText={(t) => {
-                          setConfirmNewPassword(t);
-                          setResetPasswordError(null);
-                          setResetPasswordFieldError(false);
-                        }}
-                        secureTextEntry
-                        accessibilityLabel="Confirm new password"
-                      />
-                    </View>
-
-                    {resetPasswordError && (
-                      <View style={styles.errorBox}>
-                        <Ionicons name="alert-circle" size={16} color="#dc2626" />
-                        <Text style={styles.errorText}>{resetPasswordError}</Text>
-                      </View>
-                    )}
-
-                    <TouchableOpacity
-                      style={[styles.submitBtn, resetPasswordLoading && { opacity: 0.6 }]}
-                      onPress={handleSaveResetPassword}
-                      activeOpacity={0.88}
-                      disabled={resetPasswordLoading}
-                      accessibilityRole="button"
-                      accessibilityLabel="Set new password"
-                    >
-                      {resetPasswordLoading ? (
-                        <ActivityIndicator size="small" color="white" />
-                      ) : (
-                        <>
-                          <Text style={styles.submitText}>Set New Password</Text>
-                          <Ionicons name="arrow-forward" size={18} color="white" />
-                        </>
-                      )}
-                    </TouchableOpacity>
-                  </View>
-                </>
-              ) : resetStep === 'done' ? (
-                <View style={{ alignItems: 'center', paddingTop: 40 }}>
-                  <View style={[styles.otpIconBadge, { width: 72, height: 72, borderRadius: 24, marginBottom: 20 }]}>
-                    <Ionicons name="checkmark-circle" size={40} color={colors.maroon} />
-                  </View>
-                  <Text style={[styles.h1, { textAlign: 'center' }]}>Password updated!</Text>
-                  <Text style={[styles.subtitle, { textAlign: 'center', marginBottom: 32 }]}>
-                    You're signed in. Welcome back.
-                  </Text>
                   <TouchableOpacity
-                    style={styles.submitBtn}
-                    onPress={() => {
-                      setRecoveryInProgress(false);
-                      onSignIn(profilePicture, undefined, false);
-                    }}
-                    activeOpacity={0.88}
+                    onPress={handleResendResetCode}
+                    disabled={resetResendCooldown > 0 || resetResendLoading}
+                    style={styles.resendResetBtn}
                     accessibilityRole="button"
-                    accessibilityLabel="Continue to Citadel"
+                    accessibilityLabel={
+                      resetResendCooldown > 0
+                        ? `Resend code in ${resetResendCooldown} seconds`
+                        : 'Resend reset code'
+                    }
                   >
-                    <Text style={styles.submitText}>Continue</Text>
-                    <Ionicons name="arrow-forward" size={18} color="white" />
-                  </TouchableOpacity>
-                </View>
-              ) : null}
-            </View>
-          ) : showOtp ? (
-            <View>
-              <View style={styles.otpHeaderCard}>
-                <View style={styles.otpIconBadge}>
-                  <Ionicons name="mail-unread" size={30} color={colors.maroon} />
-                </View>
-                <Text style={styles.h1}>Check your email</Text>
-                {/* Bug 4: "wrong email?" link */}
-                <Text style={styles.subtitle}>
-                  Code sent to{'\n'}
-                  <Text style={{ fontFamily: fonts.bold, color: colors.textPrimary }}>{email.trim()}</Text>
-                  {'  '}
-                  <Text
-                    style={{ color: colors.maroon, fontFamily: fonts.semiBold, fontSize: 13 }}
-                    onPress={() => {
-                      setShowOtp(false);
-                      setOtpError(null);
-                      setOtpLoading(false);
-                      verifyingRef.current = false;
-                    }}
-                  >
-                    Wrong email?
-                  </Text>
-                </Text>
-              </View>
-
-              <View style={styles.otpCard}>
-                <Text style={styles.otpInstructions}>
-                  Enter the 6-digit code to verify your email and finish creating your account.
-                </Text>
-
-                {/* Bug 4: shake-able OTP boxes + tap-to-focus hidden input */}
-                <Animated.View style={[styles.otpInputContainer, { transform: [{ translateX: otpShake }] }]}>
-                  <TouchableOpacity
-                    activeOpacity={1}
-                    onPress={focusOtp}
-                    style={styles.otpBoxesRow}
-                  >
-                    {[0, 1, 2, 3, 4, 5].map((index) => {
-                      const char = otpCode[index] || '';
-                      const isCurrent = otpCode.length === index;
-                      return (
-                        <View
-                          key={index}
+                    {resetResendLoading ? (
+                      <ActivityIndicator size="small" color={ONBOARDING_DARK.ink} />
+                    ) : (
+                      <Text style={styles.resendResetText}>
+                        Didn't receive the code?{' '}
+                        <Text
                           style={[
-                            styles.otpBox,
-                            char ? styles.otpBoxFilled : null,
-                            isCurrent && !otpLoading ? styles.otpBoxActive : null,
-                            otpLoading ? { opacity: 0.5 } : null,
-                            otpError ? styles.otpBoxError : null,
+                            styles.resendResetStrong,
+                            resetResendCooldown > 0 && { color: ONBOARDING_DARK.subtle },
                           ]}
                         >
-                          <Text style={styles.otpBoxText}>{char}</Text>
-                        </View>
-                      );
-                    })}
-                  </TouchableOpacity>
-
-                  <TextInput
-                    ref={otpInputRef}
-                    style={styles.otpHiddenInput}
-                    value={otpCode}
-                    onChangeText={handleOtpChange}
-                    keyboardType="number-pad"
-                    maxLength={6}
-                    textContentType="oneTimeCode"
-                    autoComplete="one-time-code"
-                    autoFocus={true}
-                    editable={!otpLoading}
-                    accessibilityLabel="Enter 6-digit verification code"
-                    accessibilityHint="Type the code sent to your email"
-                  />
-                </Animated.View>
-
-                {otpError && (
-                  <View style={styles.errorBox}>
-                    <Ionicons name="alert-circle" size={16} color="#dc2626" />
-                    <Text style={styles.errorText}>{otpError}</Text>
-                  </View>
-                )}
-
-                <TouchableOpacity
-                  style={[
-                    styles.submitBtn,
-                    otpLoading && styles.submitBtnLoading,
-                    otpCode.length < 6 && { opacity: 0.6 },
-                  ]}
-                  onPress={() => verifyOtpCode(otpCode)}
-                  activeOpacity={0.88}
-                  disabled={otpLoading || otpCode.length < 6}
-                  accessibilityRole="button"
-                  accessibilityLabel="Verify and continue"
-                  accessibilityState={{ disabled: otpLoading || otpCode.length < 6 }}
-                >
-                  {otpLoading ? (
-                    <ActivityIndicator size="small" color="white" />
-                  ) : (
-                    <>
-                      <Text style={styles.submitText}>Verify & Continue</Text>
-                      <Ionicons name="arrow-forward" size={18} color="white" />
-                    </>
-                  )}
-                </TouchableOpacity>
-
-                <View style={{ alignItems: 'center', marginTop: 18 }}>
-                  <TouchableOpacity
-                    onPress={handleResendOtp}
-                    disabled={resendCooldown > 0 || resendLoading}
-                    style={{ paddingVertical: 8, paddingHorizontal: 12 }}
-                    accessibilityRole="button"
-                    accessibilityLabel={resendCooldown > 0 ? `Resend code in ${resendCooldown} seconds` : 'Resend verification code'}
-                  >
-                    {resendLoading ? (
-                      <ActivityIndicator size="small" color={colors.maroon} />
-                    ) : (
-                      <Text style={{ fontSize: 13, fontFamily: fonts.medium, color: colors.textSecondary }}>
-                        Didn't receive the code?{' '}
-                        <Text style={{ fontFamily: fonts.bold, color: resendCooldown > 0 ? colors.textTertiary : colors.maroon }}>
-                          {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend Code'}
+                          {resetResendCooldown > 0 ? `Resend in ${resetResendCooldown}s` : 'Resend Code'}
                         </Text>
                       </Text>
                     )}
                   </TouchableOpacity>
-                </View>
-              </View>
-            </View>
-          ) : (
-            <>
-              <Text style={styles.h1}>
-                {mode === 'signup'
-                  ? `Create your account${userName ? `, ${userName}` : ''}`
-                  : 'Welcome back'}
-              </Text>
-          <Text style={styles.subtitle}>
-            {mode === 'signup' ? 'Build your study identity in seconds.' : 'Sign in to pick up where you left off.'}
-          </Text>
+                </Animated.View>
+              </Animated.View>
+            )}
 
-          {mode === 'signup' && (
-            <View style={styles.photoCard}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                <Text style={styles.photoTitle}>Profile picture</Text>
-                <View style={{ backgroundColor: '#F0E0D0', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 4 }}>
-                  <Text style={{ fontSize: 11, fontFamily: fonts.bold, color: colors.textSecondary }}>OPTIONAL</Text>
-                </View>
-              </View>
-              <Text style={styles.photoSubtitle}>Add a photo so friends can find you — or skip for now.</Text>
+            {resetStep === 'password' && (
+              <Animated.View style={{ marginTop: signInTopGap }}>
+                <Animated.Text style={[styles.darkTitle, { fontSize: signInTitleSize, lineHeight: signInTitleLineHeight }]}>
+                  Choose a new password
+                </Animated.Text>
+                <Text style={styles.darkSubtitle}>
+                  Create a strong password for <Text style={styles.emailHighlight}>{email.trim()}</Text>
+                </Text>
 
-              <View style={styles.avatarStage}>
-                <Animated.View
-                  style={[
-                    styles.avatarPulse,
-                    {
-                      transform: [{ scale: pulseScale }],
-                      opacity: pulseOpacity,
-                    },
-                  ]}
-                />
+                <Animated.View style={{ marginTop: signInSubtitleToContentGap, gap: 24 }}>
+                  <View
+                    style={[
+                      styles.darkInputShell,
+                      styles.passwordRow,
+                      resetPasswordFieldError && styles.darkInputShellError,
+                    ]}
+                  >
+                    <TextInput
+                      ref={newPasswordInputRef}
+                      style={[styles.darkTextInput, { flex: 1 }]}
+                      placeholder="New password (min 6 characters)"
+                      placeholderTextColor={ONBOARDING_DARK.subtle}
+                      selectionColor={ONBOARDING_DARK.ink}
+                      value={newPassword}
+                      onChangeText={(t) => {
+                        setNewPassword(t);
+                        setResetPasswordError(null);
+                        setResetPasswordFieldError(false);
+                      }}
+                      secureTextEntry={!showNewPassword}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      textContentType="newPassword"
+                      returnKeyType="next"
+                      onSubmitEditing={() => confirmNewPasswordInputRef.current?.focus()}
+                      autoFocus
+                      accessibilityLabel="New password"
+                    />
+                    <TouchableOpacity
+                      onPress={() => setShowNewPassword((prev) => !prev)}
+                      style={styles.eyeButton}
+                      accessibilityRole="button"
+                      accessibilityLabel={showNewPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {Platform.OS === 'ios' ? (
+                        <SymbolView
+                          name={showNewPassword ? 'eye.slash.fill' : 'eye.fill'}
+                          size={18}
+                          tintColor={ONBOARDING_DARK.muted}
+                        />
+                      ) : (
+                        <Ionicons name={showNewPassword ? 'eye-off' : 'eye'} size={18} color={ONBOARDING_DARK.muted} />
+                      )}
+                    </TouchableOpacity>
+                  </View>
 
-                <TouchableOpacity onPress={pickImage} style={styles.avatarWrap} activeOpacity={0.9}>
-                  {profilePicture ? (
-                    <Image source={{ uri: profilePicture }} style={styles.avatar} />
+                  <View
+                    style={[
+                      styles.darkInputShell,
+                      styles.passwordRow,
+                      resetPasswordFieldError && styles.darkInputShellError,
+                    ]}
+                  >
+                    <TextInput
+                      ref={confirmNewPasswordInputRef}
+                      style={[styles.darkTextInput, { flex: 1 }]}
+                      placeholder="Repeat new password"
+                      placeholderTextColor={ONBOARDING_DARK.subtle}
+                      selectionColor={ONBOARDING_DARK.ink}
+                      value={confirmNewPassword}
+                      onChangeText={(t) => {
+                        setConfirmNewPassword(t);
+                        setResetPasswordError(null);
+                        setResetPasswordFieldError(false);
+                      }}
+                      secureTextEntry={!showConfirmNewPassword}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      textContentType="newPassword"
+                      returnKeyType="done"
+                      onSubmitEditing={handleSaveResetPassword}
+                      accessibilityLabel="Confirm new password"
+                    />
+                    <TouchableOpacity
+                      onPress={() => setShowConfirmNewPassword((prev) => !prev)}
+                      style={styles.eyeButton}
+                      accessibilityRole="button"
+                      accessibilityLabel={showConfirmNewPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {Platform.OS === 'ios' ? (
+                        <SymbolView
+                          name={showConfirmNewPassword ? 'eye.slash.fill' : 'eye.fill'}
+                          size={18}
+                          tintColor={ONBOARDING_DARK.muted}
+                        />
+                      ) : (
+                        <Ionicons name={showConfirmNewPassword ? 'eye-off' : 'eye'} size={18} color={ONBOARDING_DARK.muted} />
+                      )}
+                    </TouchableOpacity>
+                  </View>
+
+                  {resetPasswordError && <DarkErrorRow message={resetPasswordError} />}
+                </Animated.View>
+              </Animated.View>
+            )}
+
+            {resetStep === 'done' && (
+              <View style={styles.resetDoneWrap}>
+                <View style={styles.resetDoneIconBadge}>
+                  {Platform.OS === 'ios' ? (
+                    <SymbolView name="checkmark.circle.fill" size={44} tintColor={ONBOARDING_DARK.green} />
                   ) : (
-                    <View style={styles.avatarEmpty}>
-                      <Ionicons name="person" size={42} color={colors.textTertiary} />
-                    </View>
+                    <Ionicons name="checkmark-circle" size={44} color={ONBOARDING_DARK.green} />
+                  )}
+                </View>
+                <Text style={[styles.darkTitle, { textAlign: 'center', fontSize: 44, lineHeight: 48 }]}>
+                  Password updated!
+                </Text>
+                <Text style={[styles.darkSubtitle, { textAlign: 'center' }]}>
+                  You're signed in. Welcome back.
+                </Text>
+              </View>
+            )}
+          </ScrollView>
+
+          {(resetStep === 'email' || resetStep === 'password' || resetStep === 'done') && (
+            <View style={styles.bottomCtaBar}>
+              {resetStep === 'email' && (
+                <OnboardingPrimaryButton
+                  title="Send Reset Code"
+                  onPress={handleStartReset}
+                  loading={loading}
+                  disabled={!email.trim() || loading}
+                />
+              )}
+              {resetStep === 'password' && (
+                <OnboardingPrimaryButton
+                  title="Set New Password"
+                  onPress={handleSaveResetPassword}
+                  loading={resetPasswordLoading}
+                  disabled={resetPasswordLoading}
+                />
+              )}
+              {resetStep === 'done' && (
+                <OnboardingPrimaryButton
+                  title="Continue"
+                  onPress={() => {
+                    setRecoveryInProgress(false);
+                    onSignIn(profilePicture, undefined, false);
+                  }}
+                />
+              )}
+            </View>
+          )}
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    );
+  }
+
+  // Dark Sign In Screen
+  return (
+    <SafeAreaView style={styles.darkRoot} edges={['top', 'bottom']}>
+      <OnboardingDarkHeader showProgress={false} onBack={onBack} backLabel="Back" />
+
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.darkScrollContent}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+          showsVerticalScrollIndicator={false}
+        >
+          <Animated.View style={{ marginTop: signInTopGap }}>
+            <Animated.Text style={[styles.darkTitle, { fontSize: signInTitleSize, lineHeight: signInTitleLineHeight }]}>
+              Welcome back
+            </Animated.Text>
+            <Text style={styles.darkSubtitle}>Sign in to get to your classes.</Text>
+          </Animated.View>
+
+          <Animated.View style={{ marginTop: signInSubtitleToContentGap, gap: 24 }}>
+            <View style={styles.socialButtonsStack}>
+              <AppleSignInButton
+                buttonStyle="white"
+                cornerRadius={30}
+                height={60}
+                onSuccess={() => onSignIn(profilePicture, undefined, false)}
+                onError={(e) => {
+                  hapticError();
+                  setError(e?.message || 'Apple sign in failed');
+                }}
+              />
+              <GoogleSignInButton
+                variant="dark"
+                style={{ height: 58, borderRadius: 29 }}
+                onSuccess={() => onSignIn(profilePicture, undefined, false)}
+                onError={(e) => {
+                  hapticError();
+                  setError(e?.message || 'Google sign in failed');
+                }}
+              />
+            </View>
+
+            <View style={styles.orDividerRow}>
+              <View style={styles.orLine} />
+              <Text style={styles.orText}>or</Text>
+              <View style={styles.orLine} />
+            </View>
+
+            <Animated.View style={[styles.fieldsGroup, { transform: [{ translateX: signInShake }] }]}>
+              <View
+                style={[
+                  styles.darkInputShell,
+                  signInFocusedField === 'email' && styles.darkInputShellFocused,
+                  error ? styles.darkInputShellError : null,
+                ]}
+              >
+                <TextInput
+                  style={styles.darkTextInput}
+                  value={email}
+                  onChangeText={(t) => {
+                    setEmail(t);
+                    if (error) setError(null);
+                    setShowUnconfirmedPrompt(false);
+                  }}
+                  placeholder="Email"
+                  placeholderTextColor={ONBOARDING_DARK.subtle}
+                  selectionColor={ONBOARDING_DARK.ink}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  textContentType="username"
+                  autoComplete="email"
+                  returnKeyType="next"
+                  onFocus={() => setSignInFocusedField('email')}
+                  onBlur={() => setSignInFocusedField((prev) => (prev === 'email' ? null : prev))}
+                  onSubmitEditing={() => signInPasswordRef.current?.focus()}
+                  accessibilityLabel="Email address"
+                />
+              </View>
+
+              <View
+                style={[
+                  styles.darkInputShell,
+                  styles.passwordRow,
+                  signInFocusedField === 'password' && styles.darkInputShellFocused,
+                  error ? styles.darkInputShellError : null,
+                ]}
+              >
+                <TextInput
+                  ref={signInPasswordRef}
+                  style={[styles.darkTextInput, { flex: 1 }]}
+                  value={password}
+                  onChangeText={(t) => {
+                    setPassword(t);
+                    if (error) setError(null);
+                  }}
+                  placeholder="Password"
+                  placeholderTextColor={ONBOARDING_DARK.subtle}
+                  selectionColor={ONBOARDING_DARK.ink}
+                  secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  textContentType="password"
+                  autoComplete="password"
+                  returnKeyType="done"
+                  onFocus={() => setSignInFocusedField('password')}
+                  onBlur={() => setSignInFocusedField((prev) => (prev === 'password' ? null : prev))}
+                  onSubmitEditing={handleAuth}
+                  accessibilityLabel="Password"
+                />
+                <TouchableOpacity
+                  onPress={() => setShowPassword((prev) => !prev)}
+                  style={styles.eyeButton}
+                  accessibilityRole="button"
+                  accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {Platform.OS === 'ios' ? (
+                    <SymbolView
+                      name={showPassword ? 'eye.slash.fill' : 'eye.fill'}
+                      size={18}
+                      tintColor={ONBOARDING_DARK.muted}
+                    />
+                  ) : (
+                    <Ionicons
+                      name={showPassword ? 'eye-off' : 'eye'}
+                      size={18}
+                      color={ONBOARDING_DARK.muted}
+                    />
                   )}
                 </TouchableOpacity>
               </View>
 
-              <TouchableOpacity onPress={pickImage} style={styles.photoActionBtn} activeOpacity={0.85}>
-                <Ionicons name="images" size={18} color="white" />
-                <Text style={styles.photoActionBtnText}>{profilePicture ? 'Change Photo' : 'Choose Photo'}</Text>
-              </TouchableOpacity>
-
-              {profilePicture && (
-                <TouchableOpacity onPress={() => setProfilePicture(null)} style={styles.photoRemoveBtn}>
-                  <Ionicons name="trash-outline" size={16} color={colors.textSecondary} />
-                  <Text style={styles.photoRemoveText}>Remove</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          )}
-
-          {mode === 'signup' && (
-            <View style={styles.field}>
-              <Text style={styles.label}>Full Name</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Your name"
-                placeholderTextColor={colors.textTertiary}
-                value={displayName}
-                onChangeText={setDisplayName}
-                accessibilityLabel="Full name"
-              />
-            </View>
-          )}
-
-          <View style={styles.field}>
-            <Text style={styles.label}>Email</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Email address"
-              placeholderTextColor={colors.textTertiary}
-              value={email}
-              onChangeText={(t) => { setEmail(t); setError(null); }}
-              keyboardType="email-address"
-              autoCapitalize="none"
-              accessibilityLabel="Email address"
-            />
-          </View>
-
-          <View style={styles.field}>
-            <Text style={styles.label}>Password</Text>
-            <View style={styles.passwordWrap}>
-              <TextInput
-                style={[styles.input, styles.inputPassword]}
-                placeholder="Password"
-                placeholderTextColor={colors.textTertiary}
-                value={password}
-                onChangeText={(t) => { setPassword(t); setError(null); }}
-                secureTextEntry={!showPassword}
-                accessibilityLabel="Password"
-              />
-              <TouchableOpacity onPress={() => setShowPassword(!showPassword)} style={styles.eyeBtn} accessibilityRole="button" accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}>
-                <Ionicons name={showPassword ? 'eye-off' : 'eye'} size={18} color={colors.textTertiary} />
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          {/* H-2: Forgot Password link (sign-in mode only) */}
-          {mode === 'signin' && (
-            <View style={{ marginTop: 4, marginBottom: 8 }}>
               <TouchableOpacity
-                onPress={handleStartReset}
+                onPress={handleOpenResetEntry}
                 disabled={loading}
-              >
-                <Text style={{ color: colors.maroon, fontSize: 13, fontFamily: fonts.medium, textAlign: 'right' }}>
-                  Forgot Password?
-                </Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          {mode === 'signup' && (
-            <View style={styles.field}>
-              <Text style={styles.label}>Confirm Password</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Confirm Password"
-                placeholderTextColor={colors.textTertiary}
-                value={confirmPassword}
-                onChangeText={(t) => { setConfirmPassword(t); setError(null); }}
-                secureTextEntry
-                accessibilityLabel="Confirm password"
-              />
-            </View>
-          )}
-
-          {mode === 'signup' && (
-            <View style={styles.consentSection}>
-              <TouchableOpacity
-                style={[
-                  styles.birthYearButton,
-                  birthYear ? styles.birthYearButtonSelected : null,
-                ]}
-                onPress={() => setShowBirthYearModal(true)}
-                activeOpacity={0.7}
+                style={styles.forgotPasswordBtn}
                 accessibilityRole="button"
-                accessibilityLabel="Select birth year"
+                accessibilityLabel="Forgot Password?"
               >
-                <Ionicons
-                  name="calendar-outline"
-                  size={18}
-                  color={birthYear ? colors.maroon : colors.textTertiary}
-                />
-                <Text
-                  style={[
-                    styles.birthYearButtonText,
-                    birthYear ? styles.birthYearButtonTextSelected : null,
-                  ]}
-                >
-                  {birthYear ? `Birth Year: ${birthYear}` : 'Select your birth year'}
-                </Text>
-                <Ionicons name="chevron-down" size={16} color={colors.textTertiary} />
+                <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
               </TouchableOpacity>
+            </Animated.View>
 
+            {error && <DarkErrorRow message={error} />}
+
+            {showUnconfirmedPrompt && (
               <TouchableOpacity
-                style={styles.checkboxRow}
-                onPress={() => setAgreedToPrivacy(!agreedToPrivacy)}
-                activeOpacity={0.7}
-                accessibilityRole="checkbox"
-                accessibilityLabel="I agree to the Privacy Policy"
-                accessibilityState={{ checked: agreedToPrivacy }}
-              >
-                <View style={[styles.checkbox, agreedToPrivacy && styles.checkboxChecked]}>
-                  {agreedToPrivacy && <Ionicons name="checkmark" size={14} color="white" />}
-                </View>
-                <Text style={styles.checkboxLabel}>
-                  I have read and agree to the{' '}
-                  <Text style={styles.privacyLink} onPress={() => setShowPrivacyModal(true)}>Privacy Policy</Text>
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.checkboxRow}
-                onPress={() => setAgreedToTerms(!agreedToTerms)}
-                activeOpacity={0.7}
-                accessibilityRole="checkbox"
-                accessibilityLabel="I agree to the Terms of Service"
-                accessibilityState={{ checked: agreedToTerms }}
-              >
-                <View style={[styles.checkbox, agreedToTerms && styles.checkboxChecked]}>
-                  {agreedToTerms && <Ionicons name="checkmark" size={14} color="white" />}
-                </View>
-                <Text style={styles.checkboxLabel}>
-                  I have read and agree to the{' '}
-                  <Text style={styles.privacyLink} onPress={() => setShowTermsModal(true)}>Terms of Service</Text>
-                </Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          {mode === 'signin' && (
-            <View style={styles.consentSection}>
-              <TouchableOpacity
-                style={styles.checkboxRow}
-                onPress={() => setAgreedToTerms(!agreedToTerms)}
-                activeOpacity={0.7}
-                accessibilityRole="checkbox"
-                accessibilityLabel="I agree to the Terms of Service"
-                accessibilityState={{ checked: agreedToTerms }}
-              >
-                <View style={[styles.checkbox, agreedToTerms && styles.checkboxChecked]}>
-                  {agreedToTerms && <Ionicons name="checkmark" size={14} color="white" />}
-                </View>
-                <Text style={styles.checkboxLabel}>
-                  I have read and agree to the{' '}
-                  <Text style={styles.privacyLink} onPress={() => setShowTermsModal(true)}>Terms of Service</Text>
-                </Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          {error && (
-            <View style={styles.errorBox}>
-              <Ionicons name="alert-circle" size={16} color="#dc2626" />
-              <Text style={styles.errorText}>{error}</Text>
-            </View>
-          )}
-
-          {/* Bug 1: "already has account" card */}
-          {showAlreadyExists && mode === 'signup' && (
-            <View style={styles.alreadyExistsCard}>
-              <Text style={styles.alreadyExistsTitle}>You already have an account with this email.</Text>
-              <TouchableOpacity
-                style={styles.alreadyExistsBtn}
+                style={styles.unconfirmedBtn}
                 onPress={() => {
-                  setShowAlreadyExists(false);
-                  setMode('signin');
-                  setError(null);
-                  setPassword('');
-                  setConfirmPassword('');
+                  setMode('signup');
+                  setSignupSubStep('verify');
+                  setShowOtp(true);
+                  setOtpCode('');
+                  setOtpError(null);
                 }}
                 accessibilityRole="button"
-                accessibilityLabel="Sign in instead"
               >
-                <Text style={styles.alreadyExistsBtnText}>Sign in instead</Text>
+                <Text style={styles.unconfirmedBtnText}>Enter 6-digit confirmation code →</Text>
               </TouchableOpacity>
-              <TouchableOpacity
-                style={{ marginTop: 10, alignSelf: 'center' }}
-                onPress={() => {
-                  setShowAlreadyExists(false);
-                  setMode('signin');
-                  setError(null);
-                  setPassword('');
-                  setConfirmPassword('');
-                  handleStartReset();
-                }}
-                accessibilityRole="button"
-                accessibilityLabel="Forgot your password?"
-              >
-                <Text style={{ fontSize: 13, fontFamily: fonts.semiBold, color: colors.maroon }}>
-                  Forgot your password?
-                </Text>
-              </TouchableOpacity>
-            </View>
-          )}
+            )}
 
-          {showUnconfirmedPrompt && mode === 'signin' && (
             <TouchableOpacity
-              style={styles.unconfirmedBtn}
               onPress={() => {
-                setShowOtp(true);
-                setOtpCode('');
-                setOtpError(null);
-              }}
-            >
-              <Text style={styles.unconfirmedBtnText}>Enter 6-digit confirmation code →</Text>
-            </TouchableOpacity>
-          )}
-
-          {/* Neutral Birth Year Picker Sheet */}
-          <ShortSheet
-            visible={showBirthYearModal}
-            onClose={() => setShowBirthYearModal(false)}
-            title="Select Birth Year"
-            scrollableRef={birthYearScrollRef}
-            maxContentHeight={420}
-          >
-            <Text style={{ fontSize: 12, fontFamily: fonts.regular, color: colors.textSecondary, marginBottom: 10 }}>
-              Citadel is designed for students 13 and older
-            </Text>
-            <ScrollView ref={birthYearScrollRef} style={{ maxHeight: 300 }}>
-              {BIRTH_YEAR_OPTIONS.map((year) => {
-                const isSelected = birthYear === year;
-                return (
-                  <TouchableOpacity
-                    key={year}
-                    style={[styles.birthYearItem, isSelected && { backgroundColor: '#FAF2EC' }]}
-                    onPress={() => handleSelectBirthYear(year)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Birth year ${year}`}
-                  >
-                    <Text style={[styles.birthYearItemText, isSelected && styles.birthYearItemTextSelected]}>
-                      {year}
-                    </Text>
-                    {isSelected && <Ionicons name="checkmark" size={18} color={colors.maroon} />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </ShortSheet>
-
-          {/* Privacy Policy Modal */}
-          <Modal
-            visible={showPrivacyModal}
-            animationType="slide"
-            presentationStyle="pageSheet"
-            onRequestClose={() => setShowPrivacyModal(false)}
-          >
-            <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
-              <SheetHeader
-                title={privacyDoc.title}
-                cancelLabel="Close"
-                onCancel={() => setShowPrivacyModal(false)}
-                actionLabel="Agree"
-                onAction={() => { setAgreedToPrivacy(true); setShowPrivacyModal(false); }}
-              />
-              <ScrollView style={styles.privacyModalScroll} contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 40 }}>
-                <Text style={styles.privacyModalDate}>{privacyDoc.lastUpdated}</Text>
-                <Text style={styles.privacyModalBody}>{privacyDoc.intro}</Text>
-                {privacyDoc.sections.map((section, idx) => (
-                  <View key={idx}>
-                    <Text style={styles.privacyModalSub}>{section.title}</Text>
-                    {section.body && <Text style={styles.privacyModalBody}>{section.body}</Text>}
-                    {section.bullets?.map((bullet, bIdx) => (
-                      <Text key={bIdx} style={styles.bulletItem}>•  {bullet}</Text>
-                    ))}
-                    {section.footer && <Text style={styles.privacyModalBody}>{section.footer}</Text>}
-                  </View>
-                ))}
-              </ScrollView>
-              <View style={{ paddingHorizontal: 20, paddingBottom: 34, paddingTop: 12, backgroundColor: colors.bgSecondary }}>
-                <TouchableOpacity
-                  style={[styles.submitBtn, { marginTop: 0 }]}
-                  onPress={() => { setAgreedToPrivacy(true); setShowPrivacyModal(false); }}
-                  activeOpacity={0.88}
-                >
-                  <Ionicons name="checkmark-circle" size={18} color="white" />
-                  <Text style={styles.submitText}>I Agree</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </Modal>
-
-          {/* Terms & Conditions Modal */}
-          <Modal
-            visible={showTermsModal}
-            animationType="slide"
-            presentationStyle="pageSheet"
-            onRequestClose={() => setShowTermsModal(false)}
-          >
-            <View style={{ flex: 1, backgroundColor: colors.bgSecondary }}>
-              <SheetHeader
-                title={termsDoc.title}
-                cancelLabel="Close"
-                onCancel={() => setShowTermsModal(false)}
-                actionLabel="Agree"
-                onAction={() => { setAgreedToTerms(true); setShowTermsModal(false); }}
-              />
-              <ScrollView style={styles.privacyModalScroll} contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 40 }}>
-                <Text style={styles.privacyModalDate}>{termsDoc.lastUpdated}</Text>
-                <Text style={styles.privacyModalBody}>{termsDoc.intro}</Text>
-                {termsDoc.sections.map((section, idx) => (
-                  <View key={idx}>
-                    <Text style={styles.privacyModalSub}>{section.title}</Text>
-                    {section.body && <Text style={styles.privacyModalBody}>{section.body}</Text>}
-                    {section.bullets?.map((bullet, bIdx) => (
-                      <Text key={bIdx} style={styles.bulletItem}>•  {bullet}</Text>
-                    ))}
-                    {section.footer && <Text style={styles.privacyModalBody}>{section.footer}</Text>}
-                  </View>
-                ))}
-              </ScrollView>
-              <View style={{ paddingHorizontal: 20, paddingBottom: 34, paddingTop: 12, backgroundColor: colors.bgSecondary }}>
-                <TouchableOpacity
-                  style={[styles.submitBtn, { marginTop: 0 }]}
-                  onPress={() => { setAgreedToTerms(true); setShowTermsModal(false); }}
-                  activeOpacity={0.88}
-                >
-                  <Ionicons name="checkmark-circle" size={18} color="white" />
-                  <Text style={styles.submitText}>I Agree</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </Modal>
-
-          <TouchableOpacity
-            style={[styles.submitBtn, loading && styles.submitBtnLoading]}
-            onPress={handleAuth}
-            activeOpacity={0.88}
-            disabled={loading}
-            accessibilityRole="button"
-            accessibilityLabel={mode === 'signup' ? 'Create Account' : 'Sign In'}
-            accessibilityState={{ disabled: loading }}
-          >
-            {loading ? (
-              <ActivityIndicator size="small" color="white" />
-            ) : (
-              <>
-                <Text style={styles.submitText}>{mode === 'signup' ? 'Create Account' : 'Sign In'}</Text>
-                <Ionicons name="arrow-forward" size={18} color="white" />
-              </>
-            )}
-          </TouchableOpacity>
-
-          <View style={styles.socialDividerRow}>
-            <View style={styles.socialDividerLine} />
-            <Text style={styles.socialDividerText}>or</Text>
-            <View style={styles.socialDividerLine} />
-          </View>
-
-          <View style={styles.socialButtonsContainer}>
-            {Platform.OS === 'ios' && (
-              <AppleSignInButton
-                onBeforeSignIn={() => {
-                  if (mode === 'signup') {
-                    if (!birthYear || birthYear > MAX_ALLOWED_BIRTH_YEAR) {
-                      Alert.alert('Birth Year Required', 'Please select your birth year before creating an account.');
-                      setShowBirthYearModal(true);
-                      return false;
-                    }
-                    if (!agreedToPrivacy || !agreedToTerms) {
-                      Alert.alert('Agreements Required', 'Please agree to the Terms of Service and Privacy Policy before continuing.');
-                      return false;
-                    }
-                  }
-                  return true;
-                }}
-                onSuccess={() => onSignIn(profilePicture, undefined, false)}
-              />
-            )}
-            <GoogleSignInButton
-              style={Platform.OS === 'ios' ? { marginTop: 10 } : undefined}
-              onBeforeSignIn={() => {
-                if (mode === 'signup') {
-                  if (!birthYear || birthYear > MAX_ALLOWED_BIRTH_YEAR) {
-                    Alert.alert('Birth Year Required', 'Please select your birth year before creating an account.');
-                    setShowBirthYearModal(true);
-                    return false;
-                  }
-                  if (!agreedToPrivacy || !agreedToTerms) {
-                    Alert.alert('Agreements Required', 'Please agree to the Terms of Service and Privacy Policy before continuing.');
-                    return false;
-                  }
+                if (onGoToSignUp) {
+                  onGoToSignUp();
+                } else {
+                  setMode('signup');
+                  setSignupSubStep('terms');
+                  setError(null);
                 }
-                return true;
               }}
-              onSuccess={() => onSignIn(profilePicture, undefined, false)}
-            />
-          </View>
-
-          {signInOnly && onGoToSignUp && (
-            <TouchableOpacity style={{ alignItems: 'center', marginTop: 20, paddingVertical: 8 }} onPress={onGoToSignUp}>
-              <Text style={{ fontSize: 13, fontFamily: fonts.regular, color: colors.textSecondary }}>
-                Meant to sign up?{' '}
-                <Text style={{ fontFamily: fonts.bold, color: colors.maroon }}>Create an account</Text>
+              style={styles.createAccountBottomBtn}
+              accessibilityRole="button"
+              accessibilityLabel="New to Citadel? Create Account"
+            >
+              <Text style={styles.createAccountText}>
+                New to Citadel? <Text style={styles.createAccountStrong}>Create Account</Text>
               </Text>
             </TouchableOpacity>
-          )}
-            </>
-          )}
-        </Animated.View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+          </Animated.View>
+        </ScrollView>
+
+        <View style={styles.bottomCtaBar}>
+          <OnboardingPrimaryButton
+            title="Sign In"
+            onPress={handleAuth}
+            loading={loading}
+            disabled={loading}
+          />
+        </View>
+      </KeyboardAvoidingView>
+
+      {legalModals}
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#FFF8F2' },
-  blobTop: {
-    position: 'absolute',
-    width: 250,
-    height: 250,
-    borderRadius: 125,
-    backgroundColor: '#F8E0D0',
-    top: -130,
-    right: -60,
+  darkRoot: {
+    flex: 1,
+    backgroundColor: ONBOARDING_DARK.bg,
   },
-  blobBottom: {
-    position: 'absolute',
-    width: 190,
-    height: 190,
-    borderRadius: 95,
-    backgroundColor: '#FBE8DC',
-    bottom: -90,
-    left: -30,
+  darkScrollContent: {
+    paddingHorizontal: 32,
+    paddingBottom: 32,
+    flexGrow: 1,
   },
-  scroll: { flex: 1 },
-  scrollContent: { paddingHorizontal: 28, paddingTop: 56, paddingBottom: 40 },
-  backBtn: {
+  darkTitle: {
+    fontFamily: fonts.serif,
+    color: ONBOARDING_DARK.ink,
+    letterSpacing: -0.4,
+  },
+  darkSubtitle: {
+    fontFamily: fonts.regular,
+    fontSize: 17,
+    lineHeight: 24,
+    color: 'rgba(255, 250, 245, 0.62)',
+    marginTop: 12,
+  },
+  emailHighlight: {
+    fontFamily: fonts.semiBold,
+    color: ONBOARDING_DARK.ink,
+  },
+  socialButtonsStack: {
+    gap: 12,
+  },
+  orDividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  orLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: 'rgba(255, 250, 245, 0.12)',
+  },
+  orText: {
+    fontFamily: fonts.semiBold,
+    fontSize: 12,
+    letterSpacing: 0.6,
+    color: ONBOARDING_DARK.subtle,
+    textTransform: 'uppercase',
+  },
+  fieldsGroup: {
+    gap: 24,
+  },
+  darkInputShell: {
+    minHeight: 60,
+    borderRadius: 18,
+    backgroundColor: ONBOARDING_DARK.surface,
+    borderWidth: 1,
+    borderColor: ONBOARDING_DARK.border,
+    paddingHorizontal: 16,
+    justifyContent: 'center',
+  },
+  darkInputShellFocused: {
+    borderColor: 'rgba(255, 250, 245, 0.4)',
+  },
+  darkInputShellError: {
+    borderColor: ONBOARDING_DARK.red,
+  },
+  passwordRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingRight: 6,
+  },
+  darkTextInput: {
+    fontFamily: fonts.medium,
+    fontSize: 16,
+    color: ONBOARDING_DARK.ink,
+    paddingVertical: 16,
+  },
+  eyeButton: {
     width: 44,
     height: 44,
-    borderRadius: 16,
-    backgroundColor: 'white',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 18,
-    borderWidth: 2,
-    borderColor: '#F0E0D0',
   },
-  logoRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 22 },
-  logoImg: { width: 28, height: 28, borderRadius: 7 },
-  logoText: { fontSize: 24, fontFamily: fonts.serif, color: '#730A0A', letterSpacing: -0.5 },
-  toggleRow: {
-    flexDirection: 'row',
-    backgroundColor: '#F0E0D0',
-    borderRadius: 18,
-    padding: 4,
-    marginBottom: 24,
-  },
-  toggleBtn: { flex: 1, paddingVertical: 12, borderRadius: 16, alignItems: 'center' },
-  toggleActive: { backgroundColor: colors.maroon },
-  toggleText: { fontSize: 14, fontFamily: fonts.bold, color: colors.textSecondary },
-  toggleTextActive: { color: 'white' },
-  h1: { fontSize: 30, fontFamily: fonts.bold, color: colors.textPrimary, marginBottom: 8, letterSpacing: -0.5 },
-  subtitle: { fontSize: 14, color: colors.textSecondary, fontFamily: fonts.regular, marginBottom: 22 },
-  photoCard: {
-    backgroundColor: 'white',
-    borderRadius: 28,
-    borderWidth: 2,
-    borderColor: '#F0E0D0',
-    padding: 20,
-    marginBottom: 22,
-  },
-  photoTitle: { fontSize: 18, fontFamily: fonts.bold, color: colors.textPrimary, marginBottom: 4, letterSpacing: -0.3 },
-  photoSubtitle: { fontSize: 13, color: colors.textSecondary, fontFamily: fonts.regular, marginBottom: 14 },
-  avatarStage: {
-    alignItems: 'center',
+  forgotPasswordBtn: {
+    minHeight: 44,
+    alignSelf: 'flex-end',
     justifyContent: 'center',
-    marginBottom: 14,
-    minHeight: 130,
+    paddingLeft: 12,
+    marginTop: -10,
   },
-  avatarPulse: {
-    position: 'absolute',
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: `${colors.maroon}33`,
+  forgotPasswordText: {
+    fontFamily: fonts.semiBold,
+    fontSize: 15,
+    color: 'rgba(255, 250, 245, 0.7)',
   },
-  avatarWrap: {
-    width: 104,
-    height: 104,
-    borderRadius: 52,
-    borderWidth: 3,
-    borderColor: `${colors.maroon}55`,
-    backgroundColor: '#FFF5ED',
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-  avatarEmpty: { width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' },
-  avatar: { width: '100%', height: '100%' },
-  photoActionBtn: {
-    height: 48,
-    borderRadius: 18,
-    backgroundColor: colors.maroon,
+  errorRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
     gap: 8,
   },
-  photoActionBtnText: { color: 'white', fontSize: 14, fontFamily: fonts.bold },
-  photoRemoveBtn: {
-    marginTop: 10,
-    alignSelf: 'center',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 14,
-    backgroundColor: '#FFF5ED',
-  },
-  photoRemoveText: { fontSize: 12, color: colors.textSecondary, fontFamily: fonts.semiBold },
-  field: { marginBottom: 14 },
-  label: { fontSize: 12, fontFamily: fonts.bold, color: colors.textSecondary, marginBottom: 7 },
-  input: {
-    height: 54,
-    paddingHorizontal: 18,
-    backgroundColor: 'white',
-    borderRadius: 18,
-    fontSize: 14,
+  errorText: {
+    flex: 1,
     fontFamily: fonts.medium,
-    color: colors.textPrimary,
-    borderWidth: 2,
-    borderColor: '#F0E0D0',
+    fontSize: 13,
+    lineHeight: 18,
+    color: ONBOARDING_DARK.red,
   },
-  inputError: {
-    borderColor: '#dc2626',
-    backgroundColor: '#fef2f2',
-  },
-  passwordWrap: { position: 'relative' },
-  inputPassword: { paddingRight: 46 },
-  eyeBtn: { position: 'absolute', right: 14, top: 16 },
-  errorBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: '#fef2f2',
+  unconfirmedBtn: {
+    minHeight: 46,
     borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 10,
+    backgroundColor: ONBOARDING_DARK.surface,
     borderWidth: 1,
-    borderColor: '#fecaca',
-  },
-  errorText: { flex: 1, fontSize: 13, fontFamily: fonts.medium, color: '#dc2626' },
-  submitBtn: {
-    height: 58,
-    backgroundColor: colors.maroon,
-    borderRadius: 20,
+    borderColor: ONBOARDING_DARK.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 14,
-    flexDirection: 'row',
-    gap: 8,
-    shadowColor: colors.maroon,
-    shadowOpacity: 0.3,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 8 },
-  },
-  submitBtnLoading: {
-    opacity: 0.8,
-  },
-  submitText: { fontSize: 16, fontFamily: fonts.bold, color: 'white' },
-
-  // Consent checkboxes & birth year picker
-  consentSection: { marginTop: 4, marginBottom: 6 },
-  birthYearButton: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    paddingVertical: 12,
     paddingHorizontal: 14,
-    borderRadius: 14,
-    backgroundColor: 'white',
-    borderWidth: 1.5,
-    borderColor: '#E8D8CC',
-    marginBottom: 8,
-    gap: 10,
   },
-  birthYearButtonSelected: {
-    borderColor: colors.maroon,
-    backgroundColor: '#FAF2EC',
-  },
-  birthYearButtonText: {
-    flex: 1,
-    fontSize: 14,
-    fontFamily: fonts.medium,
-    color: colors.textTertiary,
-  },
-  birthYearButtonTextSelected: {
-    color: colors.maroon,
-    fontFamily: fonts.bold,
-  },
-  birthYearItem: {
-    paddingVertical: 14,
-    paddingHorizontal: 18,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F0E0D0',
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'space-between' as const,
-  },
-  birthYearItemText: {
-    fontSize: 16,
-    fontFamily: fonts.medium,
-    color: colors.textPrimary,
-  },
-  birthYearItemTextSelected: {
-    color: colors.maroon,
-    fontFamily: fonts.bold,
-  },
-  checkboxRow: {
-    flexDirection: 'row' as const,
-    alignItems: 'flex-start' as const,
-    gap: 12,
-    paddingVertical: 10,
-  },
-  checkbox: {
-    width: 24,
-    height: 24,
-    borderRadius: 8,
-    borderWidth: 2,
-    borderColor: '#F0E0D0',
-    backgroundColor: 'white',
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    marginTop: 1,
-  },
-  checkboxChecked: {
-    backgroundColor: colors.maroon,
-    borderColor: colors.maroon,
-  },
-  checkboxLabel: {
-    flex: 1,
+  unconfirmedBtnText: {
+    fontFamily: fonts.semiBold,
     fontSize: 13,
-    fontFamily: fonts.medium,
-    color: colors.textSecondary,
-    lineHeight: 20,
+    color: ONBOARDING_DARK.ink,
   },
-  privacyLink: {
-    color: colors.maroon,
-    fontFamily: fonts.bold,
-    textDecorationLine: 'underline' as const,
-  },
-
-  // Privacy Policy Modal
-  privacyModalContainer: { flex: 1, backgroundColor: '#FFF8F2' },
-  privacyModalHeader: {
-    flexDirection: 'row' as const,
-    alignItems: 'center' as const,
-    justifyContent: 'space-between' as const,
-    paddingHorizontal: 20,
-    paddingTop: 20,
-    paddingBottom: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F0E0D0',
-  },
-  privacyModalTitle: { fontSize: 18, fontFamily: fonts.bold, color: colors.textPrimary },
-  privacyModalClose: {
-    width: 36, height: 36, borderRadius: 14,
-    backgroundColor: 'white', borderWidth: 2, borderColor: '#F0E0D0',
-    alignItems: 'center' as const, justifyContent: 'center' as const,
-  },
-  privacyModalScroll: { flex: 1 },
-  privacyModalDate: {
-    fontSize: 12, fontFamily: fonts.medium, color: colors.textTertiary,
-    textAlign: 'center' as const, marginTop: 16, marginBottom: 12,
-  },
-  privacyModalSub: {
-    fontSize: 15, fontFamily: fonts.bold, color: colors.textPrimary,
-    marginTop: 18, marginBottom: 6,
-  },
-  privacyModalBody: {
-    fontSize: 13, fontFamily: fonts.regular, color: colors.textSecondary,
-    lineHeight: 21, marginBottom: 4,
-  },
-  bulletItem: {
-    fontSize: 13, fontFamily: fonts.regular, color: colors.textSecondary,
-    lineHeight: 21, paddingLeft: 12, marginBottom: 4,
-  },
-
-  // OTP Verification Styles
-  otpHeaderCard: {
-    marginBottom: 6,
-  },
-  otpIconBadge: {
-    width: 60,
-    height: 60,
-    borderRadius: 20,
-    backgroundColor: '#FFF0E5',
-    borderWidth: 2,
-    borderColor: '#F0D8C8',
+  createAccountBottomBtn: {
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 16,
   },
-  otpCard: {
-    backgroundColor: 'white',
-    borderRadius: 28,
-    borderWidth: 2,
-    borderColor: '#F0E0D0',
-    padding: 22,
-    marginTop: 8,
-    marginBottom: 20,
-  },
-  otpInstructions: {
-    fontSize: 13,
+  createAccountText: {
     fontFamily: fonts.regular,
-    color: colors.textSecondary,
-    marginBottom: 18,
-    lineHeight: 19,
+    fontSize: 15,
+    color: ONBOARDING_DARK.muted,
   },
-  otpInputContainer: {
+  createAccountStrong: {
+    fontFamily: fonts.bold,
+    color: ONBOARDING_DARK.ink,
+  },
+  bottomCtaBar: {
+    paddingHorizontal: 32,
+    paddingTop: 0,
+    paddingBottom: 16,
+    backgroundColor: ONBOARDING_DARK.bg,
+  },
+  wrongEmailBtn: {
+    minHeight: 44,
+    alignSelf: 'flex-start',
+    justifyContent: 'center',
+  },
+  wrongEmailText: {
+    fontFamily: fonts.semiBold,
+    fontSize: 14,
+    color: ONBOARDING_DARK.ink,
+    textDecorationLine: 'underline',
+  },
+  otpStage: {
+    marginTop: 6,
+  },
+  otpPressable: {
     position: 'relative',
-    marginBottom: 18,
   },
   otpBoxesRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     gap: 8,
   },
-  otpBox: {
+  otpDigitBox: {
     flex: 1,
-    height: 56,
+    maxWidth: 52,
+    height: 68,
     borderRadius: 16,
-    borderWidth: 2,
-    borderColor: '#F0E0D0',
-    backgroundColor: '#FFFBF7',
+    backgroundColor: ONBOARDING_DARK.surface,
+    borderWidth: 1.5,
+    borderColor: ONBOARDING_DARK.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  otpBoxFilled: {
-    borderColor: colors.maroon,
-    backgroundColor: 'white',
+  otpDigitBoxFilled: {
+    borderColor: ONBOARDING_DARK.borderStrong,
   },
-  otpBoxActive: {
-    borderColor: colors.maroon,
-    backgroundColor: '#FFF5ED',
-    borderWidth: 2.5,
+  otpDigitBoxActive: {
+    borderColor: ONBOARDING_DARK.ink,
+    backgroundColor: '#232020',
   },
-  otpBoxError: {
-    borderColor: '#dc2626',
-    backgroundColor: '#fef2f2',
+  otpDigitBoxError: {
+    borderColor: ONBOARDING_DARK.red,
   },
-  otpBoxText: {
-    fontSize: 22,
-    fontFamily: fonts.bold,
-    color: colors.textPrimary,
+  otpDigitText: {
+    fontFamily: fonts.serif,
+    fontSize: 40,
+    color: ONBOARDING_DARK.ink,
+  },
+  otpCaret: {
+    width: 2,
+    height: 28,
+    borderRadius: 1,
+    backgroundColor: ONBOARDING_DARK.caretRed,
   },
   otpHiddenInput: {
     position: 'absolute',
@@ -1936,72 +1616,64 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     opacity: 0.01,
-    fontSize: 1,
     color: 'transparent',
   },
-  unconfirmedBtn: {
-    marginTop: 8,
-    marginBottom: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 14,
-    backgroundColor: '#FFF0E5',
-    borderWidth: 1.5,
-    borderColor: '#F0D8C8',
+  resendResetBtn: {
+    minHeight: 44,
     alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 10,
   },
-  unconfirmedBtnText: {
-    fontSize: 13,
+  resendResetText: {
+    fontFamily: fonts.medium,
+    fontSize: 14,
+    color: ONBOARDING_DARK.muted,
+  },
+  resendResetStrong: {
     fontFamily: fonts.bold,
-    color: colors.maroon,
+    color: ONBOARDING_DARK.ink,
   },
-  socialDividerRow: {
-    flexDirection: 'row',
+  resetDoneWrap: {
     alignItems: 'center',
-    marginVertical: 18,
-    gap: 12,
+    paddingTop: 48,
+    gap: 10,
   },
-  socialDividerLine: {
-    flex: 1,
-    height: 1,
-    backgroundColor: '#E8D5C4',
+  resetDoneIconBadge: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: ONBOARDING_DARK.surface,
+    borderWidth: 1,
+    borderColor: ONBOARDING_DARK.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
   },
-  socialDividerText: {
-    fontSize: 12,
-    fontFamily: fonts.semiBold,
-    color: colors.textTertiary,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+  birthSheetContent: {
+    paddingHorizontal: 24,
+    paddingTop: 18,
+    paddingBottom: 24,
   },
-  socialButtonsContainer: {
+  birthSheetTitle: {
+    fontFamily: fonts.bold,
+    fontSize: 20,
+    lineHeight: 24,
+    color: ONBOARDING_DARK.ink,
+  },
+  birthSheetSubtitle: {
+    fontFamily: fonts.regular,
+    fontSize: 15,
+    lineHeight: 21,
+    color: 'rgba(255, 250, 245, 0.6)',
+    marginTop: 6,
+  },
+  birthDatePicker: {
+    alignSelf: 'center',
     width: '100%',
-  },
-  // Bug 1: Already exists card
-  alreadyExistsCard: {
     marginTop: 8,
-    marginBottom: 10,
-    padding: 18,
-    backgroundColor: '#FFF5ED',
-    borderRadius: 18,
-    borderWidth: 1.5,
-    borderColor: '#F0D8C8',
+    marginBottom: 8,
   },
-  alreadyExistsTitle: {
-    fontSize: 14,
-    fontFamily: fonts.semiBold,
-    color: colors.textPrimary,
-    marginBottom: 14,
-    lineHeight: 20,
-  },
-  alreadyExistsBtn: {
-    backgroundColor: colors.maroon,
-    borderRadius: 14,
-    paddingVertical: 12,
-    alignItems: 'center' as const,
-  },
-  alreadyExistsBtnText: {
-    fontSize: 14,
-    fontFamily: fonts.bold,
-    color: 'white',
+  birthSheetFooter: {
+    marginTop: 8,
   },
 });

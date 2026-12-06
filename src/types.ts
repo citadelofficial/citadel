@@ -6,6 +6,7 @@ export interface UserData {
   schools: string[];
   primarySchool: string;
   profilePicture: string | null;
+  avatarColor?: string;
   aiConsentAt?: string | null;
   ageVerifiedAt?: string | null;
 }
@@ -130,6 +131,7 @@ export type Screen =
   | 'splash'
   | 'onboarding'
   | 'signin'
+  | 'welcome-done'
   | 'home'
   | 'profile'
   | 'person-profile'

@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   StyleProp,
   ViewStyle,
+  TextStyle,
   Platform,
 } from 'react-native';
 import { signInWithGoogle } from '../lib/googleAuth';
@@ -16,11 +17,21 @@ interface Props {
   onSuccess?: () => void;
   onError?: (error: any) => void;
   style?: StyleProp<ViewStyle>;
+  textStyle?: StyleProp<TextStyle>;
+  variant?: 'light' | 'dark';
   disabled?: boolean;
   onBeforeSignIn?: () => boolean;
 }
 
-export function GoogleSignInButton({ onSuccess, onError, style, disabled, onBeforeSignIn }: Props) {
+export function GoogleSignInButton({
+  onSuccess,
+  onError,
+  style,
+  textStyle,
+  variant = 'light',
+  disabled,
+  onBeforeSignIn,
+}: Props) {
   const [loading, setLoading] = useState(false);
 
   const handlePress = async () => {
@@ -37,9 +48,16 @@ export function GoogleSignInButton({ onSuccess, onError, style, disabled, onBefo
     }
   };
 
+  const isDark = variant === 'dark';
+
   return (
     <TouchableOpacity
-      style={[styles.button, style, (disabled || loading) && styles.disabled]}
+      style={[
+        styles.button,
+        isDark && styles.buttonDark,
+        style,
+        (disabled || loading) && styles.disabled,
+      ]}
       onPress={handlePress}
       activeOpacity={0.85}
       disabled={disabled || loading}
@@ -48,7 +66,7 @@ export function GoogleSignInButton({ onSuccess, onError, style, disabled, onBefo
       accessibilityState={{ disabled: disabled || loading }}
     >
       {loading ? (
-        <ActivityIndicator size="small" color="#1F2937" />
+        <ActivityIndicator size="small" color={isDark ? '#fffaf5' : '#1F2937'} />
       ) : (
         <>
           <Image
@@ -56,7 +74,7 @@ export function GoogleSignInButton({ onSuccess, onError, style, disabled, onBefo
             style={styles.logo}
             resizeMode="contain"
           />
-          <Text style={styles.text}>Continue with Google</Text>
+          <Text style={[styles.text, isDark && styles.textDark, textStyle]}>Continue with Google</Text>
         </>
       )}
     </TouchableOpacity>
@@ -87,6 +105,11 @@ const styles = StyleSheet.create({
       },
     }),
   },
+  buttonDark: {
+    backgroundColor: '#1D1B1B',
+    borderColor: 'rgba(255, 250, 245, 0.2)',
+    borderWidth: 1,
+  },
   logo: {
     width: 20,
     height: 20,
@@ -96,6 +119,9 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semiBold,
     color: '#1F2937',
     letterSpacing: -0.2,
+  },
+  textDark: {
+    color: '#fffaf5',
   },
   disabled: {
     opacity: 0.7,

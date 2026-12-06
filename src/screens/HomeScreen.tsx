@@ -102,6 +102,8 @@ interface Props {
   onTutorialBack?: () => void;
   onTutorialSkip?: () => void;
   friendsCount?: number;
+  autoOpenAddClass?: boolean;
+  onAutoOpenAddClassHandled?: () => void;
 }
 
 const blocks = ['Block 1', 'Block 2', 'Block 3', 'Block 4', 'Block 5', 'Block 6', 'Block 7', 'Block 8'];
@@ -145,6 +147,8 @@ export function HomeScreen({
   onTutorialBack = () => { },
   onTutorialSkip = () => { },
   friendsCount = 0,
+  autoOpenAddClass = false,
+  onAutoOpenAddClassHandled,
 }: Props) {
   const insets = useSafeAreaInsets();
   const { tabBarHeight, bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
@@ -614,6 +618,15 @@ export function HomeScreen({
     setAddClassInitialBlock(initialBlock);
     setShowAddClass(true);
   }, []);
+
+  useEffect(() => {
+    if (!autoOpenAddClass) return;
+    onAutoOpenAddClassHandled?.();
+    const timer = setTimeout(() => {
+      openAddClassSheet();
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [autoOpenAddClass, onAutoOpenAddClassHandled, openAddClassSheet]);
 
   const handleClassCreated = useCallback(
     (classId: string) => {

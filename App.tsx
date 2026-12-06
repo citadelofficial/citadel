@@ -23,8 +23,10 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useFonts, SpaceGrotesk_400Regular, SpaceGrotesk_500Medium, SpaceGrotesk_600SemiBold, SpaceGrotesk_700Bold } from '@expo-google-fonts/space-grotesk';
 import { InstrumentSerif_400Regular } from '@expo-google-fonts/instrument-serif';
 import { SplashScreen } from './src/screens/SplashScreen';
-import { OnboardingScreen } from './src/screens/OnboardingScreen';
+import { OnboardingScreen, OnboardingResultData } from './src/screens/OnboardingScreen';
 import { SignInScreen } from './src/screens/SignInScreen';
+import WelcomeDoneScreen from './src/screens/WelcomeDoneScreen';
+import { DEFAULT_AVATAR_COLOR } from './src/lib/pickAvatar';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { CourseDetailScreen } from './src/screens/CourseDetailScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
@@ -94,8 +96,12 @@ export default function App() {
     currentScreenRef.current = currentScreen;
   }, [currentScreen]);
   const [signInOnly, setSignInOnly] = useState(false);
+  const [onboardingKey, setOnboardingKey] = useState(0);
+  const [onboardingInitialStep, setOnboardingInitialStep] = useState(0);
+  const [onboardingDraft, setOnboardingDraft] = useState<Partial<OnboardingResultData>>({});
+  const [autoOpenAddClass, setAutoOpenAddClass] = useState(false);
   const [navigationHistory, setNavigationHistory] = useState<Screen[]>([]);
-  const [userData, setUserData] = useState<UserData>({ name: '', username: '', email: '', grade: '', schools: [], primarySchool: '', profilePicture: null });
+  const [userData, setUserData] = useState<UserData>({ name: '', username: '', email: '', grade: '', schools: [], primarySchool: '', profilePicture: null, avatarColor: DEFAULT_AVATAR_COLOR });
   const [classes, setClasses] = useState<ClassData[]>(defaultClasses);
   const [shortcuts, setShortcuts] = useState<ShortcutItem[]>([]);
   const [friends, setFriends] = useState<FriendData[]>([]);
@@ -115,6 +121,7 @@ export default function App() {
   const [authInitialized, setAuthInitialized] = useState(false);
   const [tutorialStep, setTutorialStep] = useState(0);
   const pendingTutorialRef = useRef(false);
+  const pendingWelcomeDoneRef = useRef(false);
   const { width: windowWidth } = useWindowDimensions();
   const screenWidth = windowWidth > 0 ? windowWidth : Dimensions.get('window').width;
   const classBackX = useRef(new Animated.Value(Dimensions.get('window').width)).current;
@@ -166,6 +173,33 @@ export default function App() {
   latestClassesRef.current = classes;
   const removedCodesRef = useRef<Set<string>>(new Set());
 
+  const resetOnboardingState = useCallback((incrementKey = true) => {
+    AsyncStorage.multiRemove([
+      'citadel_pending_onboarding',
+      'citadel_pending_ai_consent',
+      'citadel_pending_age_verified',
+    ]).catch(() => {});
+    pendingWelcomeDoneRef.current = false;
+    pendingTutorialRef.current = false;
+    setAutoOpenAddClass(false);
+    setSignInOnly(false);
+    setOnboardingDraft({});
+    setOnboardingInitialStep(0);
+    setUserData({
+      name: '',
+      username: '',
+      email: '',
+      grade: '',
+      schools: [],
+      primarySchool: '',
+      profilePicture: null,
+      avatarColor: DEFAULT_AVATAR_COLOR,
+    });
+    if (incrementKey) {
+      setOnboardingKey((k) => k + 1);
+    }
+  }, []);
+
   // ═══════════════════════════════════════════
   // AUTH
   // ═══════════════════════════════════════════
@@ -176,6 +210,7 @@ export default function App() {
         console.warn('Auth session error, signing out:', error.message);
         supabase.auth.signOut().catch(() => {});
         setSession(null);
+        resetOnboardingState(true);
         setAuthInitialized(true);
         return;
       }
@@ -192,6 +227,7 @@ export default function App() {
     }).catch((err) => {
       console.warn('Auth getSession exception:', err);
       setSession(null);
+      resetOnboardingState(true);
       setAuthInitialized(true);
     });
 
@@ -202,6 +238,7 @@ export default function App() {
         setRecoveryInProgress(false);
         supabase.auth.signOut().catch(() => {});
         setSession(null);
+        resetOnboardingState(true);
         setCurrentScreen('onboarding');
         return;
       }
@@ -211,7 +248,6 @@ export default function App() {
           fetchProfile(currentSession.user.id);
         }
       } else {
-        setUserData({ name: '', username: '', email: '', grade: '', schools: [], primarySchool: '', profilePicture: null });
         setClasses([]);
         setShortcuts([]);
         setFriends([]);
@@ -224,13 +260,14 @@ export default function App() {
         removedCodesRef.current.clear();
         pendingClassesSaveRef.current = false;
         if (currentScreenRef.current !== 'signin') {
+          resetOnboardingState(true);
           setCurrentScreen('onboarding');
         }
       }
     });
 
     return () => subscription.unsubscribe();
-  }, []);
+  }, [resetOnboardingState]);
 
   // ═══════════════════════════════════════════
   // REAL-TIME SUBSCRIPTIONS + FOREGROUND REFRESH
@@ -540,6 +577,7 @@ export default function App() {
               setSocialBirthYear(null);
               setSocialAgreedTerms(false);
               setSocialSubmitting(false);
+              resetOnboardingState(true);
               setCurrentScreen('onboarding');
             },
           },
@@ -550,6 +588,26 @@ export default function App() {
     }
     setSocialBirthYear(year);
   };
+
+  const applyPendingAIConsent = useCallback(async (userId: string) => {
+    try {
+      const pendingAi = await AsyncStorage.getItem('citadel_pending_ai_consent').catch(() => null);
+      if (pendingAi === null) return;
+      await AsyncStorage.removeItem('citadel_pending_ai_consent').catch(() => {});
+      if (pendingAi === '1') {
+        const aiNow = new Date().toISOString();
+        await supabase.from('profiles').update({ ai_consent_at: aiNow }).eq('id', userId);
+        setUserData((prev) => ({ ...prev, aiConsentAt: aiNow }));
+        setAIOptedOut(false);
+        await AsyncStorage.setItem(`@ai_opted_out_${userId}`, '0').catch(() => {});
+      } else if (pendingAi === '0') {
+        setAIOptedOut(true);
+        await AsyncStorage.setItem(`@ai_opted_out_${userId}`, '1').catch(() => {});
+      }
+    } catch (e) {
+      console.warn('Error applying pending AI consent:', e);
+    }
+  }, []);
 
   const createProfileForUser = async (userId: string, userEmail: string, metadata: any) => {
     const savedOnboardingStr = await AsyncStorage.getItem('citadel_pending_onboarding').catch(() => null);
@@ -587,11 +645,15 @@ export default function App() {
       grade: defaultGrade,
       schools: defaultSchools,
       primarySchool: defaultSchools[0] || '',
+      avatarColor: savedOnboarding?.avatarColor || prev.avatarColor || DEFAULT_AVATAR_COLOR,
       ageVerifiedAt: now,
     }));
 
+    await applyPendingAIConsent(userId);
+    await AsyncStorage.removeItem('citadel_pending_onboarding').catch(() => {});
+
     setAuthInitialized(true);
-    setCurrentScreen('home');
+    setCurrentScreen(pendingWelcomeDoneRef.current ? 'welcome-done' : 'home');
 
     await Promise.all([
       loadClasses(userId),
@@ -737,9 +799,11 @@ export default function App() {
           ageVerifiedAt: data.age_verified_at || null,
         });
 
-        // Navigate to home immediately — don't wait for secondary data
+        await applyPendingAIConsent(userId);
+
+        // Navigate to home or welcome-done immediately — don't wait for secondary data
         setAuthInitialized(true);
-        setCurrentScreen('home');
+        setCurrentScreen(pendingWelcomeDoneRef.current ? 'welcome-done' : 'home');
 
         // Retry any failed class removals before loading classes so deleted rows don't reappear
         await retryPendingLeaves(userId);
@@ -757,8 +821,9 @@ export default function App() {
 
         dataLoadedRef.current = true;
       } else {
-        // New user! Check if age verified
-        const ageVerified = metadata.age_verified_at;
+        // New user! Check if age verified (metadata or pending Step 6 signup flag)
+        const pendingAgeVerified = await AsyncStorage.getItem('citadel_pending_age_verified').catch(() => null);
+        const ageVerified = metadata.age_verified_at || pendingAgeVerified;
         if (!ageVerified) {
           // Social sign-in bypass: user has no profile and no age verification metadata
           setPendingSocialUser({
@@ -769,12 +834,15 @@ export default function App() {
           setAuthInitialized(true);
           return;
         }
+        if (pendingAgeVerified) {
+          await AsyncStorage.removeItem('citadel_pending_age_verified').catch(() => {});
+        }
 
-        await createProfileForUser(userId, userEmail, metadata);
+        await createProfileForUser(userId, userEmail, { ...metadata, age_verified_at: ageVerified });
       }
 
-      // Show tutorial for brand-new sign-ups (flag set by onBeforeSignUp)
-      if (pendingTutorialRef.current) {
+      // Show tutorial for brand-new sign-ups (deferred if welcome-done screen is shown first)
+      if (pendingTutorialRef.current && !pendingWelcomeDoneRef.current) {
         pendingTutorialRef.current = false;
         try {
           const tutorialKey = `tutorial_seen_${userId}`;
@@ -1582,8 +1650,18 @@ export default function App() {
     setCurrentScreen('home');
   }, []);
 
-  const handleOnboardingComplete = (data: { name: string; username: string; grade: string; schools: string[] }) => {
-    setUserData((prev) => ({ ...prev, ...data, primarySchool: data.schools[0] || '' }));
+  const handleOnboardingComplete = (data: OnboardingResultData) => {
+    setOnboardingDraft(data);
+    setUserData((prev) => ({
+      ...prev,
+      name: data.name,
+      username: data.username,
+      grade: data.grade,
+      schools: data.schools,
+      primarySchool: data.schools[0] || '',
+      profilePicture: data.photoUri ?? prev.profilePicture ?? null,
+      avatarColor: data.avatarColor ?? prev.avatarColor ?? DEFAULT_AVATAR_COLOR,
+    }));
     AsyncStorage.setItem('citadel_pending_onboarding', JSON.stringify(data)).catch(() => {});
     setSignInOnly(false);
     navigateDirect('signin');
@@ -1591,25 +1669,54 @@ export default function App() {
 
   const handleBeforeSignUp = () => {
     pendingTutorialRef.current = true;
+    pendingWelcomeDoneRef.current = true;
   };
 
-  const handleSignIn = async (profilePicture: string | null, displayName?: string) => {
+  const handleSignIn = async (profilePicture: string | null, displayName?: string, isNewAccount?: boolean) => {
+    if (isNewAccount) {
+      pendingTutorialRef.current = true;
+      pendingWelcomeDoneRef.current = true;
+    }
+
     const sessionData = await supabase.auth.getSession();
     const userId = sessionData.data.session?.user.id;
 
-    if (profilePicture && userId) {
-      const publicUrl = await uploadAvatar(userId, profilePicture);
+    if (userId && !isRecoveryInProgress() && !dataLoadedRef.current) {
+      await fetchProfile(userId);
+    } else if (isNewAccount) {
+      setCurrentScreen('welcome-done');
+    }
+
+    const avatarToUpload = profilePicture || onboardingDraft.photoUri || null;
+    if (avatarToUpload && userId) {
+      const publicUrl = await uploadAvatar(userId, avatarToUpload);
       if (publicUrl) {
         setUserData(prev => ({ ...prev, profilePicture: publicUrl }));
         const { error } = await supabase.from('profiles').update({ avatar_url: publicUrl }).eq('id', userId);
         if (error) console.error('Error saving avatar URL to profile:', error.message);
       }
     }
-
-    if (userId && !isRecoveryInProgress() && !dataLoadedRef.current) {
-      await fetchProfile(userId);
-    }
   };
+
+  const finishWelcomeDone = useCallback(async (openAddClasses: boolean) => {
+    pendingWelcomeDoneRef.current = false;
+    pendingTutorialRef.current = false;
+    if (openAddClasses) {
+      setAutoOpenAddClass(true);
+    }
+    setCurrentScreen('home');
+    const uid = session?.user?.id;
+    if (uid) {
+      try {
+        const tutorialKey = `tutorial_seen_${uid}`;
+        const seen = await AsyncStorage.getItem(tutorialKey);
+        if (!seen) {
+          await AsyncStorage.setItem(tutorialKey, 'true');
+          setTimeout(() => setTutorialStep(1), 800);
+        }
+      } catch {}
+    }
+  }, [session?.user?.id]);
 
   const handleClassCreated = useCallback((classId: string) => {
     setNewClassBannerId(classId);
@@ -1740,8 +1847,10 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await signOutFromGoogle();
-    await supabase.auth.signOut();
+    await signOutFromGoogle().catch(() => {});
+    await supabase.auth.signOut().catch(() => {});
+    resetOnboardingState(true);
+    setCurrentScreen('onboarding');
   };
 
   const openPersonProfile = (person: FriendData) => {
@@ -1859,7 +1968,8 @@ export default function App() {
   const isAuthOrSplash =
     currentScreen === 'splash' ||
     currentScreen === 'onboarding' ||
-    currentScreen === 'signin';
+    currentScreen === 'signin' ||
+    currentScreen === 'welcome-done';
   const isPushed = !isAuthOrSplash && !isTabScreen(currentScreen);
   const courseOpen = currentScreen === 'course-detail' && !!selectedClass;
 
@@ -2088,20 +2198,60 @@ export default function App() {
       <View style={styles.container}>
         <StatusBar style="light" />
         {currentScreen === 'splash' && <SplashScreen />}
-        {currentScreen === 'onboarding' && <OnboardingScreen onGetStarted={handleOnboardingComplete} onSignIn={() => { setSignInOnly(true); navigateDirect('signin'); }} />}
+        {currentScreen === 'onboarding' && (
+          <OnboardingScreen
+            key={onboardingKey}
+            onGetStarted={handleOnboardingComplete}
+            onSignIn={() => {
+              pendingWelcomeDoneRef.current = false;
+              AsyncStorage.removeItem('citadel_pending_age_verified').catch(() => {});
+              setSignInOnly(true);
+              navigateDirect('signin');
+            }}
+            initialData={onboardingDraft}
+            initialStep={onboardingInitialStep}
+          />
+        )}
         {currentScreen === 'signin' && (
           <SignInScreen
             onSignIn={handleSignIn}
-            onBack={() => navigateDirect('onboarding')}
+            onBack={() => {
+              if (!signInOnly) {
+                setOnboardingInitialStep(5);
+              } else {
+                setOnboardingInitialStep(0);
+              }
+              navigateDirect('onboarding');
+            }}
             onBeforeSignUp={handleBeforeSignUp}
             signInOnly={signInOnly}
-            onGoToSignUp={() => { setSignInOnly(false); navigateDirect('onboarding'); }}
+            onGoToSignUp={() => {
+              pendingWelcomeDoneRef.current = false;
+              setSignInOnly(false);
+              setOnboardingInitialStep(1);
+              navigateDirect('onboarding');
+            }}
             userName={signInOnly ? undefined : userData.name}
             userUsername={signInOnly ? undefined : userData.username}
             userGrade={signInOnly ? undefined : userData.grade}
             userSchool={signInOnly ? undefined : userData.primarySchool}
             userSchools={signInOnly ? undefined : userData.schools}
+            initialProfilePicture={signInOnly ? null : onboardingDraft.photoUri ?? userData.profilePicture}
+            initialAvatarColor={signInOnly ? undefined : onboardingDraft.avatarColor ?? userData.avatarColor}
             supportEmail={SUPPORT_EMAIL}
+          />
+        )}
+        {currentScreen === 'welcome-done' && (
+          <WelcomeDoneScreen
+            name={userData.name}
+            username={userData.username}
+            grade={userData.grade}
+            school={userData.primarySchool}
+            photoUri={userData.profilePicture}
+            avatarColor={userData.avatarColor}
+            userId={session?.user?.id}
+            onAddClasses={() => finishWelcomeDone(true)}
+            onMaybeLater={() => finishWelcomeDone(false)}
           />
         )}
         {!isAuthOrSplash && (
@@ -2173,6 +2323,8 @@ export default function App() {
                                 onTutorialNext={advanceTutorial}
                                 onTutorialBack={retreatTutorial}
                                 onTutorialSkip={endTutorial}
+                                autoOpenAddClass={autoOpenAddClass}
+                                onAutoOpenAddClassHandled={() => setAutoOpenAddClass(false)}
                                 friendsCount={activeFriends.length}
                               />
                             </View>
@@ -2470,6 +2622,7 @@ export default function App() {
                   setShowSocialBirthYearPicker(false);
                   setSession(null);
                   setPendingSocialUser(null);
+                  resetOnboardingState(true);
                   setCurrentScreen('onboarding');
                 }}
               >

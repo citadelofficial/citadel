@@ -23,21 +23,120 @@ export type NCESSchool = {
   state: string;
 };
 
+const zipSchoolCache = new Map<string, NCESSchool[]>();
+
+export function getCachedSchoolsForZip(zip: string): NCESSchool[] | undefined {
+  return zipSchoolCache.get(zip);
+}
+
+function getSchoolSortPriority(name: string): number {
+  const lower = name.toLowerCase();
+  if (lower.includes('high') || lower.includes('senior')) return 0;
+  if (lower.includes('middle') || lower.includes('junior')) return 2;
+  return 1;
+}
+
+/**
+ * Query NCES EDGE school directory by 5-digit ZIP with 20s timeout and session caching.
+ */
+export async function fetchSchoolsByZip(
+  zip: string,
+  externalSignal?: AbortSignal
+): Promise<NCESSchool[]> {
+  const cleanZip = zip.trim();
+  if (!/^\d{5}$/.test(cleanZip)) return [];
+
+  const cached = zipSchoolCache.get(cleanZip);
+  if (cached) return cached;
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 20000);
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timeoutId);
+      const abortErr = new Error('Aborted');
+      (abortErr as any).name = 'AbortError';
+      throw abortErr;
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  try {
+    const url = `${NCES_API_URL}?where=ZIP+%3D+%27${cleanZip}%27&outFields=NAME,CITY,STATE&returnGeometry=false&f=json`;
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`School lookup failed (${res.status})`);
+    }
+    const json = await res.json();
+    if (!json || !Array.isArray(json.features)) {
+      if (json?.error) {
+        throw new Error(json.error?.message || 'School lookup error');
+      }
+      zipSchoolCache.set(cleanZip, []);
+      return [];
+    }
+
+    const seen = new Set<string>();
+    const schools: NCESSchool[] = [];
+    for (const f of json.features) {
+      const rawName = String(f?.attributes?.NAME || '').trim();
+      if (!rawName) continue;
+      const name = normalizeSchoolName(rawName) || rawName;
+      const dedupeKey = name.toLowerCase();
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      schools.push({
+        name,
+        city: String(f?.attributes?.CITY || '').trim(),
+        state: String(f?.attributes?.STATE || '').trim(),
+      });
+    }
+
+    schools.sort((a, b) => {
+      const pa = getSchoolSortPriority(a.name);
+      const pb = getSchoolSortPriority(b.name);
+      if (pa !== pb) return pa - pb;
+      return a.name.localeCompare(b.name);
+    });
+
+    zipSchoolCache.set(cleanZip, schools);
+    return schools;
+  } catch (err: any) {
+    if (timedOut) {
+      throw new Error('Request timed out');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 interface Props {
   selectedSchools: string[];
   onAdd: (name: string) => void;
   onRemove: (name: string) => void;
   onResultsShown?: () => void;
   autoFocusZip?: boolean;
+  allowManualEntry?: boolean;
 }
 
-/** Zip-code NCES school search and manual fallback picker shared between onboarding and profile. */
+/** Zip-code NCES school search and manual fallback picker for profile & class sheets. */
 export function SchoolPicker({
   selectedSchools,
   onAdd,
   onRemove,
   onResultsShown,
   autoFocusZip = false,
+  allowManualEntry = true,
 }: Props) {
   const [zipCode, setZipCode] = useState('');
   const [ncesSchools, setNcesSchools] = useState<NCESSchool[]>([]);
@@ -237,7 +336,7 @@ export function SchoolPicker({
       )}
 
       {/* Can't find school? Add manually */}
-      {zipSearched && (
+      {allowManualEntry && zipSearched && (
         <View style={styles.manualWrap}>
           <Text style={styles.manualLabel}>Can't find your school?</Text>
           <View style={styles.searchInputWrap}>
