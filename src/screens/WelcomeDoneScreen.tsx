@@ -186,6 +186,7 @@ export default function WelcomeDoneScreen({
             photoUri={photoUri}
             avatarColor={avatarColor}
             verified
+            interactiveTilt
           />
         </Animated.View>
 
