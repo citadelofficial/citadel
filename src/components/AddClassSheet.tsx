@@ -79,6 +79,7 @@ interface Props {
 }
 
 const BLOCKS = [1, 2, 3, 4, 5, 6, 7, 8];
+const MIN_CLASS_CODE_LENGTH = 5;
 
 function blockValue(num: number): string {
   return `Block ${num}`;
@@ -135,9 +136,10 @@ export function AddClassSheet({
   const sheetRef = useRef<TrueSheet>(null);
   const isPresentedRef = useRef(false);
   const inFlightRef = useRef(false);
-  const searchInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const searchListRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const codeInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const viewRef = useRef<AddClassView>('search');
+  const detentRef = useRef(0);
 
   const userSchools = useMemo(
     () => (schools || []).map((item) => item.trim()).filter(Boolean),
@@ -156,6 +158,8 @@ export function AddClassSheet({
   const [selectedSchool, setSelectedSchool] = useState(preferredSchool);
   const [schoolClasses, setSchoolClasses] = useState<SchoolClassRow[]>([]);
   const [loadingClasses, setLoadingClasses] = useState(false);
+  const [classesError, setClassesError] = useState('');
+  const [classesReloadKey, setClassesReloadKey] = useState(0);
   const [query, setQuery] = useState('');
 
   const [joiningCode, setJoiningCode] = useState<string | null>(null);
@@ -187,6 +191,7 @@ export function AddClassSheet({
       setQuery('');
       setSchoolClasses([]);
       setLoadingClasses(false);
+      setClassesError('');
       setJoinError('');
       setJoiningCode(null);
       setCreateName('');
@@ -207,6 +212,7 @@ export function AddClassSheet({
 
       if (!isPresentedRef.current) {
         isPresentedRef.current = true;
+        detentRef.current = 0;
         sheetRef.current?.present(0).catch(() => {
           isPresentedRef.current = false;
         });
@@ -218,51 +224,82 @@ export function AddClassSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
-  // Grow to large for pushed views; the search view stays at medium.
-  useEffect(() => {
-    viewRef.current = view;
+  // Only move the sheet when the target detent actually changes. Repeated
+  // resize calls while the keyboard animates caused the sheet to jump.
+  const resizeSheet = useCallback((index: number) => {
     if (!isPresentedRef.current) return;
-    if (view !== 'search') {
-      sheetRef.current?.resize(1).catch(() => {});
-    }
-  }, [view]);
+    const next = index === 1 ? 1 : 0;
+    if (detentRef.current === next) return;
+    detentRef.current = next;
+    sheetRef.current?.resize(next).catch(() => {
+      if (detentRef.current === next) detentRef.current = -1;
+    });
+  }, []);
+
+  // Keep the keyboard listener's view in sync before React commits the new
+  // view. Otherwise unmounting the search field can hide the keyboard and
+  // resize to medium for one frame before the pushed view grows to large.
+  const changeView = useCallback(
+    (next: AddClassView) => {
+      viewRef.current = next;
+      setView(next);
+      // The find view is always medium. A keyboard that is still dismissing
+      // will be handled by the keyboard listener.
+      resizeSheet(next === 'search' ? 0 : 1);
+    },
+    [resizeSheet]
+  );
 
   // The sheet grows when the keyboard opens.
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
     const showSub = Keyboard.addListener(showEvent, () => {
-      if (isPresentedRef.current) {
-        sheetRef.current?.resize(1).catch(() => {});
-      }
+      resizeSheet(1);
     });
     const hideSub = Keyboard.addListener(hideEvent, () => {
-      if (isPresentedRef.current && viewRef.current === 'search') {
-        sheetRef.current?.resize(0).catch(() => {});
-      }
+      if (viewRef.current === 'search') resizeSheet(0);
     });
     return () => {
       showSub.remove();
       hideSub.remove();
     };
-  }, []);
+  }, [resizeSheet]);
 
   // ── School classes ────────────────────────────────────────────
+  const retryClasses = useCallback(() => {
+    setClassesReloadKey((key) => key + 1);
+  }, []);
+
   useEffect(() => {
     if (!visible || !selectedSchool) {
       setSchoolClasses([]);
+      setClassesError('');
+      setLoadingClasses(false);
       return;
     }
+    const schoolName = selectedSchool;
     let cancelled = false;
+    setSchoolClasses([]);
+    setClassesError('');
     setLoadingClasses(true);
     (async () => {
       try {
         const { data, error } = await supabase.rpc('get_school_classes', {
-          p_school: selectedSchool,
+          p_school: schoolName.trim(),
         });
+        if (__DEV__) {
+          console.log('[AddClassSheet] get_school_classes', {
+            school: schoolName,
+            count: Array.isArray(data) ? data.length : 0,
+            error: error?.message ?? null,
+            first: Array.isArray(data) ? data[0] : null,
+          });
+        }
         if (cancelled) return;
         if (error || !Array.isArray(data)) {
           setSchoolClasses([]);
+          setClassesError("Couldn't load classes for this school. Check your connection and try again.");
           return;
         }
         const rows: SchoolClassRow[] = (data as any[])
@@ -276,8 +313,14 @@ export function AddClassSheet({
           }))
           .filter((row) => row.title && row.code);
         setSchoolClasses(rows);
+        if (rows.length === 0 && data.length > 0) {
+          setClassesError("Couldn't read this school's class list. Tap Retry.");
+        }
       } catch {
-        if (!cancelled) setSchoolClasses([]);
+        if (!cancelled) {
+          setSchoolClasses([]);
+          setClassesError("Couldn't load classes for this school. Check your connection and try again.");
+        }
       } finally {
         if (!cancelled) setLoadingClasses(false);
       }
@@ -285,7 +328,7 @@ export function AddClassSheet({
     return () => {
       cancelled = true;
     };
-  }, [visible, selectedSchool]);
+  }, [classesReloadKey, selectedSchool, visible]);
 
   const localClassForCode = useCallback(
     (code: string): ClassData | undefined => {
@@ -305,21 +348,14 @@ export function AddClassSheet({
   );
 
   const goBackToSearch = useCallback(() => {
-    setView('search');
+    changeView('search');
     setDuplicateMatch(null);
     setCreateError('');
     setJoinError('');
     setScheduleError('');
     setScheduleStage('idle');
     setScheduleRows([]);
-    if (isPresentedRef.current) {
-      sheetRef.current?.resize(Keyboard.isVisible() ? 1 : 0).catch(() => {});
-    }
-  }, []);
-
-  const focusSearch = useCallback(() => {
-    setTimeout(() => searchInputRef.current?.focus(), 180);
-  }, []);
+  }, [changeView]);
 
   // ── Joining ───────────────────────────────────────────────────
   const addJoinedClass = useCallback(
@@ -428,6 +464,10 @@ export function AddClassSheet({
       setJoinError('Enter a class code to continue.');
       return;
     }
+    if (normalizeClassCode(raw).length < MIN_CLASS_CODE_LENGTH) {
+      setJoinError('That code looks too short. Enter the full class code.');
+      return;
+    }
     setCodeBusy(true);
     setJoinError('');
     try {
@@ -451,9 +491,9 @@ export function AddClassSheet({
       setCreateBlock(initialBlock || '');
       setCreateError('');
       setDuplicateMatch(null);
-      setView('create');
+      changeView('create');
     },
-    [initialBlock]
+    [changeView, initialBlock]
   );
 
   const createClass = useCallback(async (): Promise<boolean> => {
@@ -806,7 +846,7 @@ export function AddClassSheet({
   }, [showScheduleSourceSheet]);
 
   const beginSchedule = useCallback(async () => {
-    setView('schedule');
+    changeView('schedule');
     setScheduleStage('idle');
     setScheduleRows([]);
     setScheduleError('');
@@ -825,7 +865,7 @@ export function AddClassSheet({
       return;
     }
     showScheduleSourceSheet();
-  }, [aiConsentAt, aiOptedOut, openScheduleSourceAfterAlert, requireAIConsent, showScheduleSourceSheet]);
+  }, [aiConsentAt, aiOptedOut, changeView, openScheduleSourceAfterAlert, requireAIConsent, showScheduleSourceSheet]);
 
   const enableAIAndRetry = useCallback(async () => {
     // Always go through the existing consent disclosure instead of writing
@@ -1053,6 +1093,8 @@ export function AddClassSheet({
     ? `Create “${query.trim()}”`
     : 'Create a New Class';
 
+  const codeIsReady = normalizeClassCode(codeValue).length >= MIN_CLASS_CODE_LENGTH;
+
   // ── Header ────────────────────────────────────────────────────
   const headerTitle =
     view === 'school'
@@ -1099,12 +1141,12 @@ export function AddClassSheet({
         ) : view === 'code' ? (
           <TouchableOpacity
             onPress={submitCode}
-            disabled={!codeValue.trim() || codeBusy}
-            style={[styles.headerPill, (!codeValue.trim() || codeBusy) && styles.headerPillDisabled]}
+            disabled={!codeIsReady || codeBusy}
+            style={[styles.headerPill, (!codeIsReady || codeBusy) && styles.headerPillDisabled]}
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel="Join class"
-            accessibilityState={{ disabled: !codeValue.trim() || codeBusy, busy: codeBusy }}
+            accessibilityState={{ disabled: !codeIsReady || codeBusy, busy: codeBusy }}
           >
             {codeBusy ? (
               <ActivityIndicator size="small" color="white" />
@@ -1156,7 +1198,6 @@ export function AddClassSheet({
       <View style={styles.searchBox}>
         <Ionicons name="search" size={18} color={colors.textTertiary} />
         <TextInput
-          ref={searchInputRef}
           style={styles.searchInput}
           value={query}
           onChangeText={setQuery}
@@ -1180,16 +1221,16 @@ export function AddClassSheet({
       </View>
 
       <ScrollView
+        ref={searchListRef}
         style={styles.list}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
-        automaticallyAdjustKeyboardInsets
       >
           {userSchools.length === 0 && (
             <TouchableOpacity
               style={styles.joinSchoolRow}
-              onPress={() => setView('school')}
+              onPress={() => changeView('school')}
               accessibilityRole="button"
               accessibilityLabel="Join a school to see its classes"
             >
@@ -1206,13 +1247,43 @@ export function AddClassSheet({
             </View>
           )}
 
-          {userSchools.length > 0 && !loadingClasses && filteredClasses.length === 0 && (
-            <Text style={styles.emptyText}>
-              {query.trim()
-                ? `No classes match “${query.trim()}”.`
-                : `No classes at ${selectedSchool} yet.`}
-            </Text>
+          {userSchools.length > 0 && !loadingClasses && classesError.length > 0 && (
+            <View style={styles.classesErrorRow}>
+              <Text style={styles.classesErrorText}>{classesError}</Text>
+              <TouchableOpacity
+                style={styles.retryBtn}
+                hitSlop={{ top: 4, bottom: 4 }}
+                onPress={retryClasses}
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading school classes"
+              >
+                <Text style={styles.retryText}>Retry</Text>
+              </TouchableOpacity>
+            </View>
           )}
+
+          {userSchools.length > 0 &&
+            !loadingClasses &&
+            classesError.length === 0 &&
+            filteredClasses.length === 0 && (
+              <View style={styles.emptyRow}>
+                <Text style={styles.emptyText}>
+                  {query.trim()
+                    ? `No classes match “${query.trim()}”.`
+                    : `No classes found at ${selectedSchool}.`}
+                </Text>
+                {!query.trim() && (
+                  <TouchableOpacity
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    onPress={retryClasses}
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry loading school classes"
+                  >
+                    <Text style={styles.retryText}>Retry</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
 
           {filteredClasses.map((row) => {
             const local = localClassForCode(row.code);
@@ -1254,40 +1325,47 @@ export function AddClassSheet({
           })}
 
           {joinError.length > 0 && <Text style={styles.errorText}>{joinError}</Text>}
-
-          <TouchableOpacity
-            style={styles.actionRow}
-            onPress={() => void beginSchedule()}
-            accessibilityRole="button"
-            accessibilityLabel="Add from Schedule"
-          >
-            <View style={styles.actionIcon}>
-              <Ionicons name="camera-outline" size={19} color={colors.maroon} />
-            </View>
-            <Text style={styles.actionText}>Add from Schedule</Text>
-            <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.actionRow}
-            onPress={() => openCreate(query)}
-            accessibilityRole="button"
-            accessibilityLabel={createLabel}
-          >
-            <View style={styles.actionIcon}>
-              <Ionicons name="add" size={21} color={colors.maroon} />
-            </View>
-            <Text style={styles.actionText} numberOfLines={1}>
-              {createLabel}
-            </Text>
-            <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
-          </TouchableOpacity>
       </ScrollView>
+    </>
+  );
+
+  // The two quick actions and the code entry stay above the keyboard: they
+  // live in TrueSheet's footer, which is keyboard-aware, rather than in the
+  // list ScrollView where a long class list would push them off-screen.
+  const renderSearchFooter = () => (
+    <View style={styles.searchFooter}>
+      <TouchableOpacity
+        style={styles.actionRow}
+        onPress={() => void beginSchedule()}
+        accessibilityRole="button"
+        accessibilityLabel="Add from Schedule"
+      >
+        <View style={styles.actionIcon}>
+          <Ionicons name="camera-outline" size={19} color={colors.maroon} />
+        </View>
+        <Text style={styles.actionText}>Add from Schedule</Text>
+        <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={styles.actionRow}
+        onPress={() => openCreate(query)}
+        accessibilityRole="button"
+        accessibilityLabel={createLabel}
+      >
+        <View style={styles.actionIcon}>
+          <Ionicons name="add" size={21} color={colors.maroon} />
+        </View>
+        <Text style={styles.actionText} numberOfLines={1}>
+          {createLabel}
+        </Text>
+        <Ionicons name="chevron-forward" size={17} color={colors.textTertiary} />
+      </TouchableOpacity>
 
       <TouchableOpacity
         style={styles.codeButton}
         onPress={() => {
-          setView('code');
+          changeView('code');
           setJoinError('');
           setTimeout(() => codeInputRef.current?.focus(), 260);
         }}
@@ -1296,7 +1374,7 @@ export function AddClassSheet({
       >
         <Text style={styles.codeButtonText}>Join with a Code</Text>
       </TouchableOpacity>
-    </>
+    </View>
   );
 
   // ── Create view ───────────────────────────────────────────────
@@ -1451,6 +1529,7 @@ export function AddClassSheet({
         autoCorrect={false}
         placeholder="Ex: HUG-4B9P"
         placeholderTextColor={colors.textTertiary}
+        autoFocus
         returnKeyType="go"
         onSubmitEditing={() => void submitCode()}
         accessibilityLabel="Class Code"
@@ -1483,8 +1562,7 @@ export function AddClassSheet({
               });
             }
             setSelectedSchool(trimmed);
-            setView('search');
-            focusSearch();
+            changeView('search');
           })();
         }}
         onRemove={(name) => {
@@ -1834,9 +1912,18 @@ export function AddClassSheet({
       cornerRadius={24}
       backgroundColor={colors.bgSecondary}
       backgroundStyle={{ backgroundColor: colors.bgSecondary }}
+      style={styles.sheet}
+      scrollableRef={view === 'search' ? searchListRef : undefined}
+      scrollableOptions={{ scrollingExpandsSheet: false }}
+      footer={view === 'search' ? renderSearchFooter() : undefined}
+      footerOptions={{ position: 'absolute', avoidKeyboard: true }}
+      onDragEnd={(event) => {
+        detentRef.current = event.nativeEvent.index;
+      }}
       onDidPresent={() => {
         isPresentedRef.current = true;
-        if (viewRef.current === 'search') focusSearch();
+        detentRef.current = 0;
+        resizeSheet(viewRef.current === 'search' && !Keyboard.isVisible() ? 0 : 1);
       }}
       onDidDismiss={() => {
         isPresentedRef.current = false;
@@ -1857,6 +1944,9 @@ export function AddClassSheet({
 }
 
 const styles = StyleSheet.create({
+  sheet: {
+    flex: 1,
+  },
   sheetContent: {
     flex: 1,
     paddingTop: 6,
@@ -1976,11 +2066,30 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     color: colors.textSecondary,
   },
+  emptyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
   emptyText: {
+    flex: 1,
     fontSize: 14,
     fontFamily: fonts.regular,
     color: colors.textSecondary,
     paddingVertical: 16,
+  },
+  classesErrorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 12,
+  },
+  classesErrorText: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: fonts.medium,
+    color: '#dc2626',
+    lineHeight: 18,
   },
   classRow: {
     flexDirection: 'row',
@@ -2045,6 +2154,11 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: fonts.semiBold,
     color: colors.textPrimary,
+  },
+  searchFooter: {
+    paddingHorizontal: 20,
+    paddingTop: 4,
+    backgroundColor: colors.bgSecondary,
   },
   codeButton: {
     alignSelf: 'center',
