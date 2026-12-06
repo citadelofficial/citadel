@@ -35,6 +35,7 @@ import { ProfileScreen } from './src/screens/ProfileScreen';
 import { PersonProfileScreen } from './src/screens/PersonProfileScreen';
 import { InfoPageScreen } from './src/screens/InfoPageScreen';
 import { SchoolScreen } from './src/screens/SchoolScreen';
+import { invalidateAddClassSchoolCache } from './src/components/AddClassSheet';
 import { NativeTabs, isTabScreen, type TabScreen } from './src/components/NativeTabs';
 import { EdgeSwipeBack } from './src/components/EdgeSwipeBack';
 import { SwipeBackUnderlay } from './src/components/SwipeBackUnderlay';
@@ -160,6 +161,10 @@ export default function App() {
   const skipClassesSaveRef = useRef(false);
   const classesSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const classesSavingRef = useRef(false);
+  const pendingClassesSaveRef = useRef(false);
+  const latestClassesRef = useRef<ClassData[]>(classes);
+  latestClassesRef.current = classes;
+  const removedCodesRef = useRef<Set<string>>(new Set());
 
   // ═══════════════════════════════════════════
   // AUTH
@@ -216,6 +221,8 @@ export default function App() {
         setPendingSocialUser(null);
         aiDeclinedThisSessionRef.current = false;
         dataLoadedRef.current = false;
+        removedCodesRef.current.clear();
+        pendingClassesSaveRef.current = false;
         if (currentScreenRef.current !== 'signin') {
           setCurrentScreen('onboarding');
         }
@@ -628,6 +635,75 @@ export default function App() {
   };
 
   // ═══════════════════════════════════════════
+  // PENDING CLASS LEAVES RETRY (AsyncStorage)
+  // ═══════════════════════════════════════════
+  const pendingLeaveKey = (userId: string) => `@pending_leave_classes_${userId}`;
+
+  const addPendingLeave = async (userId: string, rawCode: string) => {
+    const normalized = normalizeClassCode(rawCode || '');
+    if (!normalized) return;
+    try {
+      const stored = await AsyncStorage.getItem(pendingLeaveKey(userId));
+      const existing: string[] = stored ? JSON.parse(stored) : [];
+      if (!existing.some((c) => normalizeClassCode(c) === normalized)) {
+        await AsyncStorage.setItem(pendingLeaveKey(userId), JSON.stringify([...existing, rawCode]));
+      }
+    } catch {}
+  };
+
+  const removePendingLeave = async (userId: string, rawCode: string) => {
+    const normalized = normalizeClassCode(rawCode || '');
+    if (!normalized) return;
+    try {
+      const stored = await AsyncStorage.getItem(pendingLeaveKey(userId));
+      if (!stored) return;
+      const existing: string[] = JSON.parse(stored);
+      const next = existing.filter((c) => normalizeClassCode(c) !== normalized);
+      if (next.length === 0) {
+        await AsyncStorage.removeItem(pendingLeaveKey(userId));
+      } else {
+        await AsyncStorage.setItem(pendingLeaveKey(userId), JSON.stringify(next));
+      }
+    } catch {}
+  };
+
+  const retryPendingLeaves = async (userId: string) => {
+    try {
+      const stored = await AsyncStorage.getItem(pendingLeaveKey(userId));
+      if (!stored) return;
+      const pending: string[] = JSON.parse(stored);
+      if (!Array.isArray(pending) || pending.length === 0) return;
+
+      const stillFailing: string[] = [];
+      let clearedAny = false;
+      for (const code of pending) {
+        const normalized = normalizeClassCode(code || '');
+        if (!normalized) continue;
+        removedCodesRef.current.add(normalized);
+        try {
+          const { error } = await supabase.rpc('leave_class', { p_code: code });
+          if (error) {
+            stillFailing.push(code);
+          } else {
+            clearedAny = true;
+          }
+        } catch {
+          stillFailing.push(code);
+        }
+      }
+
+      if (stillFailing.length === 0) {
+        await AsyncStorage.removeItem(pendingLeaveKey(userId));
+      } else {
+        await AsyncStorage.setItem(pendingLeaveKey(userId), JSON.stringify(stillFailing));
+      }
+      if (clearedAny) {
+        invalidateAddClassSchoolCache();
+      }
+    } catch {}
+  };
+
+  // ═══════════════════════════════════════════
   // FETCH PROFILE + ALL DATA
   // ═══════════════════════════════════════════
   const fetchProfile = async (userId: string) => {
@@ -664,6 +740,9 @@ export default function App() {
         // Navigate to home immediately — don't wait for secondary data
         setAuthInitialized(true);
         setCurrentScreen('home');
+
+        // Retry any failed class removals before loading classes so deleted rows don't reappear
+        await retryPendingLeaves(userId);
 
         // Load all secondary data in parallel in the background
         await Promise.all([
@@ -725,13 +804,18 @@ export default function App() {
         .eq('user_id', userId);
 
       if (data && data.length > 0) {
-        const loaded = data.map((row: any) => {
-          const cls = row.class_data as ClassData;
-          return {
-            ...cls,
-            image: resolveClassImage(cls.image, cls.title),
-          };
-        });
+        const loaded = data
+          .map((row: any) => {
+            const cls = row.class_data as ClassData;
+            return {
+              ...cls,
+              image: resolveClassImage(cls.image, cls.title),
+            };
+          })
+          .filter((cls) => {
+            const code = normalizeClassCode(cls.classCode || '');
+            return !code || !removedCodesRef.current.has(code);
+          });
 
         const codes = Array.from(
           new Set(
@@ -806,10 +890,10 @@ export default function App() {
     try {
       // 1. Register public metadata via security-definer RPC (first registrant keeps ownership)
       for (const cls of classesData) {
-        const normalized = cls.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-        if (!normalized) continue;
+        const normalized = normalizeClassCode(cls.classCode || '');
+        if (!normalized || removedCodesRef.current.has(normalized)) continue;
 
-        await supabase.rpc('register_class_code', {
+        const { data: registeredCode } = await supabase.rpc('register_class_code', {
           p_code: cls.classCode,
           p_title: cls.title,
           p_block: cls.block,
@@ -817,8 +901,21 @@ export default function App() {
           p_school: cls.school || '',
         });
 
+        // Stop if this class was removed while register_class_code was in flight
+        // or if the server matched an existing class with a different code.
+        if (removedCodesRef.current.has(normalized)) continue;
+        if (
+          typeof registeredCode === 'string' &&
+          registeredCode.trim() &&
+          normalizeClassCode(registeredCode) !== normalized
+        ) {
+          continue;
+        }
+
         // Ensure user is in class_members
         await supabase.rpc('join_class', { code: normalized });
+
+        if (removedCodesRef.current.has(normalized)) continue;
 
         // 2. Sync full notes & units to class_notes (restricted to verified class members)
         await supabase
@@ -832,6 +929,24 @@ export default function App() {
       console.log('Error syncing class codes and notes:', e);
     }
   };
+
+  const triggerClassesSave = useCallback(
+    (classesData: ClassData[]) => {
+      if (classesSavingRef.current) {
+        pendingClassesSaveRef.current = true;
+        return;
+      }
+      classesSavingRef.current = true;
+      saveClasses(classesData).finally(() => {
+        classesSavingRef.current = false;
+        if (pendingClassesSaveRef.current) {
+          pendingClassesSaveRef.current = false;
+          triggerClassesSave(latestClassesRef.current);
+        }
+      });
+    },
+    [saveClasses]
+  );
 
   // Auto-save classes when they change (debounced to avoid rapid-fire saves)
   useEffect(() => {
@@ -848,11 +963,7 @@ export default function App() {
 
     // Debounce: wait 500ms after last change before saving
     classesSaveTimerRef.current = setTimeout(() => {
-      if (classesSavingRef.current) return; // Skip if already saving
-      classesSavingRef.current = true;
-      saveClasses(classes).finally(() => {
-        classesSavingRef.current = false;
-      });
+      triggerClassesSave(latestClassesRef.current);
     }, 500);
 
     return () => {
@@ -860,7 +971,7 @@ export default function App() {
         clearTimeout(classesSaveTimerRef.current);
       }
     };
-  }, [classes, saveClasses]);
+  }, [classes, triggerClassesSave]);
 
   // ═══════════════════════════════════════════
   // SHORTCUTS SYNC (AsyncStorage — local)
@@ -1505,6 +1616,9 @@ export default function App() {
   }, []);
 
   const handleAddClass = (newClass: ClassData) => {
+    if (newClass.classCode) {
+      removedCodesRef.current.delete(normalizeClassCode(newClass.classCode));
+    }
     if (tutorialStep > 0) {
       setSelectedClassId(newClass.id);
     }
@@ -1514,13 +1628,38 @@ export default function App() {
     };
     setClasses((prev) => sortClassesByBlock([...prev, classWithImage]));
   };
-  const handleRemoveClass = (id: string) => {
+  const handleRemoveClass = async (id: string) => {
     const target = classes.find((c) => c.id === id);
+    const normalized = target?.classCode ? normalizeClassCode(target.classCode) : '';
+    if (normalized) {
+      removedCodesRef.current.add(normalized);
+    }
     setClasses((prev) => prev.filter((c) => c.id !== id));
+    invalidateAddClassSchoolCache();
+
     if (target?.classCode && session?.user?.id) {
-      supabase.rpc('leave_class', { p_code: target.classCode }).then(({ error }) => {
-        if (error) console.error('Error leaving class:', error.message);
-      });
+      const uid = session.user.id;
+      try {
+        const { error } = await supabase.rpc('leave_class', { p_code: target.classCode });
+        if (error) {
+          console.error('Error leaving class:', error.message);
+          await addPendingLeave(uid, target.classCode);
+          Alert.alert(
+            "Couldn't Remove Class",
+            "Couldn't remove this class from your school. Try again."
+          );
+        } else {
+          await removePendingLeave(uid, target.classCode);
+          invalidateAddClassSchoolCache();
+        }
+      } catch (err) {
+        console.error('Error leaving class:', err);
+        await addPendingLeave(uid, target.classCode);
+        Alert.alert(
+          "Couldn't Remove Class",
+          "Couldn't remove this class from your school. Try again."
+        );
+      }
     }
   };
   const handleUpdateClass = (updatedClass: ClassData) => {

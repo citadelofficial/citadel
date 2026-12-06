@@ -214,3 +214,53 @@ export function resolveScheduleClassSchool(
     rawCandidate: matched || candidate,
   };
 }
+
+/** Extracts the integer period/block number from "Block 3", "3", 3, or null. */
+export function blockNumber(value: string | number | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'number') return Number.isInteger(value) ? value : null;
+  const match = String(value).match(/\d+/);
+  return match ? Number(match[0]) : null;
+}
+
+export type MatchableClassFields = {
+  title: string;
+  teacher?: string | null;
+  block?: string | number | null;
+};
+
+/**
+ * Matches a candidate class against a stored class at the same school using 4 tiers:
+ * a) Teacher & block known on both sides: same teacher + same block (title ignored).
+ *    Same teacher + different block is never a match.
+ * b) Block known on both sides, teacher missing on either side: same block + titlesSimilar.
+ * c) Block unknown on either side with teacher known on both: teachersMatch + titlesSimilar.
+ * d) Neither block nor paired teacher: exact titleKey match.
+ */
+export function classesMatchTiered(
+  candidate: MatchableClassFields,
+  stored: MatchableClassFields
+): boolean {
+  const blockA = blockNumber(candidate.block);
+  const blockB = blockNumber(stored.block);
+  const teacherA = candidate.teacher || '';
+  const teacherB = stored.teacher || '';
+  const hasTeacherA = Boolean(normalizeTeacher(teacherA).last);
+  const hasTeacherB = Boolean(normalizeTeacher(teacherB).last);
+
+  if (blockA !== null && blockB !== null) {
+    if (blockA !== blockB) return false;
+    if (hasTeacherA && hasTeacherB) {
+      return teachersMatch(teacherA, teacherB);
+    }
+    return titlesSimilar(candidate.title, stored.title);
+  }
+
+  if (hasTeacherA && hasTeacherB) {
+    return teachersMatch(teacherA, teacherB) && titlesSimilar(candidate.title, stored.title);
+  }
+
+  const keyA = titleKey(candidate.title);
+  const keyB = titleKey(stored.title);
+  return Boolean(keyA) && keyA === keyB;
+}

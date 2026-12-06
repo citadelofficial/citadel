@@ -29,16 +29,22 @@ export function normalizeClassCode(code: string): string {
   return code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
 }
 
+export type ClaimClassCodeResult = {
+  code: string;
+  joinedExisting: boolean;
+};
+
 /**
  * Generates and atomically claims an unused class code via `claim_class_code`.
- * Retries up to 5 times on code collisions and returns null on failure.
+ * If an existing class at the same school/block/teacher already exists on the
+ * server, returns `{ code, joinedExisting: true }` so the caller joins it instead.
  */
 export async function claimNewClassCode(meta: {
   title: string;
   block: string;
   teacher: string;
   school: string;
-}): Promise<string | null> {
+}): Promise<ClaimClassCodeResult | null> {
   for (let attempt = 0; attempt < 5; attempt++) {
     const candidate = makeClassCode(meta.title);
     try {
@@ -52,8 +58,14 @@ export async function claimNewClassCode(meta: {
       if (error) {
         return null;
       }
+      if (typeof data === 'string' && data.trim()) {
+        const returned = data.trim();
+        const joinedExisting =
+          normalizeClassCode(returned) !== normalizeClassCode(candidate);
+        return { code: returned, joinedExisting };
+      }
       if (data === true) {
-        return candidate;
+        return { code: candidate, joinedExisting: false };
       }
     } catch {
       return null;

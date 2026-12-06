@@ -34,11 +34,10 @@ import {
 } from '../lib/classCodes';
 import { appendUserSchools } from '../lib/schoolUtils';
 import {
-  normalizeTeacher,
+  blockNumber,
+  classesMatchTiered,
   resolveScheduleClassSchool,
-  teachersMatch,
   titleKey,
-  titlesSimilar,
 } from '../lib/matching';
 import { buildStarterUnits, classTemplateLabel, pickClassTemplate } from '../lib/classTemplates';
 import { getClassImage } from '../data/classImages';
@@ -100,16 +99,18 @@ interface Props {
 const BLOCKS = [1, 2, 3, 4, 5, 6, 7, 8];
 const MIN_CLASS_CODE_LENGTH = 5;
 
-function blockValue(num: number): string {
-  return `Block ${num}`;
+let schoolClassCacheVersion = 0;
+
+/**
+ * Invalidates AddClassSheet's cached school class lists so the next open
+ * re-fetches fresh class/member data (e.g. after deleting a class).
+ */
+export function invalidateAddClassSchoolCache(): void {
+  schoolClassCacheVersion += 1;
 }
 
-/** Extracts the period number from "Block 3", "3", 3, or null. */
-function blockNumber(value: string | number | null | undefined): number | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value === 'number') return Number.isInteger(value) ? value : null;
-  const match = String(value).match(/\d+/);
-  return match ? Number(match[0]) : null;
+function blockValue(num: number): string {
+  return `Block ${num}`;
 }
 
 function memberLabel(count: number): string {
@@ -299,6 +300,7 @@ export function AddClassSheet({
   const schoolClassCacheRef = useRef<Map<string, SchoolClassRow[]>>(new Map());
   const schoolClassPromiseRef = useRef<Map<string, Promise<SchoolClassRow[]>>>(new Map());
   const scheduleRowsRef = useRef<ScheduleRow[]>([]);
+  const lastCacheVersionRef = useRef(schoolClassCacheVersion);
   const detentRef = useRef(0);
 
   const userSchools = useMemo(
@@ -353,6 +355,10 @@ export function AddClassSheet({
       pendingSchoolTargetRef.current = null;
       schoolClassCacheRef.current.clear();
       schoolClassPromiseRef.current.clear();
+      if (lastCacheVersionRef.current !== schoolClassCacheVersion) {
+        lastCacheVersionRef.current = schoolClassCacheVersion;
+        setClassesReloadKey((key) => key + 1);
+      }
       setSelectedSchool(preferredSchool);
       setQuery('');
       setSchoolClasses([]);
@@ -669,18 +675,40 @@ export function AddClassSheet({
     const block = createBlock;
     if (!title || !block) return false;
 
-    const claimedCode = await claimNewClassCode({
+    const claimResult = await claimNewClassCode({
       title,
       block,
       teacher: createTeacher.trim(),
       school: selectedSchool,
     });
-    if (!claimedCode) {
+    if (!claimResult) {
       setCreateError("Couldn't create the class. Check your connection and try again.");
       hapticError();
       return false;
     }
 
+    if (claimResult.joinedExisting) {
+      const existingLocal = localClassForCode(claimResult.code);
+      if (existingLocal) {
+        success();
+        closeAndOpen(existingLocal.id);
+        Alert.alert('Joined Class', 'This class already exists. You joined it.');
+        return true;
+      }
+      const joined = await lookupClassByCode(claimResult.code, userName);
+      if (!joined) {
+        setCreateError("Couldn't join the existing class. Check your connection and try again.");
+        hapticError();
+        return false;
+      }
+      onAddClass(joined);
+      success();
+      closeAndOpen(joined.id);
+      Alert.alert('Joined Class', 'This class already exists. You joined it.');
+      return true;
+    }
+
+    const claimedCode = claimResult.code;
     const template = pickClassTemplate(title);
     const newClass: ClassData = {
       id: Date.now().toString(),
@@ -710,6 +738,7 @@ export function AddClassSheet({
     createBlock,
     createName,
     createTeacher,
+    localClassForCode,
     onAddClass,
     onClassCreated,
     selectedSchool,
@@ -726,47 +755,41 @@ export function AddClassSheet({
     setCreateBusy('checking');
     try {
       const teacher = createTeacher.trim();
-      const wantedBlock = blockNumber(createBlock);
-      if (teacher && normalizeTeacher(teacher).last) {
-        let pool = schoolClasses;
-        if (pool.length === 0 && selectedSchool) {
-          try {
-            pool = await fetchSchoolClassesFor(selectedSchool);
-          } catch {
-            pool = [];
-          }
+      let pool = schoolClasses;
+      if (pool.length === 0 && selectedSchool) {
+        try {
+          pool = await fetchSchoolClassesFor(selectedSchool);
+        } catch {
+          pool = [];
         }
-        const localDup = pool.find(
-          (row) =>
-            blockNumber(row.block) === wantedBlock &&
-            teachersMatch(teacher, row.teacher) &&
-            titlesSimilar(createName, row.title)
-        );
-        if (localDup) {
-          setDuplicateMatch({
-            class_code: localDup.code,
-            title: localDup.title,
-            block: localDup.block,
-            teacher: localDup.teacher,
-            school: selectedSchool,
-          });
-          setCreateBusy(null);
-          return;
-        }
+      }
+      const localDup = pool.find((row) =>
+        classesMatchTiered({ title: createName, teacher, block: createBlock }, row)
+      );
+      if (localDup) {
+        setDuplicateMatch({
+          class_code: localDup.code,
+          title: localDup.title,
+          block: localDup.block,
+          teacher: localDup.teacher,
+          school: selectedSchool,
+        });
+        setCreateBusy(null);
+        return;
+      }
 
+      if (teacher) {
         let matches: ExistingClassMatch[] = [];
         try {
           matches = await findExistingClasses(selectedSchool, createName.trim(), teacher);
         } catch {
           matches = [];
         }
-        const sameBlock = matches.find(
-          (match) =>
-            blockNumber(match.block) === wantedBlock &&
-            teachersMatch(teacher, match.teacher || '')
+        const rpcDup = matches.find((match) =>
+          classesMatchTiered({ title: createName, teacher, block: createBlock }, match)
         );
-        if (sameBlock) {
-          setDuplicateMatch(sameBlock);
+        if (rpcDup) {
+          setDuplicateMatch(rpcDup);
           setCreateBusy(null);
           return;
         }
@@ -832,59 +855,45 @@ export function AddClassSheet({
       const key = titleKey(title);
       if (!key) return { candidates: [], match: null, ambiguous: false };
 
-      const hasTeacher = Boolean(normalizeTeacher(teacher).last);
-      let candidates: SchoolClassRow[];
+      const target = { title, teacher, block };
+      let candidates = pool.filter((row) => classesMatchTiered(target, row));
 
-      if (hasTeacher) {
-        // Teacher + (matching block OR similar title) avoids rejecting
-        // reordered or AP-prefixed titles taught by the same teacher.
-        candidates = pool.filter(
-          (row) =>
-            teachersMatch(teacher, row.teacher) &&
-            ((block !== null && blockNumber(row.block) === block) ||
-              titlesSimilar(title, row.title))
-        );
-
-        if (candidates.length === 0 && schoolName) {
-          try {
-            const rpcMatches = await findExistingClasses(schoolName, title, teacher);
-            for (const item of rpcMatches) {
-              const code = (item.class_code || '').trim();
-              if (!code) continue;
-              const itemTeacher = (item.teacher || '').trim();
-              const itemTitle = (item.title || title).trim();
-              if (
-                !teachersMatch(teacher, itemTeacher) ||
-                !((block !== null && blockNumber(item.block) === block) || titlesSimilar(title, itemTitle))
-              ) {
-                continue;
-              }
-              if (candidates.some((row) => normalizeClassCode(row.code) === normalizeClassCode(code))) {
-                continue;
-              }
-              const count = await getClassMemberCount(code);
-              candidates = [
-                ...candidates,
-                {
-                  title: itemTitle,
-                  block: (item.block || '').trim(),
-                  teacher: itemTeacher || teacher,
-                  code,
-                  memberCount: count ?? 1,
-                  isMember: false,
-                },
-              ];
+      if (candidates.length === 0 && schoolName && teacher.trim()) {
+        try {
+          const rpcMatches = await findExistingClasses(schoolName, title, teacher);
+          for (const item of rpcMatches) {
+            const code = (item.class_code || '').trim();
+            if (!code) continue;
+            const itemTeacher = (item.teacher || '').trim();
+            const itemTitle = (item.title || title).trim();
+            if (
+              !classesMatchTiered(target, {
+                title: itemTitle,
+                teacher: itemTeacher,
+                block: item.block,
+              })
+            ) {
+              continue;
             }
-          } catch {
-            // Keep the local matches when the RPC is unavailable.
+            if (candidates.some((row) => normalizeClassCode(row.code) === normalizeClassCode(code))) {
+              continue;
+            }
+            const count = await getClassMemberCount(code);
+            candidates = [
+              ...candidates,
+              {
+                title: itemTitle,
+                block: (item.block || '').trim(),
+                teacher: itemTeacher || teacher,
+                code,
+                memberCount: count ?? 1,
+                isMember: false,
+              },
+            ];
           }
+        } catch {
+          // Keep the local matches when the RPC is unavailable.
         }
-      } else if (block !== null) {
-        candidates = pool.filter(
-          (row) => titlesSimilar(title, row.title) && blockNumber(row.block) === block
-        );
-      } else {
-        candidates = pool.filter((row) => titleKey(row.title) === key);
       }
 
       if (candidates.length === 1) {
@@ -995,7 +1004,7 @@ export function AddClassSheet({
           item.school
         );
         const local = resolved.match ? localClassForCode(resolved.match.code) : undefined;
-        const alreadyAdded = Boolean(local) || Boolean(resolved.match?.isMember);
+        const alreadyAdded = Boolean(local);
         const canCreate = !resolved.match && item.block !== null;
 
         rows.push({
@@ -1056,7 +1065,7 @@ export function AddClassSheet({
         if (!targetIdSet.has(row.id)) continue;
         const resolved = await resolveMatch(row.title, row.teacher, row.block, pool, cleanSchool);
         const local = resolved.match ? localClassForCode(resolved.match.code) : undefined;
-        const alreadyAdded = Boolean(local) || Boolean(resolved.match?.isMember);
+        const alreadyAdded = Boolean(local);
         const canCreate = !resolved.match && row.block !== null;
         resolvedById.set(row.id, {
           match: resolved.match,
@@ -1335,7 +1344,7 @@ export function AddClassSheet({
         prev.map((row) => {
           if (row.id !== rowId) return row;
           const local = localClassForCode(candidate.code);
-          const alreadyAdded = Boolean(local) || candidate.isMember;
+          const alreadyAdded = Boolean(local);
           return {
             ...row,
             match: candidate,
@@ -1380,7 +1389,7 @@ export function AddClassSheet({
         row.school
       );
       const local = resolved.match ? localClassForCode(resolved.match.code) : undefined;
-      const alreadyAdded = Boolean(local) || Boolean(resolved.match?.isMember);
+      const alreadyAdded = Boolean(local);
       updateScheduleRow(rowId, {
         match: resolved.match,
         candidates: resolved.candidates,
@@ -1397,9 +1406,10 @@ export function AddClassSheet({
   );
 
   const addScheduleRow = useCallback(
-    async (row: ScheduleRow): Promise<boolean> => {
+    async (row: ScheduleRow): Promise<'added' | 'joined_existing' | false> => {
       setAddingRowId(row.id);
       const targetSchool = row.school || '';
+      let outcome: 'added' | 'joined_existing' = 'added';
       try {
         if (!targetSchool) throw new Error('school_missing');
         if (row.match) {
@@ -1415,36 +1425,47 @@ export function AddClassSheet({
           if (!title) throw new Error('title_missing');
           if (row.block === null) throw new Error('block_missing');
           const block = blockValue(row.block);
-          const claimedCode = await claimNewClassCode({
+          const claimResult = await claimNewClassCode({
             title,
             block,
             teacher: row.teacher.trim(),
             school: targetSchool,
           });
-          if (!claimedCode) throw new Error('create_failed');
-          const template = pickClassTemplate(title);
-          const newClass: ClassData = {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            title,
-            block,
-            classCode: claimedCode,
-            image: getClassImage(row.title),
-            classmates: 1,
-            classmateNames: userName ? [userName] : [],
-            documents: 0,
-            color: colors.maroon,
-            description: `${classTemplateLabel(template)} class`,
-            files: [],
-            units: buildStarterUnits(template),
-            school: targetSchool,
-            teacher: row.teacher.trim() || undefined,
-            template,
-          };
-          onAddClass(newClass);
+          if (!claimResult) throw new Error('create_failed');
+
+          if (claimResult.joinedExisting) {
+            outcome = 'joined_existing';
+            const localExisting = localClassForCode(claimResult.code);
+            if (!localExisting) {
+              const joined = await lookupClassByCode(claimResult.code, userName);
+              if (!joined) throw new Error('join_failed');
+              onAddClass(joined);
+            }
+          } else {
+            const template = pickClassTemplate(title);
+            const newClass: ClassData = {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              title,
+              block,
+              classCode: claimResult.code,
+              image: getClassImage(row.title),
+              classmates: 1,
+              classmateNames: userName ? [userName] : [],
+              documents: 0,
+              color: colors.maroon,
+              description: `${classTemplateLabel(template)} class`,
+              files: [],
+              units: buildStarterUnits(template),
+              school: targetSchool,
+              teacher: row.teacher.trim() || undefined,
+              template,
+            };
+            onAddClass(newClass);
+          }
         }
 
         setScheduleRows((prev) => prev.filter((item) => item.id !== row.id));
-        return true;
+        return outcome;
       } catch (err) {
         const errCode = (err as Error)?.message;
         const message =
@@ -1479,6 +1500,7 @@ export function AddClassSheet({
 
     setAddingSchedule(true);
     let failures = 0;
+    let joinedExistingCount = 0;
     const processedCodes = new Set<string>();
     for (let index = 0; index < selectedRows.length; index += 1) {
       const row = selectedRows[index];
@@ -1491,8 +1513,9 @@ export function AddClassSheet({
         processedCodes.add(code);
       }
       setScheduleProgress(`Adding ${index + 1} of ${selectedRows.length}…`);
-      const ok = await addScheduleRow(row);
-      if (!ok) failures += 1;
+      const result = await addScheduleRow(row);
+      if (result === false) failures += 1;
+      else if (result === 'joined_existing') joinedExistingCount += 1;
     }
     setScheduleProgress('');
     setAddingSchedule(false);
@@ -1500,8 +1523,14 @@ export function AddClassSheet({
     if (failures === 0) {
       success();
       onClose();
+      if (joinedExistingCount > 0) {
+        Alert.alert('Joined Class', 'This class already exists. You joined it.');
+      }
     } else {
       hapticError();
+      if (joinedExistingCount > 0) {
+        Alert.alert('Joined Class', 'This class already exists. You joined it.');
+      }
     }
   }, [addScheduleRow, addingSchedule, onClose, scheduleRows]);
 
@@ -1510,12 +1539,17 @@ export function AddClassSheet({
       if (addingSchedule) return;
       setAddingSchedule(true);
       setScheduleProgress('Retrying…');
-      const ok = await addScheduleRow(row);
+      const result = await addScheduleRow(row);
       setScheduleProgress('');
       setAddingSchedule(false);
-      if (ok && scheduleRows.filter((item) => item.id !== row.id).length === 0) {
-        success();
-        onClose();
+      if (result !== false) {
+        if (result === 'joined_existing') {
+          Alert.alert('Joined Class', 'This class already exists. You joined it.');
+        }
+        if (scheduleRows.filter((item) => item.id !== row.id).length === 0) {
+          success();
+          onClose();
+        }
       }
     },
     [addScheduleRow, addingSchedule, onClose, scheduleRows]
@@ -1869,7 +1903,7 @@ export function AddClassSheet({
 
         {filteredClasses.map((row) => {
           const local = localClassForCode(row.code);
-          const joined = Boolean(local) || row.isMember;
+          const joined = Boolean(local);
           const busy = joiningCode === row.code;
           return (
             <TouchableOpacity
@@ -2340,7 +2374,7 @@ export function AddClassSheet({
           <View style={styles.chooseList}>
             {row.candidates.map((candidate) => {
               const local = localClassForCode(candidate.code);
-              const alreadyAdded = Boolean(local) || candidate.isMember;
+              const alreadyAdded = Boolean(local);
               return (
                 <TouchableOpacity
                   key={candidate.code}
