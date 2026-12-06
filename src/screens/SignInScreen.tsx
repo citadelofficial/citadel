@@ -46,8 +46,11 @@ interface Props {
   onSignIn: (profilePicture: string | null, displayName?: string, isNewAccount?: boolean) => void;
   onBack: () => void;
   onBeforeSignUp?: () => void;
+  onCancelSignUp?: () => void;
   onGoToSignUp?: () => void;
   signInOnly?: boolean;
+  initialSubStep?: SignUpSubStep;
+  initialSubStepKey?: number;
   userName?: string;
   userUsername?: string;
   userGrade?: string;
@@ -55,6 +58,7 @@ interface Props {
   userSchools?: string[];
   initialProfilePicture?: string | null;
   initialAvatarColor?: string;
+  initialError?: string | null;
   supportEmail?: string;
 }
 
@@ -79,8 +83,11 @@ export function SignInScreen({
   onSignIn,
   onBack,
   onBeforeSignUp,
+  onCancelSignUp,
   onGoToSignUp,
   signInOnly,
+  initialSubStep = 'terms',
+  initialSubStepKey = 0,
   userName,
   userUsername,
   userGrade,
@@ -88,13 +95,14 @@ export function SignInScreen({
   userSchools,
   initialProfilePicture = null,
   initialAvatarColor = DEFAULT_AVATAR_COLOR,
+  initialError = null,
   supportEmail,
 }: Props) {
   const effectiveSupportEmail = supportEmail || DEFAULT_SUPPORT_EMAIL;
   const privacyDoc = getPrivacyPolicy(effectiveSupportEmail);
   const termsDoc = getTermsOfService(effectiveSupportEmail);
   const [mode, setMode] = useState<'signin' | 'signup'>(signInOnly ? 'signin' : 'signup');
-  const [signupSubStep, setSignupSubStep] = useState<SignUpSubStep>('terms');
+  const [signupSubStep, setSignupSubStep] = useState<SignUpSubStep>(initialSubStep);
   const [aiOptIn, setAiOptIn] = useState(false);
   const [profilePicture] = useState<string | null>(initialProfilePicture ?? null);
   const [showPassword, setShowPassword] = useState(false);
@@ -103,7 +111,12 @@ export function SignInScreen({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError ?? null);
+  useEffect(() => {
+    if (initialError) {
+      setError(initialError);
+    }
+  }, [initialError]);
   const [agreedToPrivacy, setAgreedToPrivacy] = useState(false);
   const [birthYear, setBirthYear] = useState<number | null>(null);
   const [showBirthYearModal, setShowBirthYearModal] = useState(false);
@@ -183,6 +196,14 @@ export function SignInScreen({
       Animated.timing(anim, { toValue: 0, duration: 40, useNativeDriver: true }),
     ]).start();
   }, []);
+
+  useEffect(() => {
+    if (initialSubStepKey > 0) {
+      setMode('signup');
+      setShowOtp(initialSubStep === 'verify');
+      setSignupSubStep(initialSubStep);
+    }
+  }, [initialSubStep, initialSubStepKey]);
 
   useEffect(() => {
     if (showOtp) {
@@ -376,7 +397,7 @@ export function SignInScreen({
           return;
         }
 
-        if (signUpData?.session) {
+        if (signUpData?.session?.user?.email?.trim()) {
           onSignIn(profilePicture, displayName.trim() || undefined, true);
         } else {
           setShowOtp(true);
@@ -459,7 +480,7 @@ export function SignInScreen({
 
       if (verifyError) {
         const { data: sessionData } = await supabase.auth.getSession();
-        if (sessionData?.session) {
+        if (sessionData?.session?.user?.email?.trim()) {
           onSignIn(profilePicture, displayName.trim() || undefined, true);
           return;
         }
@@ -470,6 +491,13 @@ export function SignInScreen({
         lastVerifiedCodeRef.current = '';
         setTimeout(focusOtp, 100);
         setOtpError("That code didn't work. Check your latest email or tap Resend.");
+        return;
+      }
+
+      const { data: verifiedSession } = await supabase.auth.getSession();
+      if (!verifiedSession?.session?.user?.email?.trim()) {
+        onCancelSignUp?.();
+        setOtpError('Could not confirm an email session. Please try again.');
         return;
       }
 
@@ -676,6 +704,14 @@ export function SignInScreen({
   };
 
   const handleSocialSignUpSuccess = async () => {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const sessionUser = sessionData?.session?.user;
+    if (!sessionUser || !sessionUser.email?.trim()) {
+      onCancelSignUp?.();
+      setError('Please continue with an account that provides an email address.');
+      return;
+    }
+
     handlePersistPendingSignupPrefs();
     const nowIso = new Date().toISOString();
     try {
@@ -854,7 +890,13 @@ export function SignInScreen({
             return true;
           }}
           onSocialSuccess={handleSocialSignUpSuccess}
-          onSocialError={(msg) => setError(msg)}
+          onSocialCancel={() => {
+            onCancelSignUp?.();
+          }}
+          onSocialError={(msg) => {
+            onCancelSignUp?.();
+            setError(msg);
+          }}
           otpCode={otpCode}
           onChangeOtpCode={handleOtpChange}
           otpInputRef={otpInputRef}

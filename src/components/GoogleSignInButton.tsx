@@ -15,6 +15,7 @@ import { fonts } from '../theme';
 
 interface Props {
   onSuccess?: () => void;
+  onCancel?: () => void;
   onError?: (error: any) => void;
   style?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
@@ -25,6 +26,7 @@ interface Props {
 
 export function GoogleSignInButton({
   onSuccess,
+  onCancel,
   onError,
   style,
   textStyle,
@@ -39,8 +41,14 @@ export function GoogleSignInButton({
     if (onBeforeSignIn && !onBeforeSignIn()) return;
     setLoading(true);
     try {
-      await signInWithGoogle();
-      onSuccess?.();
+      const res = await signInWithGoogle();
+      if (res.status === 'success') {
+        onSuccess?.();
+      } else if (res.status === 'cancelled') {
+        onCancel?.();
+      } else {
+        onError?.(new Error(res.message || 'Could not complete Google sign-in.'));
+      }
     } catch (e: any) {
       onError?.(e);
     } finally {

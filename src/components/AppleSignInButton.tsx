@@ -6,6 +6,7 @@ import { supabase } from '../lib/supabase';
 
 interface Props {
   onSuccess?: () => void;
+  onCancel?: () => void;
   onError?: (error: any) => void;
   style?: StyleProp<ViewStyle>;
   onBeforeSignIn?: () => boolean;
@@ -16,6 +17,7 @@ interface Props {
 
 export function AppleSignInButton({
   onSuccess,
+  onCancel,
   onError,
   style,
   onBeforeSignIn,
@@ -56,11 +58,17 @@ export function AppleSignInButton({
           });
           if (!credential.identityToken) throw new Error('No identity token');
 
-          const { error } = await supabase.auth.signInWithIdToken({
+          const { data, error } = await supabase.auth.signInWithIdToken({
             provider: 'apple',
             token: credential.identityToken,
           });
           if (error) throw error;
+
+          const email = data?.session?.user?.email || data?.user?.email;
+          if (!email || !email.trim()) {
+            await supabase.auth.signOut().catch(() => {});
+            throw new Error('Apple did not provide an email address for this account.');
+          }
 
           // Apple only sends the name the FIRST time, so save it now
           const name = [credential.fullName?.givenName, credential.fullName?.familyName]
@@ -72,10 +80,12 @@ export function AppleSignInButton({
 
           onSuccess?.();
         } catch (e: any) {
-          if (e.code !== 'ERR_REQUEST_CANCELED') {
-            console.error(e);
-            onError?.(e);
+          if (e?.code === 'ERR_REQUEST_CANCELED' || e?.code === 'ERR_CANCELED') {
+            onCancel?.();
+            return;
           }
+          console.error(e);
+          onError?.(e);
         }
       }}
     />

@@ -35,33 +35,56 @@ export function isGoogleSignInSupported(): boolean {
   return !!GoogleSignin;
 }
 
-export async function signInWithGoogle() {
+export type GoogleSignInResult =
+  | { status: 'success' }
+  | { status: 'cancelled' }
+  | { status: 'failed'; message: string };
+
+export async function signInWithGoogle(): Promise<GoogleSignInResult> {
   if (!GoogleSignin) {
     Alert.alert(
       'Google Sign-In Unavailable',
       'Google Sign-In is currently unavailable. Please continue with Apple or your email.'
     );
-    return;
+    return {
+      status: 'failed',
+      message: 'Google Sign-In is currently unavailable. Please continue with Apple or your email.',
+    };
   }
 
   try {
     await GoogleSignin.hasPlayServices();
     const res = await GoogleSignin.signIn();
     if (res?.type === 'cancelled') {
-      return;
+      return { status: 'cancelled' };
     }
 
     const idToken = res.data?.idToken || (res as any)?.idToken;
-    if (!idToken) throw new Error('No ID token from Google');
+    if (!idToken) {
+      return { status: 'failed', message: 'No ID token from Google' };
+    }
 
-    const { error } = await supabase.auth.signInWithIdToken({
+    const { data, error } = await supabase.auth.signInWithIdToken({
       provider: 'google',
       token: idToken,
     });
-    if (error) throw error;
+    if (error) {
+      return { status: 'failed', message: error.message || 'Could not complete Google sign-in.' };
+    }
+
+    const email = data?.session?.user?.email || data?.user?.email;
+    if (!email || !email.trim()) {
+      await supabase.auth.signOut().catch(() => {});
+      return {
+        status: 'failed',
+        message: 'Google did not provide an email address for this account.',
+      };
+    }
+
+    return { status: 'success' };
   } catch (e: any) {
     console.log('Google sign-in error', e);
-    // Ignore user cancellations and duplicate in-progress triggers
+    // Return cancelled for user cancellations and duplicate in-progress triggers
     if (
       (statusCodes &&
         (e?.code === statusCodes.SIGN_IN_CANCELLED || e?.code === statusCodes.IN_PROGRESS)) ||
@@ -70,9 +93,11 @@ export async function signInWithGoogle() {
       e?.code === '12501' ||
       e?.code === -5
     ) {
-      return;
+      return { status: 'cancelled' };
     }
-    Alert.alert('Google Sign-In', e?.message || 'Could not complete Google sign-in.');
+    const msg = e?.message || 'Could not complete Google sign-in.';
+    Alert.alert('Google Sign-In', msg);
+    return { status: 'failed', message: msg };
   }
 }
 

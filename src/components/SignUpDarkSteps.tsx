@@ -63,6 +63,7 @@ interface Props {
   onSubmitAccount: () => void;
   onBeforeSocialAuth: () => boolean;
   onSocialSuccess: () => void;
+  onSocialCancel?: () => void;
   onSocialError: (msg: string) => void;
   otpCode: string;
   onChangeOtpCode: (v: string) => void;
@@ -109,6 +110,7 @@ export default function SignUpDarkSteps({
   onSubmitAccount,
   onBeforeSocialAuth,
   onSocialSuccess,
+  onSocialCancel,
   onSocialError,
   otpCode,
   onChangeOtpCode,
@@ -334,6 +336,7 @@ export default function SignUpDarkSteps({
                     height={60}
                     onBeforeSignIn={onBeforeSocialAuth}
                     onSuccess={onSocialSuccess}
+                    onCancel={onSocialCancel}
                     onError={(e) => onSocialError(e?.message || 'Apple sign up failed')}
                   />
                   <GoogleSignInButton
@@ -341,6 +344,7 @@ export default function SignUpDarkSteps({
                     style={{ height: 58, borderRadius: 29 }}
                     onBeforeSignIn={onBeforeSocialAuth}
                     onSuccess={onSocialSuccess}
+                    onCancel={onSocialCancel}
                     onError={(e) => onSocialError(e?.message || 'Google sign up failed')}
                   />
                 </View>
