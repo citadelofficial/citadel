@@ -913,3 +913,63 @@ ${formattedNotes}`;
     return null;
   }
 }
+
+// ─── Schedule Parsing ────────────────────────────────────────────
+export interface ScheduleClass {
+  title: string;
+  teacher: string | null;
+  block: number | null;
+  room: string | null;
+}
+
+export type ParseScheduleResult =
+  | { ok: true; classes: ScheduleClass[] }
+  | { ok: false; kind: 'ai_disabled' | 'no_classes' | 'too_large' | 'error'; message?: string };
+
+/**
+ * Sends a downscaled JPEG of a schedule to gemini-proxy for parsing.
+ * The image is used in memory only: nothing is uploaded to storage or logged.
+ */
+export async function parseScheduleImage(
+  imageBase64: string,
+  school: string
+): Promise<ParseScheduleResult> {
+  try {
+    const { data, error } = await supabase.functions.invoke('gemini-proxy', {
+      body: { type: 'parse_schedule', image: imageBase64, school },
+    });
+
+    if (error) {
+      const response = (error as { context?: Response }).context;
+      let status = 0;
+      let payload: any = null;
+      if (response) {
+        status = response.status;
+        try {
+          payload = await response.clone().json();
+        } catch {
+          // Body may already be consumed; the status is still useful.
+        }
+      }
+      if (status === 403 || payload?.error === 'ai_disabled') {
+        return { ok: false, kind: 'ai_disabled' };
+      }
+      if (status === 422 || payload?.error === 'no_classes') {
+        return { ok: false, kind: 'no_classes' };
+      }
+      if (status === 413) {
+        return { ok: false, kind: 'too_large' };
+      }
+      return { ok: false, kind: 'error', message: payload?.error || error.message };
+    }
+
+    if (data?.error === 'ai_disabled') return { ok: false, kind: 'ai_disabled' };
+    if (data?.error === 'no_classes') return { ok: false, kind: 'no_classes' };
+    if (Array.isArray(data?.classes)) {
+      return { ok: true, classes: data.classes as ScheduleClass[] };
+    }
+    return { ok: false, kind: 'error' };
+  } catch {
+    return { ok: false, kind: 'error' };
+  }
+}

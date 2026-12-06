@@ -44,6 +44,7 @@ import { tap, select, success, warning, error } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import { friendsDirectory } from '../data/friends';
 import { getAPCourseFramework } from '../data/apCourseFrameworks';
+import { CLASS_TEMPLATES, pickClassTemplate, type ClassTemplateId } from '../lib/classTemplates';
 import { resolveClassImage } from '../data/classImages';
 import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, generateClassSummary } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
@@ -66,6 +67,8 @@ interface Props {
   onRequestAIConsent?: (featureName?: string) => Promise<boolean>;
   requireAIConsent?: (featureName?: string) => Promise<boolean>;
   hasAIConsent?: boolean;
+  showInviteBanner?: boolean;
+  onDismissInviteBanner?: () => void;
   backSwipeProgress?: Animated.Value;
   tutorialStep?: number;
   onTutorialNext?: () => void;
@@ -103,6 +106,8 @@ export function CourseDetailScreen({
   onRequestAIConsent,
   requireAIConsent: requireAIConsentProp,
   hasAIConsent = false,
+  showInviteBanner = false,
+  onDismissInviteBanner,
   backSwipeProgress,
   tutorialStep = 0,
   onTutorialNext = () => { },
@@ -295,6 +300,9 @@ export function CourseDetailScreen({
   const [draftTitle, setDraftTitle] = useState(classData.title);
   const [draftBlock, setDraftBlock] = useState(classData.block);
   const [draftDescription, setDraftDescription] = useState(classData.description);
+  const [draftTemplate, setDraftTemplate] = useState<ClassTemplateId>(
+    classData.template || pickClassTemplate(classData.title)
+  );
   const [draftImage, setDraftImage] = useState(classData.image);
   const [draftColor, setDraftColor] = useState(classData.color || colors.maroon);
 
@@ -1178,6 +1186,7 @@ export function CourseDetailScreen({
     setDraftTitle(classData.title);
     setDraftBlock(classData.block);
     setDraftDescription(classData.description);
+    setDraftTemplate(classData.template || pickClassTemplate(classData.title));
     setDraftImage(classData.image);
     setDraftColor(classData.color || colors.maroon);
     setShowEditModal(true);
@@ -1189,6 +1198,7 @@ export function CourseDetailScreen({
       title: draftTitle.trim() || classData.title,
       block: draftBlock.trim() || classData.block,
       description: draftDescription.trim() || classData.description,
+      template: draftTemplate,
       image: resolveClassImage(draftImage, draftTitle.trim() || classData.title),
       color: draftColor || classData.color,
     });
@@ -4058,6 +4068,49 @@ export function CourseDetailScreen({
         )}
 
         <View style={[styles.sheet, tutorialGuide && styles.sheetWithTutorial]}>
+          {showInviteBanner && (
+            <View style={styles.inviteBanner}>
+              <View style={styles.inviteBannerHeader}>
+                <View style={styles.inviteBannerIcon}>
+                  <Ionicons name="person-add" size={17} color={colors.maroon} />
+                </View>
+                <Text style={styles.inviteBannerTitle}>Invite classmates</Text>
+                <TouchableOpacity
+                  onPress={onDismissInviteBanner}
+                  hitSlop={14}
+                  accessibilityRole="button"
+                  accessibilityLabel="Dismiss invite banner"
+                >
+                  <Ionicons name="close" size={18} color={colors.textTertiary} />
+                </TouchableOpacity>
+              </View>
+              <Text style={styles.inviteBannerSub}>Share the class code so classmates can join.</Text>
+              <View style={styles.inviteBannerActions}>
+                <TouchableOpacity
+                  style={styles.inviteBannerBtn}
+                  onPress={copyClassCode}
+                  accessibilityRole="button"
+                  accessibilityLabel="Copy class code"
+                >
+                  <Ionicons name={copyIconDone ? 'checkmark' : 'copy-outline'} size={16} color={colors.maroon} />
+                  <Text style={styles.inviteBannerBtnText}>{copyIconDone ? 'Copied!' : 'Copy Code'}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.inviteBannerBtn}
+                  onPress={() => {
+                    void Share.share({
+                      message: `Join my class "${classData.title}" on Citadel! Use code: ${classData.classCode}`,
+                    });
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Share class code"
+                >
+                  <Ionicons name="share-outline" size={16} color={colors.maroon} />
+                  <Text style={styles.inviteBannerBtnText}>Share</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
           <Text style={styles.courseTitle}>{classData.title}</Text>
           <View style={styles.badgeRow}>
             <TouchableOpacity
@@ -4940,6 +4993,28 @@ export function CourseDetailScreen({
             <TextInput style={styles.modalInput} value={draftBlock} onChangeText={setDraftBlock} />
             <Text style={styles.modalLabel}>Description</Text>
             <TextInput style={styles.modalInput} value={draftDescription} onChangeText={setDraftDescription} />
+            <Text style={styles.modalLabel}>Template</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {CLASS_TEMPLATES.map((item) => (
+                <TouchableOpacity
+                  key={item.id}
+                  style={[styles.filePickChip, draftTemplate === item.id && styles.filePickChipActive]}
+                  onPress={() => { select(); setDraftTemplate(item.id); }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${item.label} template`}
+                  accessibilityState={{ selected: draftTemplate === item.id }}
+                >
+                  <Text
+                    style={[
+                      styles.filePickChipText,
+                      draftTemplate === item.id && styles.filePickChipTextActive,
+                    ]}
+                  >
+                    {item.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
             <Text style={styles.modalLabel}>Background Image</Text>
             <TouchableOpacity
               style={[styles.imagePickerBtn, { borderColor: `${classAccent}40`, backgroundColor: `${classAccent}10` }]}
@@ -6844,6 +6919,45 @@ const styles = StyleSheet.create({
   viewerScroll: { maxHeight: 380, marginBottom: 16 },
   viewerBody: { fontSize: 15, fontFamily: fonts.regular, color: colors.textPrimary, lineHeight: 24 },
   viewerActions: { flexDirection: 'row', gap: 8 },
+  inviteBanner: {
+    marginTop: 18,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    borderColor: colors.warmBorder,
+    backgroundColor: colors.cream,
+    padding: 14,
+  },
+  inviteBannerHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  inviteBannerIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 11,
+    backgroundColor: 'white',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inviteBannerTitle: { flex: 1, fontSize: 15, fontFamily: fonts.bold, color: colors.textPrimary },
+  inviteBannerSub: {
+    fontSize: 13,
+    fontFamily: fonts.regular,
+    color: colors.textSecondary,
+    marginTop: 6,
+  },
+  inviteBannerActions: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  inviteBannerBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: 'white',
+    borderWidth: 1.5,
+    borderColor: colors.warmBorder,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  inviteBannerBtnText: { fontSize: 13, fontFamily: fonts.bold, color: colors.maroon },
+
 });
 
 const scanToUnitStyles = StyleSheet.create({

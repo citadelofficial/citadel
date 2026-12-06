@@ -79,6 +79,8 @@ interface Props {
   onScanOpen?: () => void;
   onFilesOpen?: () => void;
   onFriendsOpen?: () => void;
+  aiConsentAt?: string | null;
+  requireAIConsent?: (featureName?: string) => Promise<boolean>;
 }
 
 interface AskSourceItem {
@@ -302,6 +304,8 @@ export function SearchScreen({
   onScanOpen,
   onFilesOpen,
   onFriendsOpen,
+  aiConsentAt,
+  requireAIConsent,
 }: Props) {
   const insets = useSafeAreaInsets();
   const { bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
@@ -342,6 +346,18 @@ export function SearchScreen({
   const runAskNotes = async (submittedQuery: string) => {
     const cleanQuery = submittedQuery.trim();
     if (!cleanQuery || !isQuestionQuery(cleanQuery)) return;
+
+    if (!aiConsentAt) {
+      const allowed = requireAIConsent ? await requireAIConsent('Ask your notes') : false;
+      if (!allowed) {
+        setAskLoading(false);
+        setAskAnswer({
+          answer: 'AI features are off. Turn on AI features in Profile to ask your notes.',
+          sources: [],
+        });
+        return;
+      }
+    }
 
     const cacheKey = cleanQuery.toLowerCase();
     if (askCacheRef.current.has(cacheKey)) {

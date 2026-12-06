@@ -25,6 +25,98 @@ function checkUserRateLimit(userId: string): boolean {
 }
 
 const DEFAULT_MODEL = 'gemini-2.5-flash-lite';
+const MAX_SCHEDULE_IMAGE_BYTES = 4 * 1024 * 1024;
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
+
+/** Pulls the first JSON object out of a model response (tolerates code fences). */
+function extractJsonObject(text: string): unknown | null {
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+function cleanText(value: unknown, maxLength: number): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/\s+/g, ' ').slice(0, maxLength);
+}
+
+/** Rejects payloads that are not actually an image (JPEG, PNG, GIF, WebP, HEIC). */
+function looksLikeImage(base64: string): boolean {
+  try {
+    const head = atob(base64.slice(0, 64));
+    const bytes = Array.from(head, (char) => char.charCodeAt(0));
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) return true;
+    if (bytes[0] === 0x89 && head.slice(1, 4) === 'PNG') return true;
+    if (head.slice(0, 4) === 'GIF8') return true;
+    if (head.slice(0, 4) === 'RIFF' && head.slice(8, 12) === 'WEBP') return true;
+    if (head.slice(4, 8) === 'ftyp') return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates a parsed schedule payload.
+ * Max 12 classes, title 1-80 chars, teacher up to 60, block integer 1-12 or null.
+ */
+function normalizeScheduleClasses(payload: unknown): {
+  title: string;
+  teacher: string | null;
+  block: number | null;
+  room: string | null;
+}[] {
+  const rawClasses = (payload as { classes?: unknown })?.classes;
+  if (!Array.isArray(rawClasses)) return [];
+
+  const classes: {
+    title: string;
+    teacher: string | null;
+    block: number | null;
+    room: string | null;
+  }[] = [];
+
+  for (const raw of rawClasses) {
+    if (classes.length >= 12) break;
+    if (!raw || typeof raw !== 'object') continue;
+    const entry = raw as Record<string, unknown>;
+
+    const title = cleanText(entry.title, 80);
+    if (!title) continue;
+
+    const teacher = cleanText(entry.teacher, 60) || null;
+
+    let block: number | null = null;
+    if (typeof entry.block === 'number' && Number.isInteger(entry.block)) {
+      block = entry.block;
+    } else if (typeof entry.block === 'string' && /^\d+$/.test(entry.block.trim())) {
+      block = Number(entry.block.trim());
+    }
+    if (block !== null && (block < 1 || block > 12)) block = null;
+
+    const room = cleanText(entry.room, 40) || null;
+
+    classes.push({ title, teacher, block, room });
+  }
+
+  return classes;
+}
 
 Deno.serve(async (req) => {
   // Handle CORS preflight
@@ -35,19 +127,13 @@ Deno.serve(async (req) => {
   try {
     const GEMINI_API_KEY = Deno.env.get('GEMINI_API_KEY');
     if (!GEMINI_API_KEY) {
-      return new Response(
-        JSON.stringify({ error: 'AI service is not configured. Contact support.' }),
-        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
-      );
+      return jsonResponse({ error: 'AI service is not configured. Contact support.' }, 500);
     }
 
     // ── Verify authentication ──────────────────────────────────────
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) {
-      return new Response(
-        JSON.stringify({ error: 'Missing authorization' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
-      );
+      return jsonResponse({ error: 'Missing authorization' }, 401);
     }
 
     const supabaseClient = createClient(
@@ -62,23 +148,128 @@ Deno.serve(async (req) => {
     } = await supabaseClient.auth.getUser();
 
     if (authError || !user) {
-      return new Response(
-        JSON.stringify({ error: 'Unauthorized' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
-      );
+      return jsonResponse({ error: 'Unauthorized' }, 401);
+    }
+
+    // ── Server-side AI gate ────────────────────────────────────────
+    // Every request type requires the same AI consent the app stores on the
+    // profile (profiles.ai_consent_at), so a tampered client cannot bypass
+    // the AI toggle or the Gemini consent screen.
+    const { data: profile, error: profileError } = await supabaseClient
+      .from('profiles')
+      .select('ai_consent_at')
+      .eq('id', user.id)
+      .maybeSingle();
+
+    if (profileError) {
+      return jsonResponse({ error: 'Could not verify AI settings.' }, 500);
+    }
+    if (!profile?.ai_consent_at) {
+      return jsonResponse({ error: 'ai_disabled' }, 403);
     }
 
     // ── Server-side rate limiting per user ──────────────────────────
     if (!checkUserRateLimit(user.id)) {
-      return new Response(
-        JSON.stringify({ error: 'Too many AI requests. Please wait a moment and try again.' }),
-        { status: 429, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      return jsonResponse(
+        { error: 'Too many AI requests. Please wait a moment and try again.' },
+        429,
       );
     }
 
     // ── Parse request body ─────────────────────────────────────────
-    const { prompt, model, contents } = await req.json();
+    const body = await req.json();
+    const { prompt, model, contents, type } = body ?? {};
 
+    // ── Schedule parsing ───────────────────────────────────────────
+    if (type === 'parse_schedule') {
+      const { image, school } = body ?? {};
+
+      if (typeof image !== 'string' || !image.trim()) {
+        return jsonResponse({ error: 'invalid_image' }, 400);
+      }
+
+      let mimeType = 'image/jpeg';
+      let base64 = image.trim();
+      const dataUrlMatch = /^data:([^;,]+);base64,(.*)$/is.exec(base64);
+      if (dataUrlMatch) {
+        mimeType = dataUrlMatch[1].toLowerCase();
+        base64 = dataUrlMatch[2];
+      }
+      if (!mimeType.startsWith('image/')) {
+        return jsonResponse({ error: 'invalid_image' }, 400);
+      }
+
+      base64 = base64.replace(/\s/g, '');
+      if (!base64 || /[^A-Za-z0-9+/=]/.test(base64) || !looksLikeImage(base64)) {
+        return jsonResponse({ error: 'invalid_image' }, 400);
+      }
+
+      const padding = base64.match(/=+$/)?.[0].length ?? 0;
+      const imageBytes = Math.floor((base64.length * 3) / 4) - padding;
+      if (imageBytes > MAX_SCHEDULE_IMAGE_BYTES) {
+        return jsonResponse({ error: 'image_too_large' }, 413);
+      }
+
+      const schoolName = typeof school === 'string' ? school.trim().slice(0, 200) : '';
+
+      const schedulePrompt = `You are reading a photo or screenshot of a student's school schedule.
+
+Return ONLY JSON. No markdown, no code fences, no commentary.
+Use exactly this shape:
+{"classes":[{"title":string,"teacher":string|null,"block":number|null,"room":string|null}]}
+
+Rules:
+- One entry per class.
+- Skip lunch, homeroom, advisory, study hall, and breaks.
+- Keep course names as printed.
+- block = the period number if one is shown, otherwise null.
+- teacher = the teacher's name if shown, otherwise null.
+- room = the room if shown, otherwise null.
+- Do not invent classes or details that are not in the image.
+${schoolName ? `\nSchool: ${schoolName}` : ''}`;
+
+      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
+
+      const geminiResponse = await fetch(geminiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: schedulePrompt },
+                { inline_data: { mime_type: mimeType, data: base64 } },
+              ],
+            },
+          ],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.2,
+            maxOutputTokens: 2048,
+          },
+        }),
+      });
+
+      if (!geminiResponse.ok) {
+        const errorData = await geminiResponse.json().catch(() => ({}));
+        const errorMessage =
+          (errorData as { error?: { message?: string } })?.error?.message ||
+          `Gemini API error (${geminiResponse.status})`;
+        return jsonResponse({ error: errorMessage }, geminiResponse.status);
+      }
+
+      const data = await geminiResponse.json();
+      const text = (data as any)?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const classes = normalizeScheduleClasses(extractJsonObject(text));
+
+      if (classes.length === 0) {
+        return jsonResponse({ error: 'no_classes' }, 422);
+      }
+
+      return jsonResponse({ classes });
+    }
+
+    // ── General AI proxy ───────────────────────────────────────────
     let geminiBody: Record<string, unknown>;
 
     if (contents) {
@@ -88,10 +279,7 @@ Deno.serve(async (req) => {
       // Simple text prompt
       geminiBody = { contents: [{ parts: [{ text: prompt }] }] };
     } else {
-      return new Response(
-        JSON.stringify({ error: 'Missing prompt or contents in request body' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
-      );
+      return jsonResponse({ error: 'Missing prompt or contents in request body' }, 400);
     }
 
     // ── Call Gemini API ────────────────────────────────────────────
@@ -108,26 +296,18 @@ Deno.serve(async (req) => {
       const errorData = await geminiResponse.json().catch(() => ({}));
       const errorMessage =
         (errorData as any)?.error?.message || `Gemini API error (${geminiResponse.status})`;
-      return new Response(JSON.stringify({ error: errorMessage }), {
-        status: geminiResponse.status,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      return jsonResponse({ error: errorMessage }, geminiResponse.status);
     }
 
     const data = await geminiResponse.json();
     const text =
       (data as any)?.candidates?.[0]?.content?.parts?.[0]?.text || '';
 
-    return new Response(JSON.stringify({ text }), {
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return jsonResponse({ text });
   } catch (err) {
-    return new Response(
-      JSON.stringify({
-        error: err instanceof Error ? err.message : 'Internal server error',
-      }),
-      { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : 'Internal server error' },
+      500,
     );
   }
 });
-
