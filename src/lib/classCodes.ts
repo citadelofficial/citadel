@@ -34,8 +34,15 @@ export type ClaimClassCodeResult = {
   joinedExisting: boolean;
 };
 
+function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  if (err.code === 'PGRST202' || err.code === '42883') return true;
+  return /could not find the function|does not exist/i.test(err.message || '');
+}
+
 /**
- * Generates and atomically claims an unused class code via `claim_class_code`.
+ * Generates and atomically claims an unused class code via `claim_class_code_v2`
+ * (falling back to `claim_class_code` only if v2 has not yet been deployed).
  * If an existing class at the same school/block/teacher already exists on the
  * server, returns `{ code, joinedExisting: true }` so the caller joins it instead.
  */
@@ -45,26 +52,42 @@ export async function claimNewClassCode(meta: {
   teacher: string;
   school: string;
 }): Promise<ClaimClassCodeResult | null> {
+  let useLegacy = false;
   for (let attempt = 0; attempt < 5; attempt++) {
     const candidate = makeClassCode(meta.title);
+    const params = {
+      p_code: candidate,
+      p_title: meta.title,
+      p_block: meta.block,
+      p_teacher: meta.teacher,
+      p_school: meta.school,
+    };
     try {
-      const { data, error } = await supabase.rpc('claim_class_code', {
-        p_code: candidate,
-        p_title: meta.title,
-        p_block: meta.block,
-        p_teacher: meta.teacher,
-        p_school: meta.school,
-      });
-      if (error) {
+      if (!useLegacy) {
+        const { data, error } = await supabase.rpc('claim_class_code_v2', params);
+        if (!error) {
+          if (typeof data === 'string' && data.trim()) {
+            const returned = data.trim();
+            const joinedExisting =
+              normalizeClassCode(returned) !== normalizeClassCode(candidate);
+            return { code: returned, joinedExisting };
+          }
+          continue;
+        }
+        if (!isMissingRpcError(error)) {
+          return null;
+        }
+        useLegacy = true;
+      }
+
+      const { data: legacyData, error: legacyError } = await supabase.rpc(
+        'claim_class_code',
+        params
+      );
+      if (legacyError) {
         return null;
       }
-      if (typeof data === 'string' && data.trim()) {
-        const returned = data.trim();
-        const joinedExisting =
-          normalizeClassCode(returned) !== normalizeClassCode(candidate);
-        return { code: returned, joinedExisting };
-      }
-      if (data === true) {
+      if (legacyData === true) {
         return { code: candidate, joinedExisting: false };
       }
     } catch {
