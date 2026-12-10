@@ -18,7 +18,7 @@ import { select } from '../utils/haptics';
 import { supabase } from '../lib/supabase';
 import { askNotesWithAI, type AskNoteExcerpt } from '../lib/gemini';
 import { noteToPreviewSnippet } from '../lib/notePreview';
-import { normalizeTombstoneUnitTitle } from '../lib/classSync';
+import { fetchBlockedUserIds, isAuthorBlocked, normalizeTombstoneUnitTitle } from '../lib/classSync';
 import { useTabBottomPadding } from '../lib/activeTaskStore';
 import type { ClassData, FriendData } from '../types';
 
@@ -73,6 +73,7 @@ interface FileEntry {
 interface Props {
   classes: ClassData[];
   friends: FriendData[];
+  blockedUserIds?: Set<string>;
   currentUsername?: string;
   currentUserName?: string;
   onCourseOpen: (classId: string) => void;
@@ -288,6 +289,7 @@ function HighlightedText({
 export function SearchScreen({
   classes,
   friends,
+  blockedUserIds: blockedUserIdsProp,
   currentUsername,
   currentUserName,
   onCourseOpen,
@@ -302,6 +304,21 @@ export function SearchScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const { bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
+  const [fallbackBlockedIds, setFallbackBlockedIds] = useState<Set<string>>(new Set());
+  const effectiveBlockedUserIds = blockedUserIdsProp ?? fallbackBlockedIds;
+
+  useEffect(() => {
+    if (blockedUserIdsProp) return;
+    let active = true;
+    supabase.auth.getUser().then(async ({ data }) => {
+      const uid = data?.user?.id;
+      if (active && uid) {
+        const ids = await fetchBlockedUserIds(uid);
+        if (active) setFallbackBlockedIds(ids);
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [blockedUserIdsProp]);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<SearchFilter>('all');
   const [expandedSections, setExpandedSections] = useState<Set<SectionKey>>(new Set());
@@ -454,7 +471,7 @@ export function SearchScreen({
           if (deletedUnitSet.has(normalizeTombstoneUnitTitle(unit.title))) continue;
           for (const sub of unit.subUnits || []) {
             for (const note of sub.notes || []) {
-              if (deletedNoteSet.has(note.id)) continue;
+              if (deletedNoteSet.has(note.id) || isAuthorBlocked(note.authorId, effectiveBlockedUserIds)) continue;
               const title = (note.title || '').trim() || sub.title || unit.title;
               const plainSnippet = stripMarkdown(note.content || '').slice(0, 80).toLowerCase();
               addCandidate({
@@ -744,6 +761,7 @@ export function SearchScreen({
       for (const unit of cls.units || []) {
         for (const sub of unit.subUnits || []) {
           for (const note of sub.notes || []) {
+            if (isAuthorBlocked(note.authorId, effectiveBlockedUserIds)) continue;
             const rank = scoreFuzzyMatch(trimmedQuery, [
               note.title,
               note.content,
@@ -784,7 +802,7 @@ export function SearchScreen({
     }
 
     return results.sort((a, b) => b.rank - a.rank);
-  }, [classes, trimmedQuery]);
+  }, [classes, trimmedQuery, effectiveBlockedUserIds]);
 
   const matchedFiles = useMemo<FileEntry[]>(() => {
     if (!trimmedQuery) return [];
@@ -808,7 +826,7 @@ export function SearchScreen({
     }
 
     return results.sort((a, b) => b.rank - a.rank);
-  }, [classes, trimmedQuery]);
+  }, [classes, trimmedQuery, effectiveBlockedUserIds]);
 
   const showPeople = (filter === 'all' || filter === 'people') && (matchedPeople.length > 0 || remoteSearching);
   const showClasses = (filter === 'all' || filter === 'classes') && matchedClasses.length > 0;

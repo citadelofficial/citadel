@@ -1,6 +1,46 @@
-import type { ClassData } from '../types';
+import { supabase } from './supabase';
+import type { ClassData, SubUnitNote } from '../types';
 
 export const MAX_TOMBSTONE_IDS = 500;
+
+/** Fetches blocked user IDs for the current user using the blocked_users table. */
+export async function fetchBlockedUserIds(userId: string): Promise<Set<string>> {
+  try {
+    const { data, error } = await supabase
+      .from('blocked_users')
+      .select('blocked_id')
+      .eq('blocker_id', userId);
+    if (!error && data) {
+      return new Set(data.map((r: { blocked_id: string }) => r.blocked_id));
+    }
+  } catch (e) {
+    console.warn('Failed to load blocked users:', e);
+  }
+  return new Set();
+}
+
+/** Returns true when an authorId belongs to a blocked user. */
+export function isAuthorBlocked(authorId?: string, blockedUserIds?: Set<string>): boolean {
+  return Boolean(authorId && blockedUserIds && blockedUserIds.has(authorId));
+}
+
+/** Fills missing authorId on a remote note when its author matches that peer's profile name. */
+export function resolveRemoteNoteAuthorId(
+  note: SubUnitNote,
+  peerUserId?: string,
+  peerDisplayName?: string,
+): SubUnitNote {
+  if (note.authorId) return note;
+  if (
+    peerUserId &&
+    peerDisplayName &&
+    note.author &&
+    note.author.trim().toLowerCase() === peerDisplayName.trim().toLowerCase()
+  ) {
+    return { ...note, authorId: peerUserId };
+  }
+  return note;
+}
 
 /** Normalized unit title key used for unit tombstones and peer matching. */
 export function normalizeTombstoneUnitTitle(title: string): string {

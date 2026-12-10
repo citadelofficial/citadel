@@ -53,7 +53,13 @@ import { CLASS_TEMPLATES, buildAPUnits, pickClassTemplate, type ClassTemplateId 
 import { isCustomClassPhoto, resolveClassImage } from '../data/classImages';
 import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, cloneUnitsForClassification, placeClassifiedNoteInUnits, resolveClassifiedExistingTarget, generateClassSummary } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
-import { normalizeTombstoneUnitTitle, withDeletedTombstones } from '../lib/classSync';
+import {
+  fetchBlockedUserIds,
+  isAuthorBlocked,
+  normalizeTombstoneUnitTitle,
+  resolveRemoteNoteAuthorId,
+  withDeletedTombstones,
+} from '../lib/classSync';
 import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding } from '../lib/activeTaskStore';
 import * as FileSystemLegacy from 'expo-file-system/legacy';
 import type { ClassData, FileData, SubUnitNote, UnitData, Quiz, QuizQuestion, QuizAttempt } from '../types';
@@ -67,6 +73,8 @@ interface Props {
   onUpdateProgress: (progress: Record<string, boolean>) => void;
   userName?: string;
   onSendClassInvite?: (toUserId: string, classes: ClassData[]) => void;
+  currentUserId?: string | null;
+  blockedUserIds?: Set<string>;
   pendingScanNote?: { title: string; content: string; thumbnail: string } | null;
   onClearPendingScanNote?: () => void;
   onRequestAIConsent?: (featureName?: string) => Promise<boolean>;
@@ -105,6 +113,8 @@ export function CourseDetailScreen({
   onUpdateProgress,
   userName,
   onSendClassInvite,
+  currentUserId: currentUserIdProp,
+  blockedUserIds: blockedUserIdsProp,
   pendingScanNote,
   onClearPendingScanNote,
   onRequestAIConsent,
@@ -209,6 +219,30 @@ export function CourseDetailScreen({
   }, [scrollY, compactBarFadeEnd]);
 
   const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
+  const authUserIdRef = useRef<string | undefined>(currentUserIdProp || undefined);
+  if (currentUserIdProp) authUserIdRef.current = currentUserIdProp;
+  const [fallbackBlockedIds, setFallbackBlockedIds] = useState<Set<string>>(new Set());
+  const effectiveBlockedUserIds = blockedUserIdsProp ?? fallbackBlockedIds;
+  const blockedUserIdsRef = useRef(effectiveBlockedUserIds);
+  blockedUserIdsRef.current = effectiveBlockedUserIds;
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      let uid = currentUserIdProp || authUserIdRef.current;
+      if (!uid) {
+        const { data } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
+        uid = data?.user?.id;
+        if (active && uid) authUserIdRef.current = uid;
+      }
+      if (active && uid && !blockedUserIdsProp) {
+        const ids = await fetchBlockedUserIds(uid);
+        if (active) setFallbackBlockedIds(ids);
+      }
+    })();
+    return () => { active = false; };
+  }, [currentUserIdProp, blockedUserIdsProp]);
+
   const classAccent = classData.color || colors.maroon;
   const apCourseFramework = useMemo(() => getAPCourseFramework(classData.title), [classData.title]);
   const apPracticeUnits = useMemo(() => apCourseFramework?.units ?? EMPTY_AP_UNITS, [apCourseFramework]);
@@ -403,7 +437,7 @@ export function CourseDetailScreen({
         examDate: 'TBD',
         daysLeft: 0,
         subUnits: [
-          { id: `${newUnitId}.1`, title: `${newUnitId}.1`, notes: [{ id: Date.now() + 1, title: pendingScanNote.title, author: userName || 'You', updatedAt: nowIso, date: formatToday(), pages: 1, content: pendingScanNote.content }] },
+          { id: `${newUnitId}.1`, title: `${newUnitId}.1`, notes: [{ id: Date.now() + 1, title: pendingScanNote.title, author: userName || 'You', authorId: authUserIdRef.current, updatedAt: nowIso, date: formatToday(), pages: 1, content: pendingScanNote.content }] },
           { id: `${newUnitId}.2`, title: `${newUnitId}.2`, notes: [] },
           { id: `${newUnitId}.3`, title: `${newUnitId}.3`, notes: [] },
         ],
@@ -422,7 +456,7 @@ export function CourseDetailScreen({
                 sub.id === scanPickerSubUnitId
                   ? {
                     ...sub,
-                    notes: [...sub.notes, { id: Date.now() + 1, title: pendingScanNote.title, author: userName || 'You', updatedAt: nowIso, date: formatToday(), pages: 1, content: pendingScanNote.content }],
+                    notes: [...sub.notes, { id: Date.now() + 1, title: pendingScanNote.title, author: userName || 'You', authorId: authUserIdRef.current, updatedAt: nowIso, date: formatToday(), pages: 1, content: pendingScanNote.content }],
                   }
                   : sub
               ),
@@ -710,6 +744,7 @@ export function CourseDetailScreen({
       id: quizId,
       title: 'Generating quiz…',
       questions: count,
+      authorId: authUserIdRef.current,
       updatedAt: new Date().toISOString(),
       date: formatToday(),
       status: 'generating',
@@ -932,6 +967,7 @@ export function CourseDetailScreen({
       id: Date.now(),
       title: result.title || `AP Practice: ${classData.title}`,
       questions: result.questions.length,
+      authorId: authUserIdRef.current,
       updatedAt: new Date().toISOString(),
       date: formatToday(),
       type: 'ap-practice',
@@ -1608,6 +1644,7 @@ export function CourseDetailScreen({
           id: Date.now() + cls.noteIndex + 1000,
           title: noteTitle,
           author: userName || 'You',
+          authorId: authUserIdRef.current,
           updatedAt: new Date().toISOString(),
           date: dateStr,
           pages: 1,
@@ -1639,7 +1676,7 @@ export function CourseDetailScreen({
           updatedUnits,
           initialUnitCount,
           { noteIndex: i, unitIndex: null, subUnitIndex: null, isNewUnit: false, suggestedNoteTitle: noteTitle },
-          { id: Date.now() + i + 1000, title: noteTitle, author: userName || 'You', updatedAt: new Date().toISOString(), date: dateStr, pages: 1, content: ocrNote.content },
+          { id: Date.now() + i + 1000, title: noteTitle, author: userName || 'You', authorId: authUserIdRef.current, updatedAt: new Date().toISOString(), date: dateStr, pages: 1, content: ocrNote.content },
         );
         results.push({ noteTitle, unitTitle: placed.unitTitle, isNew: placed.isNew });
       }
@@ -2076,6 +2113,7 @@ export function CourseDetailScreen({
                       id: Date.now() + 1,
                       title: noteTitle,
                       author: userName || 'You',
+                      authorId: authUserIdRef.current,
                       updatedAt: new Date().toISOString(),
                       date: formatToday(),
                       pages: scannedNotePages.length,
@@ -2182,6 +2220,34 @@ export function CourseDetailScreen({
 
       let hasChanges = false;
 
+      // Resolve blocked user IDs and peer profile display names
+      const blockedSet =
+        blockedUserIdsRef.current.size > 0
+          ? blockedUserIdsRef.current
+          : currentUserId
+            ? await fetchBlockedUserIds(currentUserId)
+            : new Set<string>();
+
+      const peerIds = Array.from(
+        new Set(remoteEntries.map((e) => e.userId).filter((id): id is string => Boolean(id)))
+      );
+      const peerProfileNameById = new Map<string, string>();
+      if (peerIds.length > 0) {
+        try {
+          const { data: profileRows } = await supabase
+            .from('profiles')
+            .select('id, display_name')
+            .in('id', peerIds);
+          if (Array.isArray(profileRows)) {
+            for (const p of profileRows) {
+              const pname = (p as { id?: string; display_name?: string }).display_name;
+              const pid = (p as { id?: string }).id;
+              if (pid && pname) peerProfileNameById.set(pid, pname);
+            }
+          }
+        } catch {}
+      }
+
       // Collect local tombstones + author-deleted IDs reported by peers
       const deletedNotes = new Set<number>(base.deleted?.notes || []);
       const deletedQuizzes = new Set<number>(base.deleted?.quizzes || []);
@@ -2236,7 +2302,7 @@ export function CourseDetailScreen({
       for (const unit of mergedUnits) {
         for (const sub of unit.subUnits) {
           const keptNotes = sub.notes.filter((n) => {
-            if (isAuthorDeletedNote(n as any)) {
+            if (isAuthorDeletedNote(n)) {
               deletedNotes.add(n.id);
               newlyTombstonedNotes.push(n.id);
               hasChanges = true;
@@ -2248,7 +2314,7 @@ export function CourseDetailScreen({
 
           if (sub.quizzes && sub.quizzes.length > 0) {
             sub.quizzes = sub.quizzes.filter((q) => {
-              if (isAuthorDeletedQuiz(q as any)) {
+              if (isAuthorDeletedQuiz(q)) {
                 deletedQuizzes.add(q.id);
                 newlyTombstonedQuizzes.push(q.id);
                 hasChanges = true;
@@ -2264,17 +2330,42 @@ export function CourseDetailScreen({
 
       for (const entry of remoteEntries) {
         const rc = entry.data;
+        const peerProfileName = entry.userId ? peerProfileNameById.get(entry.userId) : undefined;
         if (!rc.units) continue;
         for (const remoteUnit of rc.units) {
           const localKey = normalizeTombstoneUnitTitle(remoteUnit.title);
           if (deletedUnits.has(localKey)) continue;
           const localUnit = localUnitMap.get(localKey);
 
+          const prepareRemoteNotes = (notesList: typeof remoteUnit.subUnits[number]['notes']) =>
+            (notesList || [])
+              .map((n) => resolveRemoteNoteAuthorId(n, entry.userId, peerProfileName))
+              .filter(
+                (n) =>
+                  !deletedNotes.has(n.id) &&
+                  !isAuthorDeletedNote(n) &&
+                  !isAuthorBlocked(n.authorId, blockedSet)
+              )
+              .map((n) => ({ ...n }));
+
+          const prepareRemoteQuizzes = (quizzesList: typeof remoteUnit.subUnits[number]['quizzes']) =>
+            quizzesList
+              ? quizzesList
+                  .filter(
+                    (q) =>
+                      q.status === 'ready' &&
+                      !deletedQuizzes.has(q.id) &&
+                      !isAuthorDeletedQuiz(q) &&
+                      !isAuthorBlocked(q.authorId, blockedSet)
+                  )
+                  .map((q) => ({ ...q, score: undefined, scoreHistory: [] }))
+              : undefined;
+
           if (!localUnit) {
             const remoteHasContent = (remoteUnit.subUnits || []).some(
               (s) =>
-                (s.notes && s.notes.some((n) => !deletedNotes.has(n.id) && !isAuthorDeletedNote(n as any))) ||
-                (s.quizzes && s.quizzes.some((q) => q.status === 'ready' && !deletedQuizzes.has(q.id) && !isAuthorDeletedQuiz(q as any)))
+                prepareRemoteNotes(s.notes).length > 0 ||
+                (prepareRemoteQuizzes(s.quizzes)?.length || 0) > 0
             );
             if (frameworkUnitTitles && !remoteHasContent && !frameworkUnitTitles.has(localKey)) {
               continue;
@@ -2287,14 +2378,8 @@ export function CourseDetailScreen({
               subUnits: (remoteUnit.subUnits || []).map((s, idx) => ({
                 ...s,
                 id: `${newUnitId}.${idx + 1}`,
-                notes: (s.notes || [])
-                  .filter((n) => !deletedNotes.has(n.id) && !isAuthorDeletedNote(n as any))
-                  .map((n) => ({ ...n })),
-                quizzes: s.quizzes
-                  ? s.quizzes
-                      .filter((q) => q.status === 'ready' && !deletedQuizzes.has(q.id) && !isAuthorDeletedQuiz(q as any))
-                      .map((q) => ({ ...q, score: undefined, scoreHistory: [] }))
-                  : undefined,
+                notes: prepareRemoteNotes(s.notes),
+                quizzes: prepareRemoteQuizzes(s.quizzes),
               })),
             };
             mergedUnits.push(newUnit);
@@ -2319,14 +2404,8 @@ export function CourseDetailScreen({
               const newSub: UnitData['subUnits'][number] = {
                 ...remoteSub,
                 id: remoteSub.id.startsWith(`${localUnit.id}.`) && !existingSubIds.has(remoteSub.id) ? remoteSub.id : safeSubId,
-                notes: (remoteSub.notes || [])
-                  .filter((n) => !deletedNotes.has(n.id) && !isAuthorDeletedNote(n as any))
-                  .map((n) => ({ ...n })),
-                quizzes: remoteSub.quizzes
-                  ? remoteSub.quizzes
-                      .filter((q) => q.status === 'ready' && !deletedQuizzes.has(q.id) && !isAuthorDeletedQuiz(q as any))
-                      .map((q) => ({ ...q, score: undefined, scoreHistory: [] }))
-                  : undefined,
+                notes: prepareRemoteNotes(remoteSub.notes),
+                quizzes: prepareRemoteQuizzes(remoteSub.quizzes),
               };
               localUnit.subUnits.push(newSub);
               localSubMap.set(newSub.id, newSub);
@@ -2342,8 +2421,11 @@ export function CourseDetailScreen({
               return Number.isFinite(ms) ? ms : 0;
             };
             const localNoteIndexMap = new Map(localSub.notes.map((n, idx) => [n.id, idx]));
-            for (const rn of remoteSub.notes) {
-              if (deletedNotes.has(rn.id) || isAuthorDeletedNote(rn as any)) continue;
+            for (const rawNote of remoteSub.notes) {
+              const rn = resolveRemoteNoteAuthorId(rawNote, entry.userId, peerProfileName);
+              if (deletedNotes.has(rn.id) || isAuthorDeletedNote(rn) || isAuthorBlocked(rn.authorId, blockedSet)) {
+                continue;
+              }
               const existingIdx = localNoteIndexMap.get(rn.id);
               if (existingIdx === undefined) {
                 localNoteIndexMap.set(rn.id, localSub.notes.length);
@@ -2351,9 +2433,7 @@ export function CourseDetailScreen({
                 hasChanges = true;
               } else {
                 const localNote = localSub.notes[existingIdx];
-                const expectedAuthorId =
-                  (localNote as { authorId?: string }).authorId ??
-                  (rn as { authorId?: string }).authorId;
+                const expectedAuthorId = localNote.authorId ?? rn.authorId;
                 const peerIsAuthor = Boolean(entry.userId && expectedAuthorId && entry.userId === expectedAuthorId);
                 if (peerIsAuthor && parseTimestampMs(rn.updatedAt) > parseTimestampMs(localNote.updatedAt)) {
                   localSub.notes[existingIdx] = { ...rn };
@@ -2367,7 +2447,7 @@ export function CourseDetailScreen({
               if (!localSub.quizzes) localSub.quizzes = [];
               const localQuizIds = new Set(localSub.quizzes.map((q) => q.id));
               for (const rq of remoteSub.quizzes) {
-                if (deletedQuizzes.has(rq.id) || isAuthorDeletedQuiz(rq as any)) continue;
+                if (deletedQuizzes.has(rq.id) || isAuthorDeletedQuiz(rq) || isAuthorBlocked(rq.authorId, blockedSet)) continue;
                 if (!localQuizIds.has(rq.id) && rq.status === 'ready') {
                   localSub.quizzes.push({ ...rq, score: undefined, scoreHistory: [] });
                   localQuizIds.add(rq.id);
@@ -2397,7 +2477,7 @@ export function CourseDetailScreen({
       // ── 3. Merge AP practice tests ──
       const mergedAP = (base.apPracticeTests || [])
         .filter((t) => {
-          if (isAuthorDeletedAP(t as any)) {
+          if (isAuthorDeletedAP(t)) {
             deletedAPTests.add(t.id);
             newlyTombstonedAP.push(t.id);
             hasChanges = true;
@@ -2410,7 +2490,7 @@ export function CourseDetailScreen({
       for (const rc of remoteClasses) {
         if (!rc.apPracticeTests) continue;
         for (const rt of rc.apPracticeTests) {
-          if (deletedAPTests.has(rt.id) || isAuthorDeletedAP(rt as any)) continue;
+          if (deletedAPTests.has(rt.id) || isAuthorDeletedAP(rt) || isAuthorBlocked(rt.authorId, blockedSet)) continue;
           if (!localAPIds.has(rt.id) && rt.status === 'ready') {
             mergedAP.push({ ...rt, score: undefined, scoreHistory: [] });
             localAPIds.add(rt.id);
@@ -2565,6 +2645,7 @@ export function CourseDetailScreen({
                     id: Date.now(),
                     title,
                     author: newNoteAuthor.trim() || userName || 'You',
+                    authorId: authUserIdRef.current,
                     updatedAt: new Date().toISOString(),
                     date: formatToday(),
                     pages: sourcePages,
@@ -2713,6 +2794,7 @@ export function CourseDetailScreen({
               id: Date.now(),
               title: result.title,
               author: 'Citadel AI',
+              authorId: authUserIdRef.current,
               updatedAt: new Date().toISOString(),
               date: formatToday(),
               pages: 1,
@@ -2956,7 +3038,31 @@ export function CourseDetailScreen({
           content_text: `${activeNote.note.title}\nBy: ${activeNote.note.author}\n${activeNote.note.content}`,
         },
       }).catch(() => {});
-      Alert.alert('Report Submitted', 'Thank you for reporting. Our moderation team reviews all reports within 24 hours.');
+
+      const reportedNoteId = activeNote.note.id;
+      const current = classDataRef.current;
+      const updatedUnits = current.units.map((unit) => ({
+        ...unit,
+        subUnits: unit.subUnits.map((sub) => ({
+          ...sub,
+          notes: sub.notes.filter((note) => note.id !== reportedNoteId),
+        })),
+      }));
+      const updated: ClassData = {
+        ...current,
+        units: updatedUnits,
+        deleted: withDeletedTombstones(current, { notes: [reportedNoteId] }),
+      };
+      classDataRef.current = updated;
+      onUpdateClass(updated, { immediate: true });
+      syncNotesToRegistry(updated);
+      if (selectedUnitRef.current) {
+        const refreshed = updatedUnits.find((u) => u.id === selectedUnitRef.current?.id);
+        if (refreshed) setSelectedUnit(refreshed);
+      }
+      setActiveNote(null);
+      setIsEditingNote(false);
+      Alert.alert('Report Submitted', "Reported. You won't see this note again.");
     } catch {
       Alert.alert('Report Error', 'Could not submit report. Please try again.');
     }
@@ -3007,7 +3113,8 @@ export function CourseDetailScreen({
 
   const renderUnitView = () => {
     if (!selectedUnit) return null;
-    const mergeCandidates = selectedUnit.subUnits.find((sub) => sub.id === activeSubUnitId)?.notes || [];
+    const mergeCandidates = (selectedUnit.subUnits.find((sub) => sub.id === activeSubUnitId)?.notes || [])
+      .filter((note) => !isAuthorBlocked(note.authorId, effectiveBlockedUserIds));
 
     return (
       <EdgeSwipeBack
@@ -3077,7 +3184,8 @@ export function CourseDetailScreen({
               const key = `${classData.id}-${selectedUnit.id}-${subUnit.id}`;
               const done = !!unitProgress[key];
               const isLast = idx === selectedUnit.subUnits.length - 1;
-              const quizzes = subUnit.quizzes || [];
+              const visibleNotes = subUnit.notes.filter((note) => !isAuthorBlocked(note.authorId, effectiveBlockedUserIds));
+              const quizzes = (subUnit.quizzes || []).filter((quiz) => !isAuthorBlocked(quiz.authorId, effectiveBlockedUserIds));
               return (
                 <View key={subUnit.id} style={styles.flightNode}>
                   {/* Dashed connector */}
@@ -3137,7 +3245,7 @@ export function CourseDetailScreen({
                       <Text style={styles.flightInfoTitle}>{subUnit.title}</Text>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                         <Text style={[styles.flightInfoMeta, { marginTop: 0 }]}>
-                          {subUnit.notes.length} note{subUnit.notes.length !== 1 ? 's' : ''}{quizzes.length > 0 ? ` • ${quizzes.length} quiz${quizzes.length !== 1 ? 'zes' : ''}` : ''}
+                          {visibleNotes.length} note{visibleNotes.length !== 1 ? 's' : ''}{quizzes.length > 0 ? ` • ${quizzes.length} quiz${quizzes.length !== 1 ? 'zes' : ''}` : ''}
                         </Text>
                         <Ionicons
                           name={collapsedSections.has(subUnit.id) ? 'chevron-down' : 'chevron-up'}
@@ -3156,12 +3264,12 @@ export function CourseDetailScreen({
                             <Text style={[styles.subUnitActionText, { color: classAccent }]}>Note</Text>
                           </TouchableOpacity>
                           <TouchableOpacity
-                            style={[styles.subUnitAction, { backgroundColor: `${classAccent}12` }, subUnit.notes.length < 2 && styles.subUnitActionDisabled]}
+                            style={[styles.subUnitAction, { backgroundColor: `${classAccent}12` }, visibleNotes.length < 2 && styles.subUnitActionDisabled]}
                             onPress={() => openMergeNotesModal(subUnit.id)}
-                            disabled={subUnit.notes.length < 2}
+                            disabled={visibleNotes.length < 2}
                           >
-                            <Ionicons name="git-merge" size={14} color={subUnit.notes.length < 2 ? colors.textTertiary : classAccent} />
-                            <Text style={[styles.subUnitActionText, { color: classAccent }, subUnit.notes.length < 2 && styles.subUnitActionTextDisabled]}>Merge</Text>
+                            <Ionicons name="git-merge" size={14} color={visibleNotes.length < 2 ? colors.textTertiary : classAccent} />
+                            <Text style={[styles.subUnitActionText, { color: classAccent }, visibleNotes.length < 2 && styles.subUnitActionTextDisabled]}>Merge</Text>
                           </TouchableOpacity>
                           <TouchableOpacity
                             style={[styles.subUnitAction, { backgroundColor: `${classAccent}12` }]}
@@ -3173,9 +3281,9 @@ export function CourseDetailScreen({
                         </View>
 
                         {/* Notes list */}
-                        {subUnit.notes.length > 0 && (
+                        {visibleNotes.length > 0 && (
                           <View style={[styles.notesList, { marginTop: 8 }]}>
-                            {subUnit.notes.map((note) => (
+                            {visibleNotes.map((note) => (
                               <TouchableOpacity key={note.id} style={styles.noteCard} onPress={() => openNoteModal(note, subUnit.title)}>
                                 <View style={styles.noteTopRow}>
                                   <Text style={styles.noteTitle}>{note.title}</Text>
@@ -4621,7 +4729,15 @@ export function CourseDetailScreen({
           </View>
 
           {!isNewClass && (() => {
-            const totalNotes = classData.units.reduce((a, u) => a + u.subUnits.reduce((b, s) => b + s.notes.length, 0), 0);
+            const totalNotes = classData.units.reduce(
+              (a, u) =>
+                a +
+                u.subUnits.reduce(
+                  (b, s) => b + s.notes.filter((n) => !isAuthorBlocked(n.authorId, effectiveBlockedUserIds)).length,
+                  0
+                ),
+              0
+            );
             const totalFiles = classData.files.length;
             const docCount = totalNotes + totalFiles;
             return (
@@ -4721,9 +4837,14 @@ export function CourseDetailScreen({
                 <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
               </TouchableOpacity>
 
-              {(classData.apPracticeTests || []).length > 0 && (
+              {(() => {
+                const visibleAPTests = (classData.apPracticeTests || []).filter(
+                  (quiz) => !isAuthorBlocked(quiz.authorId, effectiveBlockedUserIds)
+                );
+                if (visibleAPTests.length === 0) return null;
+                return (
                 <View style={styles.apPracticeHistory}>
-                  {(classData.apPracticeTests || []).map((quiz) => {
+                  {visibleAPTests.map((quiz) => {
                     const latestAttempt = quiz.scoreHistory?.[quiz.scoreHistory.length - 1];
                     const isGraded = quiz.status === 'graded' && latestAttempt;
                     const apQuizActions: { label: string; destructive?: boolean; run: () => void }[] = [
@@ -4821,7 +4942,8 @@ export function CourseDetailScreen({
                     );
                   })}
                 </View>
-              )}
+                );
+              })()}
             </View>
           )}
 

@@ -53,6 +53,7 @@ import { signOutFromGoogle } from './src/lib/googleAuth';
 import { Session } from '@supabase/supabase-js';
 import { sortClassesByBlock, resolveClassImage } from './src/data/classImages';
 import { getClassMemberCount, normalizeClassCode } from './src/lib/classCodes';
+import { fetchBlockedUserIds } from './src/lib/classSync';
 import { appendUserSchools } from './src/lib/schoolUtils';
 import { isRecoveryInProgress, setRecoveryInProgress } from './src/lib/passwordRecovery';
 import { success, tap, warning, error as hapticError } from './src/utils/haptics';
@@ -476,17 +477,8 @@ export default function App() {
   // BLOCKED USERS & AI CONSENT & SOCIAL AGE GATE
   // ═══════════════════════════════════════════
   const loadBlockedUsers = async (userId: string) => {
-    try {
-      const { data, error } = await supabase
-        .from('blocked_users')
-        .select('blocked_id')
-        .eq('blocker_id', userId);
-      if (!error && data) {
-        setBlockedUserIds(new Set(data.map((r: { blocked_id: string }) => r.blocked_id)));
-      }
-    } catch (e) {
-      console.warn('Failed to load blocked users:', e);
-    }
+    const ids = await fetchBlockedUserIds(userId);
+    setBlockedUserIds(ids);
   };
 
   const handleBlockUser = useCallback(async (targetUserId: string) => {
@@ -2715,6 +2707,8 @@ export default function App() {
                             <View collapsable={false} style={StyleSheet.absoluteFill}>
                               <CourseDetailScreen
                                 classData={selectedClass}
+                                currentUserId={session?.user?.id ?? null}
+                                blockedUserIds={blockedUserIds}
                                 onBack={() => { setNewClassBannerId(null); goBack(); }}
                                 showInviteBanner={newClassBannerId === selectedClass.id}
                                 onDismissInviteBanner={() => setNewClassBannerId(null)}
@@ -2744,6 +2738,8 @@ export default function App() {
                       return (
                         <FilesScreen
                           classes={classes}
+                          currentUserId={session?.user?.id ?? null}
+                          blockedUserIds={blockedUserIds}
                           initialClassId={selectedClassId}
                           initialFileId={initialFileId}
                           onBack={() => { setInitialFileId(null); goBack(); }}
@@ -2764,6 +2760,7 @@ export default function App() {
                         <ScanScreen
                           onHome={() => navigateToRoot('home')}
                           classes={classes}
+                          currentUserId={session?.user?.id ?? null}
                           onSaveScan={handleSaveScan}
                           onAutoSort={handleAutoSort}
                           onAddClass={handleAddClass}
@@ -2790,6 +2787,7 @@ export default function App() {
                         <SearchScreen
                           classes={classes}
                           friends={activeFriends}
+                          blockedUserIds={blockedUserIds}
                           currentUsername={userData.username}
                           currentUserName={userData.name}
                           onCourseOpen={handleOpenCourse}

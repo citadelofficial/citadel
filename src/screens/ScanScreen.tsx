@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -37,12 +37,14 @@ import {
   placeClassifiedNoteInUnits,
 } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
+import { supabase } from '../lib/supabase';
 import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding } from '../lib/activeTaskStore';
 import * as FileSystem from 'expo-file-system/legacy';
 
 interface Props {
   onHome: () => void;
   classes: ClassData[];
+  currentUserId?: string | null;
   onSaveScan: (classId: string, file: FileData) => void;
   onAutoSort: (classId: string, updatedUnits: UnitData[], newFiles: FileData[]) => void;
   userName: string;
@@ -119,6 +121,7 @@ const MODE_PREFIX: Record<ScanMode, string> = {
 export function ScanScreen({
   onHome,
   classes,
+  currentUserId,
   onSaveScan,
   onAutoSort,
   userName,
@@ -141,6 +144,14 @@ export function ScanScreen({
   const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
   const insets = useSafeAreaInsets();
   const { bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
+  const authUserIdRef = useRef<string | undefined>(currentUserId || undefined);
+  if (currentUserId) authUserIdRef.current = currentUserId;
+  useEffect(() => {
+    if (authUserIdRef.current) return;
+    supabase.auth.getUser().then(({ data }) => {
+      if (data?.user?.id) authUserIdRef.current = data.user.id;
+    }).catch(() => {});
+  }, []);
   const [scanMode, setScanMode] = useState<ScanMode>('notes');
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<PendingScan | null>(null);
@@ -686,6 +697,7 @@ export function ScanScreen({
           id: Date.now() + cls.noteIndex + 1000,
           title: noteTitle,
           author: userName || 'You',
+          authorId: authUserIdRef.current,
           updatedAt: new Date().toISOString(),
           date: dateStr,
           pages: 1,
@@ -719,7 +731,7 @@ export function ScanScreen({
           updatedUnits,
           initialUnitCount,
           { noteIndex: i, unitIndex: null, subUnitIndex: null, isNewUnit: false, suggestedNoteTitle: noteTitle },
-          { id: Date.now() + i + 1000, title: noteTitle, author: userName || 'You', updatedAt: new Date().toISOString(), date: dateStr, pages: 1, content: ocrNote.content },
+          { id: Date.now() + i + 1000, title: noteTitle, author: userName || 'You', authorId: authUserIdRef.current, updatedAt: new Date().toISOString(), date: dateStr, pages: 1, content: ocrNote.content },
         );
         results.push({ noteTitle, unitTitle: placed.unitTitle, isNew: placed.isNew });
       }

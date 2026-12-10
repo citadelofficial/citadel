@@ -28,13 +28,15 @@ import { useTabBottomPadding } from '../lib/activeTaskStore';
 import { mergeNotesWithAI, generateNoteSummary } from '../lib/gemini';
 import { getNoteSignedUrls, deleteNoteFiles } from '../lib/storage';
 import { supabase } from '../lib/supabase';
-import { withDeletedTombstones } from '../lib/classSync';
+import { fetchBlockedUserIds, isAuthorBlocked, withDeletedTombstones } from '../lib/classSync';
 import type { ClassData, FileData, UnitData } from '../types';
 
 const EMPTY_FILES: FileData[] = [];
 
 interface Props {
   classes: ClassData[];
+  currentUserId?: string | null;
+  blockedUserIds?: Set<string>;
   initialClassId: string;
   initialFileId?: number | null;
   onBack: () => void;
@@ -70,6 +72,8 @@ function isRemoteUrl(uri?: string): boolean {
 
 export function FilesScreen({
   classes,
+  currentUserId,
+  blockedUserIds: blockedUserIdsProp,
   initialClassId,
   initialFileId,
   onBack,
@@ -84,6 +88,27 @@ export function FilesScreen({
   onMarkTipSeen = () => { },
 }: Props) {
   const requireAIConsent = requireAIConsentProp || onRequestAIConsent;
+  const authUserIdRef = useRef<string | undefined>(currentUserId || undefined);
+  if (currentUserId) authUserIdRef.current = currentUserId;
+  const [fallbackBlockedIds, setFallbackBlockedIds] = useState<Set<string>>(new Set());
+  const effectiveBlockedUserIds = blockedUserIdsProp ?? fallbackBlockedIds;
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      let uid = currentUserId || authUserIdRef.current;
+      if (!uid) {
+        const { data } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
+        uid = data?.user?.id;
+        if (active && uid) authUserIdRef.current = uid;
+      }
+      if (active && uid && !blockedUserIdsProp) {
+        const ids = await fetchBlockedUserIds(uid);
+        if (active) setFallbackBlockedIds(ids);
+      }
+    })();
+    return () => { active = false; };
+  }, [currentUserId, blockedUserIdsProp]);
   const initialIndex = Math.max(0, classes.findIndex((c) => c.id === initialClassId));
   const [activeTab, setActiveTab] = useState(initialIndex);
   const [selectedFile, setSelectedFile] = useState<FileData | null>(null);
@@ -337,9 +362,10 @@ export function FilesScreen({
           // Match by note title or file name containing section info
           const isMatch = sub.notes.some(
             (note) =>
-              file.previewTitle === note.title ||
+              !isAuthorBlocked(note.authorId, effectiveBlockedUserIds) &&
+              (file.previewTitle === note.title ||
               file.name.includes(note.title) ||
-              note.title.includes(file.previewTitle)
+              note.title.includes(file.previewTitle))
           );
           return isMatch;
         });
@@ -369,7 +395,7 @@ export function FilesScreen({
     }
 
     return groups;
-  }, [currentClass, files, fileQuery, fileFilter]);
+  }, [currentClass, files, fileQuery, fileFilter, effectiveBlockedUserIds]);
   const [showFilesTip, dismissFilesTip] = useOneTimeTip(
     'files_workspace',
     seenTips,
@@ -391,17 +417,19 @@ export function FilesScreen({
     if (!currentClass) return [];
     return currentClass.units.flatMap((unit) =>
       unit.subUnits.flatMap((subUnit) =>
-        subUnit.notes.map((note) => ({
-          key: `${unit.id}-${subUnit.id}-${note.id}`,
-          unitId: unit.id,
-          subUnitId: subUnit.id,
-          title: note.title,
-          author: note.author,
-          content: note.content,
-        }))
+        subUnit.notes
+          .filter((note) => !isAuthorBlocked(note.authorId, effectiveBlockedUserIds))
+          .map((note) => ({
+            key: `${unit.id}-${subUnit.id}-${note.id}`,
+            unitId: unit.id,
+            subUnitId: subUnit.id,
+            title: note.title,
+            author: note.author,
+            content: note.content,
+          }))
       )
     );
-  }, [currentClass]);
+  }, [currentClass, effectiveBlockedUserIds]);
 
   const setStatus = (text: string) => {
     setActionStatus(text);
@@ -443,6 +471,7 @@ export function FilesScreen({
                       id: Date.now(),
                       title: `From File: ${selectedFile.name}`,
                       author: 'You',
+                      authorId: authUserIdRef.current,
                       updatedAt: new Date().toISOString(),
                       date: new Date().toLocaleDateString('en-US'),
                       pages: Math.max(1, selectedFile.pages),
@@ -510,6 +539,7 @@ export function FilesScreen({
       id: Date.now(),
       title: result.title,
       author: 'Citadel AI',
+      authorId: authUserIdRef.current,
       updatedAt: new Date().toISOString(),
       date: new Date().toLocaleDateString('en-US'),
       pages: 1,
