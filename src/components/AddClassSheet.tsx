@@ -303,6 +303,7 @@ export function AddClassSheet({
   const schoolClassCacheRef = useRef<Map<string, SchoolClassRow[]>>(new Map());
   const schoolClassPromiseRef = useRef<Map<string, Promise<SchoolClassRow[]>>>(new Map());
   const scheduleRowsRef = useRef<ScheduleRow[]>([]);
+  const addedCodesRef = useRef<Set<string>>(new Set());
   const lastCacheVersionRef = useRef(schoolClassCacheVersion);
   const detentRef = useRef(0);
 
@@ -389,6 +390,7 @@ export function AddClassSheet({
       setAddingRowId(null);
       setPreviewTarget(null);
       inFlightRef.current = false;
+      addedCodesRef.current.clear();
 
       if (!isPresentedRef.current) {
         isPresentedRef.current = true;
@@ -399,6 +401,7 @@ export function AddClassSheet({
       }
     } else if (isPresentedRef.current) {
       isPresentedRef.current = false;
+      addedCodesRef.current.clear();
       sheetRef.current?.dismiss().catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -954,7 +957,7 @@ export function AddClassSheet({
 
   const buildScheduleRows = useCallback(
     async (parsed: ScheduleClass[], topLevelSchool: string | null) => {
-      const staged = parsed
+      const stagedRaw = parsed
         .map((item, index) => {
           const title = String(item.title || '').trim().slice(0, 80);
           if (!title) return null;
@@ -975,9 +978,51 @@ export function AddClassSheet({
             room: item.room ? String(item.room).trim().slice(0, 40) : null,
             school: resolvedSchool,
             detectedSchool: resolvedSchool ? null : rawCandidate,
+            needsBlockEdit: false,
           };
         })
         .filter((item): item is NonNullable<typeof item> => item !== null);
+
+      // Merge duplicate title + teacher entries before matching (e.g. A/B day repeats)
+      const staged: typeof stagedRaw = [];
+      const mergedByKey = new Map<string, typeof stagedRaw[number]>();
+      for (const item of stagedRaw) {
+        const key = `${titleKey(item.title)}|${titleKey(item.teacher)}`;
+        const existing = mergedByKey.get(key);
+        if (!existing) {
+          mergedByKey.set(key, item);
+          staged.push(item);
+        } else {
+          if (existing.block !== null && item.block !== null && existing.block !== item.block) {
+            existing.block = Math.min(existing.block, item.block);
+            existing.needsBlockEdit = true;
+          } else if (existing.block === null && item.block !== null) {
+            existing.block = item.block;
+          }
+          if (!existing.room && item.room) existing.room = item.room;
+          if (!existing.school && item.school) {
+            existing.school = item.school;
+            existing.detectedSchool = null;
+          } else if (!existing.detectedSchool && item.detectedSchool) {
+            existing.detectedSchool = item.detectedSchool;
+          }
+        }
+      }
+
+      // Block sanity check: if 3+ rows share the same block and there are 4+ rows, clear that block
+      if (staged.length >= 4) {
+        const blockCounts = new Map<number, number>();
+        for (const item of staged) {
+          if (item.block !== null) {
+            blockCounts.set(item.block, (blockCounts.get(item.block) || 0) + 1);
+          }
+        }
+        for (const item of staged) {
+          if (item.block !== null && (blockCounts.get(item.block) || 0) >= 3) {
+            item.block = null;
+          }
+        }
+      }
 
       const uniqueSchools = Array.from(
         new Set(
@@ -989,17 +1034,19 @@ export function AddClassSheet({
       await Promise.all(uniqueSchools.map((name) => loadCachedSchoolClasses(name)));
 
       const rows: ScheduleRow[] = [];
+      const seenResolvedCodes = new Set<string>();
       for (const item of staged) {
+        const { needsBlockEdit, ...rowBase } = item;
         if (!item.school) {
           rows.push({
-            ...item,
+            ...rowBase,
             selected: true,
             status: 'ready',
             match: null,
             candidates: [],
             ambiguous: false,
             choosing: false,
-            editing: false,
+            editing: needsBlockEdit,
           });
           continue;
         }
@@ -1012,19 +1059,24 @@ export function AddClassSheet({
           pool,
           item.school
         );
+        const normMatchCode = resolved.match ? normalizeClassCode(resolved.match.code) : '';
         const local = resolved.match ? localClassForCode(resolved.match.code) : undefined;
-        const alreadyAdded = Boolean(local);
+        const alreadyAdded = Boolean(local) || (Boolean(normMatchCode) && seenResolvedCodes.has(normMatchCode));
         const canCreate = !resolved.match && item.block !== null;
+        const shouldSelect = !alreadyAdded && !resolved.ambiguous && (Boolean(resolved.match) || canCreate);
+        if (normMatchCode && !alreadyAdded && !resolved.ambiguous) {
+          seenResolvedCodes.add(normMatchCode);
+        }
 
         rows.push({
-          ...item,
-          selected: !alreadyAdded && !resolved.ambiguous && (Boolean(resolved.match) || canCreate),
+          ...rowBase,
+          selected: shouldSelect,
           status: alreadyAdded ? 'added' : 'ready',
           match: resolved.match,
           candidates: resolved.candidates,
           ambiguous: resolved.ambiguous,
           choosing: false,
-          editing: false,
+          editing: needsBlockEdit,
         });
       }
       setScheduleRows(rows);
@@ -1425,11 +1477,13 @@ export function AddClassSheet({
       try {
         if (!targetSchool) throw new Error('school_missing');
         if (row.match) {
+          const matchCodeNorm = normalizeClassCode(row.match.code);
           const local = localClassForCode(row.match.code);
-          if (!local) {
+          if (!local && (!matchCodeNorm || !addedCodesRef.current.has(matchCodeNorm))) {
             const joined = await lookupClassByCode(row.match.code, userName);
             if (!joined) throw new Error('join_failed');
             onAddClass(joined);
+            if (matchCodeNorm) addedCodesRef.current.add(matchCodeNorm);
           }
         } else {
           if (row.ambiguous) throw new Error('choose_first');
@@ -1445,35 +1499,40 @@ export function AddClassSheet({
           });
           if (!claimResult) throw new Error('create_failed');
 
+          const claimedCodeNorm = normalizeClassCode(claimResult.code);
           if (claimResult.joinedExisting) {
             outcome = 'joined_existing';
             const localExisting = localClassForCode(claimResult.code);
-            if (!localExisting) {
+            if (!localExisting && (!claimedCodeNorm || !addedCodesRef.current.has(claimedCodeNorm))) {
               const joined = await lookupClassByCode(claimResult.code, userName);
               if (!joined) throw new Error('join_failed');
               onAddClass(joined);
+              if (claimedCodeNorm) addedCodesRef.current.add(claimedCodeNorm);
             }
-          } else {
-            const template = pickClassTemplate(title);
-            const apFramework = getAPCourseFramework(title);
-            const newClass: ClassData = {
-              id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              title,
-              block,
-              classCode: claimResult.code,
-              image: getClassImage(row.title),
-              classmates: 1,
-              classmateNames: userName ? [userName] : [],
-              documents: 0,
-              color: colors.maroon,
-              description: `${classTemplateLabel(template)} class`,
-              files: [],
-              units: apFramework ? buildAPUnits(apFramework) : buildStarterUnits(template),
-              school: targetSchool,
-              teacher: row.teacher.trim() || undefined,
-              template,
-            };
-            onAddClass(newClass);
+          } else if (!claimedCodeNorm || !addedCodesRef.current.has(claimedCodeNorm)) {
+            if (!localClassForCode(claimResult.code)) {
+              const template = pickClassTemplate(title);
+              const apFramework = getAPCourseFramework(title);
+              const newClass: ClassData = {
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                title,
+                block,
+                classCode: claimResult.code,
+                image: getClassImage(row.title),
+                classmates: 1,
+                classmateNames: userName ? [userName] : [],
+                documents: 0,
+                color: colors.maroon,
+                description: `${classTemplateLabel(template)} class`,
+                files: [],
+                units: apFramework ? buildAPUnits(apFramework) : buildStarterUnits(template),
+                school: targetSchool,
+                teacher: row.teacher.trim() || undefined,
+                template,
+              };
+              onAddClass(newClass);
+            }
+            if (claimedCodeNorm) addedCodesRef.current.add(claimedCodeNorm);
           }
         }
 

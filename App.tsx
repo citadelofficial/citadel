@@ -996,7 +996,7 @@ export default function App() {
       }
 
       if (data && data.length > 0) {
-        const loaded = data
+        const loadedRaw = data
           .map((row: any) => {
             const cls = row.class_data as ClassData;
             return {
@@ -1008,6 +1008,35 @@ export default function App() {
             const code = normalizeClassCode(cls.classCode || '');
             return !code || !removedCodesRef.current.has(code);
           });
+
+        const countClassNotes = (cls: ClassData): number =>
+          (cls.units || []).reduce(
+            (sum, u) => sum + (u.subUnits || []).reduce((subSum, s) => subSum + (s.notes?.length || 0), 0),
+            0
+          );
+        const loaded: ClassData[] = [];
+        const seenCodeIndex = new Map<string, number>();
+        let duplicateClassesRemoved = 0;
+        for (const cls of loadedRaw) {
+          const code = normalizeClassCode(cls.classCode || '');
+          if (!code) {
+            loaded.push(cls);
+            continue;
+          }
+          const existingIdx = seenCodeIndex.get(code);
+          if (existingIdx === undefined) {
+            seenCodeIndex.set(code, loaded.length);
+            loaded.push(cls);
+          } else {
+            duplicateClassesRemoved += 1;
+            if (countClassNotes(cls) > countClassNotes(loaded[existingIdx])) {
+              loaded[existingIdx] = cls;
+            }
+          }
+        }
+        if (duplicateClassesRemoved > 0) {
+          console.log(`[Classes] Removed ${duplicateClassesRemoved} duplicate class(es) from loaded classes`);
+        }
 
         const codes = Array.from(
           new Set(
@@ -1039,7 +1068,9 @@ export default function App() {
         }
 
         const sorted = sortClassesByBlock(loaded);
-        skipClassesSaveRef.current = true;
+        if (duplicateClassesRemoved === 0) {
+          skipClassesSaveRef.current = true;
+        }
         setClasses(sorted);
         return sorted.length > 0;
       } else {
@@ -1844,8 +1875,9 @@ export default function App() {
   }, []);
 
   const handleAddClass = (newClass: ClassData) => {
-    if (newClass.classCode) {
-      removedCodesRef.current.delete(normalizeClassCode(newClass.classCode));
+    const incomingCode = newClass.classCode ? normalizeClassCode(newClass.classCode) : '';
+    if (incomingCode) {
+      removedCodesRef.current.delete(incomingCode);
     }
     if (tutorialStep === 1) {
       setSelectedClassId(newClass.id);
@@ -1855,7 +1887,15 @@ export default function App() {
       ...newClass,
       image: resolveClassImage(newClass.image, newClass.title),
     };
-    setClasses((prev) => sortClassesByBlock([...prev, classWithImage]));
+    setClasses((prev) => {
+      const alreadyExists = prev.some(
+        (c) =>
+          c.id === newClass.id ||
+          (incomingCode && normalizeClassCode(c.classCode || '') === incomingCode)
+      );
+      if (alreadyExists) return prev;
+      return sortClassesByBlock([...prev, classWithImage]);
+    });
   };
   const handleRemoveClass = async (id: string) => {
     const target = classes.find((c) => c.id === id);

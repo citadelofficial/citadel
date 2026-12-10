@@ -225,15 +225,18 @@ Rules:
 - school = the primary school name if printed anywhere on the schedule, otherwise null.
 - classes[].school = if the schedule shows which school or campus a class is at (a section header, a location column, a building name, or a different school name next to some periods), put that school or campus name on that class; otherwise null.
 - One entry per class.
+- Many schedules repeat each class across days (A/B, odd/even, Day 1/Day 2), semesters (S1/S2) or quarters (Q1 to Q4). Return each class only once.
+- block = the period or block number printed on that class's own row. Never copy one class's block to another. If periods differ by day, use the first one shown. If none is shown, null.
+- Include every distinct class, including electives. Never return the same course twice to fill a slot.
+- Count the distinct classes in the image before answering and return exactly that many.
 - Skip lunch, homeroom, advisory, study hall, and breaks.
 - Keep course names as printed.
-- block = the period number if one is shown, otherwise null.
 - teacher = the teacher's name if shown, otherwise null.
 - room = the room if shown, otherwise null.
 - Do not invent classes or details that are not in the image.
 ${schoolName ? `\nSchool hint: ${schoolName}` : ''}`;
 
-      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
+      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
 
       const geminiResponse = await fetch(geminiUrl, {
         method: 'POST',
