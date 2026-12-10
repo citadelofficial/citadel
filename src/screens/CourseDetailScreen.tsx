@@ -335,11 +335,12 @@ export function CourseDetailScreen({
   const confirmScanToUnit = () => {
     if (!pendingScanNote) return;
 
-    let updatedClass = { ...classData };
+    let updatedClass = { ...classDataRef.current };
 
     // If no unit selected, we need to create one
     if (!scanPickerUnitId && scanNewUnitTitle.trim()) {
-      const newUnitId = Date.now();
+      const existingUnits = updatedClass.units;
+      const newUnitId = existingUnits.length > 0 ? Math.max(...existingUnits.map((u) => u.id)) + 1 : 1;
       const newUnit: UnitData = {
         id: newUnitId,
         title: scanNewUnitTitle.trim(),
@@ -348,9 +349,9 @@ export function CourseDetailScreen({
         examDate: 'TBD',
         daysLeft: 0,
         subUnits: [
-          { id: '1.1', title: '1.1', notes: [{ id: Date.now() + 1, title: pendingScanNote.title, author: userName || 'You', date: formatToday(), pages: 1, content: pendingScanNote.content }] },
-          { id: '1.2', title: '1.2', notes: [] },
-          { id: '1.3', title: '1.3', notes: [] },
+          { id: `${newUnitId}.1`, title: `${newUnitId}.1`, notes: [{ id: Date.now() + 1, title: pendingScanNote.title, author: userName || 'You', date: formatToday(), pages: 1, content: pendingScanNote.content }] },
+          { id: `${newUnitId}.2`, title: `${newUnitId}.2`, notes: [] },
+          { id: `${newUnitId}.3`, title: `${newUnitId}.3`, notes: [] },
         ],
       };
       updatedClass = { ...updatedClass, units: [...updatedClass.units, newUnit] };
@@ -1256,10 +1257,16 @@ export function CourseDetailScreen({
   };
 
   const addUnit = () => {
-    const nextId = classData.units.length > 0 ? Math.max(...classData.units.map((unit) => unit.id)) + 1 : 1;
+    const current = classDataRef.current;
+    const nextId = current.units.length > 0 ? Math.max(...current.units.map((unit) => unit.id)) + 1 : 1;
+    const existingTitles = new Set(current.units.map((unit) => unit.title.toLowerCase().trim()));
+    let titleNum = nextId;
+    while (existingTitles.has(`unit ${titleNum}`)) {
+      titleNum += 1;
+    }
     const newUnit: UnitData = {
       id: nextId,
-      title: `Unit ${nextId}`,
+      title: `Unit ${titleNum}`,
       pages: 0,
       collaborators: 0,
       examDate: 'TBD',
@@ -1270,7 +1277,7 @@ export function CourseDetailScreen({
       ],
     };
 
-    updateClassUnits((units) => [...units, newUnit]);
+    onUpdateClass({ ...current, units: [...current.units, newUnit] });
   };
 
   // === Auto-Sort Functions ===
@@ -1952,7 +1959,8 @@ export function CourseDetailScreen({
     if (isSyncingRef.current) return;
     isSyncingRef.current = true;
     try {
-      const normalized = classData.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      const base = classDataRef.current;
+      const normalized = base.classCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
       const { data: userData } = await supabase.auth.getUser();
       const currentUserId = userData?.user?.id;
 
@@ -1981,9 +1989,16 @@ export function CourseDetailScreen({
 
       let hasChanges = false;
 
-      // ── 1. Merge units, sub-units, notes, and quizzes ──
-      const localUnitMap = new Map(classData.units.map((u) => [u.title.toLowerCase().trim(), u]));
-      const mergedUnits = [...classData.units];
+      // ── 1. Merge units, sub-units, notes, and quizzes (deep copy so React state is never mutated in place) ──
+      const mergedUnits: UnitData[] = base.units.map((u) => ({
+        ...u,
+        subUnits: u.subUnits.map((s) => ({
+          ...s,
+          notes: s.notes.map((n) => ({ ...n })),
+          quizzes: s.quizzes ? s.quizzes.map((q) => ({ ...q })) : undefined,
+        })),
+      }));
+      const localUnitMap = new Map(mergedUnits.map((u) => [u.title.toLowerCase().trim(), u]));
 
       for (const rc of remoteClasses) {
         if (!rc.units) continue;
@@ -1992,8 +2007,22 @@ export function CourseDetailScreen({
           const localUnit = localUnitMap.get(localKey);
 
           if (!localUnit) {
-            // New unit from classmate — add it
-            const newUnit = { ...remoteUnit, id: mergedUnits.length > 0 ? Math.max(...mergedUnits.map((u) => u.id)) + 1 : 1 };
+            // New unit from classmate — assign fresh id and rewrite section ids to avoid collisions
+            const newUnitId = mergedUnits.length > 0 ? Math.max(...mergedUnits.map((u) => u.id)) + 1 : 1;
+            const newUnit: UnitData = {
+              ...remoteUnit,
+              id: newUnitId,
+              subUnits: (remoteUnit.subUnits || []).map((s, idx) => ({
+                ...s,
+                id: `${newUnitId}.${idx + 1}`,
+                notes: (s.notes || []).map((n) => ({ ...n })),
+                quizzes: s.quizzes
+                  ? s.quizzes
+                      .filter((q) => q.status === 'ready')
+                      .map((q) => ({ ...q, score: undefined, scoreHistory: [] }))
+                  : undefined,
+              })),
+            };
             mergedUnits.push(newUnit);
             localUnitMap.set(localKey, newUnit);
             hasChanges = true;
@@ -2008,8 +2037,24 @@ export function CourseDetailScreen({
             const localSub = localSubMap.get(remoteSub.id) || localSubTitleMap.get(remoteSub.title.toLowerCase().trim());
 
             if (!localSub) {
-              // New sub-unit from classmate
-              localUnit.subUnits.push({ ...remoteSub });
+              // New sub-unit from classmate — keep section id scoped under localUnit.id
+              const nextSubIdx = localUnit.subUnits.length + 1;
+              const existingSubIds = new Set(localUnit.subUnits.map((s) => s.id));
+              const candidateId = `${localUnit.id}.${nextSubIdx}`;
+              const safeSubId = existingSubIds.has(remoteSub.id) ? candidateId : `${localUnit.id}.${nextSubIdx}`;
+              const newSub: UnitData['subUnits'][number] = {
+                ...remoteSub,
+                id: remoteSub.id.startsWith(`${localUnit.id}.`) && !existingSubIds.has(remoteSub.id) ? remoteSub.id : safeSubId,
+                notes: (remoteSub.notes || []).map((n) => ({ ...n })),
+                quizzes: remoteSub.quizzes
+                  ? remoteSub.quizzes
+                      .filter((q) => q.status === 'ready')
+                      .map((q) => ({ ...q, score: undefined, scoreHistory: [] }))
+                  : undefined,
+              };
+              localUnit.subUnits.push(newSub);
+              localSubMap.set(newSub.id, newSub);
+              localSubTitleMap.set(newSub.title.toLowerCase().trim(), newSub);
               hasChanges = true;
               continue;
             }
@@ -2041,8 +2086,8 @@ export function CourseDetailScreen({
       }
 
       // ── 2. Merge files ──
-      const localFileIds = new Set(classData.files.map((f) => f.id));
-      const mergedFiles = [...classData.files];
+      const localFileIds = new Set(base.files.map((f) => f.id));
+      const mergedFiles = base.files.map((f) => ({ ...f }));
       for (const rc of remoteClasses) {
         if (!rc.files) continue;
         for (const rf of rc.files) {
@@ -2055,8 +2100,8 @@ export function CourseDetailScreen({
       }
 
       // ── 3. Merge AP practice tests ──
-      const localAPIds = new Set((classData.apPracticeTests || []).map((t) => t.id));
-      const mergedAP = [...(classData.apPracticeTests || [])];
+      const localAPIds = new Set((base.apPracticeTests || []).map((t) => t.id));
+      const mergedAP = (base.apPracticeTests || []).map((t) => ({ ...t }));
       for (const rc of remoteClasses) {
         if (!rc.apPracticeTests) continue;
         for (const rt of rc.apPracticeTests) {
@@ -2071,17 +2116,17 @@ export function CourseDetailScreen({
       // ── 4. Sync classmate count from class_members ──
       const realMemberCount = await getClassMemberCount(normalized);
       const totalMembers =
-        realMemberCount !== null && realMemberCount > 0 ? realMemberCount : classData.classmates;
-      const classmateNames = new Set(classData.classmateNames || []);
+        realMemberCount !== null && realMemberCount > 0 ? realMemberCount : base.classmates;
+      const classmateNames = new Set(base.classmateNames || []);
       for (const rc of remoteClasses) {
         if (rc.classmateNames) {
           for (const name of rc.classmateNames) classmateNames.add(name);
         }
       }
 
-      if (hasChanges || classData.classmates !== totalMembers || classmateNames.size !== (classData.classmateNames || []).length) {
+      if (hasChanges || base.classmates !== totalMembers || classmateNames.size !== (base.classmateNames || []).length) {
         onUpdateClass({
-          ...classData,
+          ...base,
           units: mergedUnits,
           files: mergedFiles,
           apPracticeTests: mergedAP,
@@ -2095,13 +2140,16 @@ export function CourseDetailScreen({
     } finally {
       isSyncingRef.current = false;
     }
-  }, [classData, onUpdateClass]);
+  }, [onUpdateClass]);
+
+  const syncPeersRef = useRef(syncClassFromPeers);
+  syncPeersRef.current = syncClassFromPeers;
 
   // Sync on mount + live real-time sync
   useEffect(() => {
-    syncClassFromPeers(true);
+    syncPeersRef.current(true);
 
-    const normalized = classData.classCode?.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const normalized = classDataRef.current.classCode?.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
     if (normalized) {
       const channel = supabase
         .channel(`class-live-sync-${normalized}`)
@@ -2111,7 +2159,7 @@ export function CourseDetailScreen({
           table: 'class_notes',
           filter: `class_code=eq.${normalized}`,
         }, () => {
-          syncClassFromPeers(true);
+          syncPeersRef.current(true);
         })
         .subscribe();
       return () => { supabase.removeChannel(channel); };
