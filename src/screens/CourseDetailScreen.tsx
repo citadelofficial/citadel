@@ -447,6 +447,8 @@ export function CourseDetailScreen({
   const [showAddNoteModal, setShowAddNoteModal] = useState(false);
   const [showMergeModal, setShowMergeModal] = useState(false);
   const [activeSubUnitId, setActiveSubUnitId] = useState<string | null>(null);
+  const activeSubUnitIdRef = useRef(activeSubUnitId);
+  activeSubUnitIdRef.current = activeSubUnitId;
   const [noteSource, setNoteSource] = useState<'filesTab' | 'phone'>('filesTab');
   const [selectedClassFileId, setSelectedClassFileId] = useState<number | null>(classData.files[0]?.id || null);
   const [localUpload, setLocalUpload] = useState<{ name: string; content: string; pages: number } | null>(null);
@@ -626,8 +628,63 @@ export function CourseDetailScreen({
     });
   }, [apPracticeUnits, classData.id]);
 
+  const updateQuizById = useCallback(
+    (quizId: number, updater: ((quiz: Quiz) => Quiz) | null): { unit: UnitData; subUnitId: string; quiz: Quiz } | null => {
+      const currentData = classDataRef.current;
+      let didChange = false;
+      let foundMatch: { unit: UnitData; subUnitId: string; quiz: Quiz } | null = null;
+
+      const updatedUnits = currentData.units.map((unit) => {
+        let unitChanged = false;
+        const nextSubUnits = unit.subUnits.map((sub) => {
+          const quizzes = sub.quizzes || [];
+          if (!quizzes.some((q) => q.id === quizId)) return sub;
+          didChange = true;
+          unitChanged = true;
+          const nextQuizzes: Quiz[] = [];
+          for (const q of quizzes) {
+            if (q.id !== quizId) {
+              nextQuizzes.push(q);
+              continue;
+            }
+            if (updater) {
+              const nextQuiz = updater(q);
+              foundMatch = { unit, subUnitId: sub.id, quiz: nextQuiz };
+              nextQuizzes.push(nextQuiz);
+            }
+          }
+          return { ...sub, quizzes: nextQuizzes };
+        });
+        if (!unitChanged) return unit;
+        const updatedUnit = { ...unit, subUnits: nextSubUnits };
+        if (foundMatch && foundMatch.unit.id === unit.id) {
+          foundMatch = { ...foundMatch, unit: updatedUnit };
+        }
+        return updatedUnit;
+      });
+
+      if (!didChange) return null;
+
+      const updatedClass = { ...currentData, units: updatedUnits };
+      classDataRef.current = updatedClass;
+      onUpdateClass(updatedClass);
+
+      const openUnit = selectedUnitRef.current;
+      if (openUnit) {
+        const refreshed = updatedUnits.find((u) => u.id === openUnit.id);
+        if (refreshed) setSelectedUnit(refreshed);
+      }
+
+      return foundMatch;
+    },
+    [onUpdateClass],
+  );
+
   const addQuiz = async () => {
     if (!selectedUnit || !activeSubUnitId) return;
+
+    const targetUnitId = selectedUnit.id;
+    const targetSubUnitId = activeSubUnitId;
 
     if (requireAIConsent) {
       const ok = await requireAIConsent('Quiz Generation');
@@ -638,7 +695,7 @@ export function CourseDetailScreen({
     }
 
     // Gather all notes from this sub-unit
-    const subUnit = selectedUnit.subUnits.find((s) => s.id === activeSubUnitId);
+    const subUnit = selectedUnit.subUnits.find((s) => s.id === targetSubUnitId);
     if (!subUnit || subUnit.notes.length === 0) {
       Alert.alert('No Notes', 'Add some notes to this section first, then generate a quiz from them.');
       return;
@@ -657,7 +714,7 @@ export function CourseDetailScreen({
     updateSelectedUnit((unit) => ({
       ...unit,
       subUnits: unit.subUnits.map((sub) =>
-        sub.id === activeSubUnitId
+        sub.id === targetSubUnitId
           ? { ...sub, quizzes: [...(sub.quizzes || []), newQuiz] }
           : sub
       ),
@@ -665,17 +722,26 @@ export function CourseDetailScreen({
     setShowAddQuiz(false);
     setQuizTitle('');
 
-    // Call Gemini with timeout + auto-retry
+    // Call Gemini with timeout + auto-retry (clearing timeout when result wins)
     const QUIZ_TIMEOUT_MS = 30_000;
     const noteInputs = subUnit.notes.map((n) => ({ title: n.title, content: n.content }));
 
-    const generateWithTimeout = () =>
-      Promise.race([
-        generateQuizFromNotes(noteInputs, count),
-        new Promise<{ success: false; questions: []; title: string; error: string }>((resolve) =>
-          setTimeout(() => resolve({ success: false, questions: [], title: 'Quiz', error: 'timeout' }), QUIZ_TIMEOUT_MS)
-        ),
-      ]);
+    const generateWithTimeout = async () => {
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          generateQuizFromNotes(noteInputs, count),
+          new Promise<{ success: false; questions: []; title: string; error: string }>((resolve) => {
+            timeoutId = setTimeout(
+              () => resolve({ success: false, questions: [], title: 'Quiz', error: 'timeout' }),
+              QUIZ_TIMEOUT_MS,
+            );
+          }),
+        ]);
+      } finally {
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
+      }
+    };
 
     const startedAt = Date.now();
     const noteCountLabel = `${subUnit.notes.length} ${subUnit.notes.length === 1 ? 'note' : 'notes'}`;
@@ -684,7 +750,7 @@ export function CourseDetailScreen({
       title: `Building ${count}-question quiz`,
       subtitle: `Reading ${noteCountLabel}`,
       progress: 0.15,
-      onPress: () => setActiveSubUnitId(subUnit.id),
+      onPress: () => setActiveSubUnitId(targetSubUnitId),
     });
 
     const quizStageTimer = setInterval(() => {
@@ -707,57 +773,78 @@ export function CourseDetailScreen({
       }
 
       if (result.success) {
-        updateActiveTask({ subtitle: 'Quiz ready!', progress: 1, onPress: undefined });
+        const stillInUnitAndSection =
+          selectedUnitRef.current?.id === targetUnitId &&
+          activeSubUnitIdRef.current === targetSubUnitId;
+
         if (Date.now() - startedAt >= 300) {
           setFinishingQuizIds((prev) => [...prev, quizId]);
           await new Promise((r) => setTimeout(r, 350));
           setFinishingQuizIds((prev) => prev.filter((id) => id !== quizId));
         }
-        updateSelectedUnitDeferred((unit) => ({
-          ...unit,
-          subUnits: unit.subUnits.map((sub) => ({
-            ...sub,
-            quizzes: (sub.quizzes || []).map((q) =>
-              q.id === quizId
-                ? {
-                  ...q,
-                  title: result.title,
-                  status: 'ready' as const,
-                  questions: result.questions.length,
-                  questionData: result.questions.map((rq) => ({
-                    question: rq.question,
-                    options: rq.options,
-                    correctIndex: rq.correctIndex,
-                    hint: rq.hint,
-                  })),
-                }
-                : q
-            ),
+
+        const updatedEntry = updateQuizById(quizId, (q) => ({
+          ...q,
+          title: result.title,
+          status: 'ready' as const,
+          questions: result.questions.length,
+          questionData: result.questions.map((rq) => ({
+            question: rq.question,
+            options: rq.options,
+            correctIndex: rq.correctIndex,
+            hint: rq.hint,
           })),
         }));
-        clearTaskTimerRef.current = setTimeout(() => {
-          clearActiveTask();
-        }, 500);
+
+        const openNow =
+          selectedUnitRef.current?.id === targetUnitId &&
+          activeSubUnitIdRef.current === targetSubUnitId;
+
+        if ((stillInUnitAndSection || openNow) && updatedEntry) {
+          updateActiveTask({ subtitle: 'Quiz ready!', progress: 1, onPress: undefined });
+          startQuiz(targetSubUnitId, updatedEntry.quiz);
+          clearTaskTimerRef.current = setTimeout(() => {
+            clearActiveTask();
+          }, 500);
+        } else if (updatedEntry) {
+          updateActiveTask({
+            subtitle: 'Quiz ready! Tap to start',
+            progress: 1,
+            onPress: () => {
+              setSelectedUnit(updatedEntry.unit);
+              setActiveSubUnitId(targetSubUnitId);
+              startQuiz(targetSubUnitId, updatedEntry.quiz);
+              clearActiveTask();
+            },
+          });
+          clearTaskTimerRef.current = setTimeout(() => {
+            clearActiveTask();
+          }, 4000);
+        } else {
+          updateActiveTask({ subtitle: 'Quiz ready!', progress: 1, onPress: undefined });
+          clearTaskTimerRef.current = setTimeout(() => {
+            clearActiveTask();
+          }, 500);
+        }
       } else {
         clearActiveTask();
         error();
+        updateQuizById(quizId, null);
         Alert.alert(
           'Quiz Generation Failed',
           result.error === 'timeout'
             ? 'Quiz took too long to generate. Please try again.'
             : (result.error || 'Please try again.'),
         );
-        // Remove the failed quiz
-        updateSelectedUnitDeferred((unit) => ({
-          ...unit,
-          subUnits: unit.subUnits.map((sub) => ({
-            ...sub,
-            quizzes: (sub.quizzes || []).filter((q) => q.id !== quizId),
-          })),
-        }));
       }
-    } catch {
+    } catch (err: any) {
       clearActiveTask();
+      error();
+      updateQuizById(quizId, null);
+      Alert.alert(
+        'Quiz Generation Failed',
+        err?.message && typeof err.message === 'string' ? err.message : 'Please try again.',
+      );
     } finally {
       clearInterval(quizStageTimer);
     }
@@ -2210,6 +2297,43 @@ export function CourseDetailScreen({
   const syncPeersRef = useRef(syncClassFromPeers);
   syncPeersRef.current = syncClassFromPeers;
   const seededAPClassIdsRef = useRef<Set<string>>(new Set());
+
+  // Remove stale "generating" quiz placeholders (> 3 minutes old) on mount
+  useEffect(() => {
+    const STALE_QUIZ_MS = 3 * 60 * 1000;
+    const now = Date.now();
+    const current = classDataRef.current;
+    let removedAny = false;
+
+    const cleanedUnits = current.units.map((unit) => {
+      let unitChanged = false;
+      const nextSubUnits = unit.subUnits.map((sub) => {
+        if (!sub.quizzes || sub.quizzes.length === 0) return sub;
+        let subChanged = false;
+        const filtered = sub.quizzes.filter((q) => {
+          const isStale =
+            q.status === 'generating' &&
+            typeof q.id === 'number' &&
+            now - q.id > STALE_QUIZ_MS;
+          if (isStale) {
+            removedAny = true;
+            unitChanged = true;
+            subChanged = true;
+            return false;
+          }
+          return true;
+        });
+        return subChanged ? { ...sub, quizzes: filtered } : sub;
+      });
+      return unitChanged ? { ...unit, subUnits: nextSubUnits } : unit;
+    });
+
+    if (removedAny) {
+      const updated = { ...current, units: cleanedUnits };
+      classDataRef.current = updated;
+      onUpdateClass(updated);
+    }
+  }, []);
 
   // Seed official College Board units once per AP class when empty of notes/quizzes
   useEffect(() => {
