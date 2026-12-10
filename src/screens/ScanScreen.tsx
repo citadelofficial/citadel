@@ -30,12 +30,16 @@ import { success, error as hapticError } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import type { ClassData, FileData, UnitData, UserData } from '../types';
 import {
+  RateLimitError,
   classifyNotesIntoUnits,
   cloneUnitsForClassification,
   extractTextFromImage,
   extractTextFromMultipleImages,
   placeClassifiedNoteInUnits,
 } from '../lib/gemini';
+
+const MAX_SCAN_PAGES = 8;
+const PAGE_LIMIT_MESSAGE = 'You can scan up to 8 pages at a time.';
 import { uploadScanImage } from '../lib/storage';
 import { supabase } from '../lib/supabase';
 import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding } from '../lib/activeTaskStore';
@@ -259,6 +263,10 @@ export function ScanScreen({
 
   const addPageFromCamera = async () => {
     setPermissionDeniedMsg(null);
+    if (scannedPages.length >= MAX_SCAN_PAGES) {
+      Alert.alert('Page Limit', PAGE_LIMIT_MESSAGE);
+      return;
+    }
     const permission = await ImagePicker.requestCameraPermissionsAsync();
     if (!permission.granted) {
       setPermissionDeniedMsg('Camera access is off. Turn it on in Settings to scan notes.');
@@ -286,6 +294,10 @@ export function ScanScreen({
 
   const addPageFromLibrary = async () => {
     setPermissionDeniedMsg(null);
+    if (scannedPages.length >= MAX_SCAN_PAGES) {
+      Alert.alert('Page Limit', PAGE_LIMIT_MESSAGE);
+      return;
+    }
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
       setPermissionDeniedMsg('Photo library access is off. Turn it on in Settings.');
@@ -296,19 +308,30 @@ export function ScanScreen({
       const result = await ImagePicker.launchImageLibraryAsync({
         quality: 0.7,
         mediaTypes: ['images'],
+        allowsMultipleSelection: true,
         base64: true,
       });
-      if (!result.canceled && result.assets[0]) {
-        const asset = result.assets[0];
-        let base64Data = asset.base64 || undefined;
-        if (!base64Data && asset.uri) {
-          try {
-            base64Data = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
-          } catch { /* fallback */ }
+      if (!result.canceled && result.assets?.length) {
+        const remainingSlots = Math.max(0, MAX_SCAN_PAGES - scannedPages.length);
+        if (result.assets.length > remainingSlots) {
+          Alert.alert('Page Limit', PAGE_LIMIT_MESSAGE);
         }
-        if (base64Data) {
-          const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
-          setScannedPages(prev => [...prev, { uri: asset.uri, base64: base64Data!, mimeType }]);
+        const allowedAssets = result.assets.slice(0, remainingSlots);
+        const added: ScannedPage[] = [];
+        for (const asset of allowedAssets) {
+          let base64Data = asset.base64 || undefined;
+          if (!base64Data && asset.uri) {
+            try {
+              base64Data = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+            } catch { /* fallback */ }
+          }
+          if (base64Data) {
+            const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
+            added.push({ uri: asset.uri, base64: base64Data, mimeType });
+          }
+        }
+        if (added.length > 0) {
+          setScannedPages(prev => [...prev, ...added]);
         }
       }
     } finally {
@@ -395,25 +418,34 @@ export function ScanScreen({
       const result = await ImagePicker.launchImageLibraryAsync({
         quality: 0.7,
         mediaTypes: ['images'],
+        allowsMultipleSelection: true,
         base64: true,
       });
 
-      if (!result.canceled && result.assets[0]) {
-        const asset = result.assets[0];
-        let base64Data = asset.base64 || undefined;
-        if (!base64Data && asset.uri) {
-          try {
-            base64Data = await FileSystem.readAsStringAsync(asset.uri, {
-              encoding: FileSystem.EncodingType.Base64,
-            });
-          } catch (e) {
-            console.log('Failed to read base64 from URI:', e);
+      if (!result.canceled && result.assets?.length) {
+        if (result.assets.length > MAX_SCAN_PAGES) {
+          Alert.alert('Page Limit', PAGE_LIMIT_MESSAGE);
+        }
+        const selectedAssets = result.assets.slice(0, MAX_SCAN_PAGES);
+        const pages: ScannedPage[] = [];
+        for (const asset of selectedAssets) {
+          let base64Data = asset.base64 || undefined;
+          if (!base64Data && asset.uri) {
+            try {
+              base64Data = await FileSystem.readAsStringAsync(asset.uri, {
+                encoding: FileSystem.EncodingType.Base64,
+              });
+            } catch (e) {
+              console.log('Failed to read base64 from URI:', e);
+            }
+          }
+          if (base64Data) {
+            const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
+            pages.push({ uri: asset.uri, base64: base64Data, mimeType });
           }
         }
-        if (base64Data) {
-          const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
-          // Add as first page of multi-page scan
-          setScannedPages([{ uri: asset.uri, base64: base64Data, mimeType }]);
+        if (pages.length > 0) {
+          setScannedPages(pages);
         }
       }
     } finally {
@@ -607,6 +639,11 @@ export function ScanScreen({
     const ocrResults: { title: string; content: string }[] = [];
 
     try {
+      const onWaiting = () => {
+        setAutoSortProgress((prev) => ({ ...prev, phase: 'Waiting a moment…' }));
+        updateActiveTask({ subtitle: 'Waiting a moment…' });
+      };
+
       // Phase 1: OCR each page individually
       for (let i = 0; i < scannedPages.length; i++) {
         const phaseLabel = `Scanning note ${i + 1} of ${totalPages}...`;
@@ -616,7 +653,23 @@ export function ScanScreen({
           progress: 0.1 + ((i + 0.5) / totalPages) * 0.55,
         });
         const page = scannedPages[i];
-        const result = await extractTextFromImage(page.base64, page.mimeType);
+        let result = await extractTextFromImage(page.base64, page.mimeType, {
+          waitForSlot: true,
+          onWaiting,
+        });
+        let rateRetries = 0;
+        while (!result.success && result.rateLimited && rateRetries < 2) {
+          rateRetries += 1;
+          onWaiting();
+          await new Promise((resolve) => setTimeout(resolve, 8000));
+          result = await extractTextFromImage(page.base64, page.mimeType, {
+            waitForSlot: true,
+            onWaiting,
+          });
+        }
+        if (!result.success && result.rateLimited) {
+          throw new RateLimitError(result.text);
+        }
         if (result.success) {
           ocrResults.push({ title: result.title, content: result.text });
         } else {
@@ -636,7 +689,10 @@ export function ScanScreen({
         subUnits: u.subUnits.map((s) => ({ title: s.title })),
       }));
       
-      const classification = await classifyNotesIntoUnits(ocrResults, existingUnits);
+      const classification = await classifyNotesIntoUnits(ocrResults, existingUnits, {
+        waitForSlot: true,
+        onWaiting,
+      });
       
       if (!classification.success) {
         clearActiveTask();

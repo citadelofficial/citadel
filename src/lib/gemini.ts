@@ -42,6 +42,54 @@ function checkRateLimit(): void {
   requestTimestamps.push(now);
 }
 
+/** Waits until a rate-limit slot opens (up to maxWaitMs), then records the call. */
+export async function waitForRateSlot(maxWaitMs = 90_000, onWaiting?: () => void): Promise<void> {
+  const deadline = Date.now() + maxWaitMs;
+  while (true) {
+    const now = Date.now();
+    while (requestTimestamps.length > 0 && requestTimestamps[0] < now - RATE_LIMIT_WINDOW_MS) {
+      requestTimestamps.shift();
+    }
+    if (requestTimestamps.length < RATE_LIMIT_MAX) {
+      requestTimestamps.push(now);
+      return;
+    }
+    const freeAt = requestTimestamps[0] + RATE_LIMIT_WINDOW_MS + 50;
+    const remaining = deadline - now;
+    if (remaining <= 0 || freeAt - now > remaining) {
+      const waitSeconds = Math.max(1, Math.ceil((requestTimestamps[0] + RATE_LIMIT_WINDOW_MS - now) / 1000));
+      throw new RateLimitError(
+        `Too many requests. Please wait ${waitSeconds} second${waitSeconds !== 1 ? 's' : ''} and try again.`
+      );
+    }
+    onWaiting?.();
+    await new Promise((resolve) => setTimeout(resolve, Math.max(50, freeAt - now)));
+  }
+}
+
+let lastScanCompletedAt = 0;
+
+function markScanActivity(): void {
+  lastScanCompletedAt = Date.now();
+}
+
+export function hadRecentScan(windowMs = 65_000): boolean {
+  return lastScanCompletedAt > 0 && Date.now() - lastScanCompletedAt < windowMs;
+}
+
+function isRateLimitFailure(err: unknown): boolean {
+  if (err instanceof RateLimitError) return true;
+  if (err instanceof Error) {
+    return /quota|rate|429|too many requests/i.test(err.message);
+  }
+  return false;
+}
+
+export interface RateLimitOptions {
+  waitForSlot?: boolean;
+  onWaiting?: () => void;
+}
+
 export class RateLimitError extends Error {
   constructor(message: string) {
     super(message);
@@ -151,11 +199,21 @@ export interface OCRResult {
   success: boolean;
   text: string;   // Extracted text on success, error message on failure
   title: string;  // AI-suggested title for the scanned content
+  rateLimited?: boolean;
 }
 
-export async function extractTextFromImage(imageBase64: string, mimeType: string = 'image/jpeg'): Promise<OCRResult> {
+export async function extractTextFromImage(
+  imageBase64: string,
+  mimeType: string = 'image/jpeg',
+  options?: RateLimitOptions,
+): Promise<OCRResult> {
   try {
-    checkRateLimit();
+    if (options?.waitForSlot) {
+      await waitForRateSlot(90_000, options.onWaiting);
+    } else {
+      checkRateLimit();
+    }
+    markScanActivity();
 
 
     const prompt = `You are a world-class study note editor for a student note-taking app. You are given an image of handwritten or printed class notes. Your job is to extract ALL the content from the image and transform it into beautifully organized, professional-quality study notes.
@@ -231,7 +289,12 @@ TITLE: <a clear, specific title for these notes — e.g. "The French Revolution:
 
     return { success: true, text: extractedText, title: aiTitle };
   } catch (err) {
-    return { success: false, text: formatError(err), title: 'Scanned Note' };
+    return {
+      success: false,
+      text: formatError(err),
+      title: 'Scanned Note',
+      ...(isRateLimitFailure(err) ? { rateLimited: true } : {}),
+    };
   }
 }
 
@@ -241,6 +304,7 @@ export async function extractTextFromMultipleImages(
 ): Promise<OCRResult> {
   try {
     checkRateLimit();
+    markScanActivity();
 
     const prompt = `You are a world-class study note editor for a student note-taking app. You are given ${images.length} images that together form ONE continuous set of class notes (multiple pages of the same topic/lecture).
 
@@ -376,9 +440,14 @@ export interface QuizGenerationResult {
 export async function generateQuizFromNotes(
   noteContents: { title: string; content: string }[],
   questionCount: number = 5,
+  options?: RateLimitOptions,
 ): Promise<QuizGenerationResult> {
   try {
-    checkRateLimit();
+    if (options?.waitForSlot) {
+      await waitForRateSlot(90_000, options.onWaiting);
+    } else {
+      checkRateLimit();
+    }
 
 
     const notesText = noteContents
@@ -814,9 +883,15 @@ export function placeClassifiedNoteInUnits(
 export async function classifyNotesIntoUnits(
   notes: { title: string; content: string }[],
   existingUnits: { title: string; subUnits: { title: string }[] }[],
+  options?: RateLimitOptions,
 ): Promise<ClassifyNotesResult> {
   try {
-    checkRateLimit();
+    if (options?.waitForSlot) {
+      await waitForRateSlot(90_000, options.onWaiting);
+    } else {
+      checkRateLimit();
+    }
+    markScanActivity();
 
     const unitsDescription =
       existingUnits.length > 0

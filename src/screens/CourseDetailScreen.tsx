@@ -51,7 +51,10 @@ import { friendsDirectory } from '../data/friends';
 import { getAPCourseFramework } from '../data/apCourseFrameworks';
 import { CLASS_TEMPLATES, buildAPUnits, pickClassTemplate, type ClassTemplateId } from '../lib/classTemplates';
 import { isCustomClassPhoto, resolveClassImage } from '../data/classImages';
-import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, cloneUnitsForClassification, placeClassifiedNoteInUnits, resolveClassifiedExistingTarget, generateClassSummary } from '../lib/gemini';
+import { RateLimitError, hadRecentScan, mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, cloneUnitsForClassification, placeClassifiedNoteInUnits, resolveClassifiedExistingTarget, generateClassSummary } from '../lib/gemini';
+
+const MAX_SCAN_PAGES = 8;
+const PAGE_LIMIT_MESSAGE = 'You can scan up to 8 pages at a time.';
 import { uploadScanImage } from '../lib/storage';
 import {
   fetchBlockedUserIds,
@@ -769,7 +772,10 @@ export function CourseDetailScreen({
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
       try {
         return await Promise.race([
-          generateQuizFromNotes(noteInputs, count),
+          generateQuizFromNotes(noteInputs, count, {
+            waitForSlot: hadRecentScan(),
+            onWaiting: () => updateActiveTask({ subtitle: 'Waiting a moment…' }),
+          }),
           new Promise<{ success: false; questions: []; title: string; error: string }>((resolve) => {
             timeoutId = setTimeout(
               () => resolve({ success: false, questions: [], title: 'Quiz', error: 'timeout' }),
@@ -1487,6 +1493,10 @@ export function CourseDetailScreen({
   // === Auto-Sort Functions ===
   const autoSortCaptureFromCamera = async () => {
     setAutoSortPermissionMsg(null);
+    if (autoSortPages.length >= MAX_SCAN_PAGES) {
+      Alert.alert('Page Limit', PAGE_LIMIT_MESSAGE);
+      return;
+    }
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
       setAutoSortPermissionMsg('Camera access is off. Turn it on in Settings.');
@@ -1506,6 +1516,10 @@ export function CourseDetailScreen({
 
   const autoSortCaptureFromLibrary = async () => {
     setAutoSortPermissionMsg(null);
+    if (autoSortPages.length >= MAX_SCAN_PAGES) {
+      Alert.alert('Page Limit', PAGE_LIMIT_MESSAGE);
+      return;
+    }
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
       setAutoSortPermissionMsg('Photo library access is off. Turn it on in Settings.');
@@ -1513,16 +1527,31 @@ export function CourseDetailScreen({
     }
     setPickingImage(true);
     try {
-      const result = await ImagePicker.launchImageLibraryAsync({ quality: 0.7, mediaTypes: ['images'], base64: true });
-      if (result.canceled || !result.assets?.[0]) return;
-      const asset = result.assets[0];
-      let base64 = asset.base64 || '';
-      if (!base64 && asset.uri) {
-        const { default: FileSystem } = await import('expo-file-system');
-        base64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+      const result = await ImagePicker.launchImageLibraryAsync({
+        quality: 0.7,
+        mediaTypes: ['images'],
+        allowsMultipleSelection: true,
+        base64: true,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      const remainingSlots = Math.max(0, MAX_SCAN_PAGES - autoSortPages.length);
+      if (result.assets.length > remainingSlots) {
+        Alert.alert('Page Limit', PAGE_LIMIT_MESSAGE);
       }
-      const mimeType = asset.uri?.includes('.png') ? 'image/png' : 'image/jpeg';
-      setAutoSortPages((prev) => [...prev, { uri: asset.uri, base64, mimeType }]);
+      const allowedAssets = result.assets.slice(0, remainingSlots);
+      const added: AutoSortPage[] = [];
+      for (const asset of allowedAssets) {
+        let base64 = asset.base64 || '';
+        if (!base64 && asset.uri) {
+          const { default: FileSystem } = await import('expo-file-system');
+          base64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+        }
+        const mimeType = asset.uri?.includes('.png') ? 'image/png' : 'image/jpeg';
+        added.push({ uri: asset.uri, base64, mimeType });
+      }
+      if (added.length > 0) {
+        setAutoSortPages((prev) => [...prev, ...added]);
+      }
     } finally {
       setPickingImage(false);
     }
@@ -1566,6 +1595,11 @@ export function CourseDetailScreen({
     let succeeded = false;
 
     try {
+      const onWaiting = () => {
+        setAutoSortProgress((prev) => ({ ...prev, phase: 'Waiting a moment…' }));
+        updateActiveTask({ subtitle: 'Waiting a moment…' });
+      };
+
       // Phase 1: OCR each page individually
       for (let i = 0; i < autoSortPages.length; i++) {
         const phaseLabel = `Scanning note ${i + 1} of ${totalPages}...`;
@@ -1575,7 +1609,23 @@ export function CourseDetailScreen({
           progress: 0.1 + ((i + 0.5) / totalPages) * 0.55,
         });
         const page = autoSortPages[i];
-        const result = await extractTextFromImage(page.base64, page.mimeType);
+        let result = await extractTextFromImage(page.base64, page.mimeType, {
+          waitForSlot: true,
+          onWaiting,
+        });
+        let rateRetries = 0;
+        while (!result.success && result.rateLimited && rateRetries < 2) {
+          rateRetries += 1;
+          onWaiting();
+          await new Promise((resolve) => setTimeout(resolve, 8000));
+          result = await extractTextFromImage(page.base64, page.mimeType, {
+            waitForSlot: true,
+            onWaiting,
+          });
+        }
+        if (!result.success && result.rateLimited) {
+          throw new RateLimitError(result.text);
+        }
         if (result.success) {
           ocrResults.push({ title: result.title, content: result.text });
         } else {
@@ -1594,7 +1644,10 @@ export function CourseDetailScreen({
         subUnits: u.subUnits.map((s) => ({ title: s.title })),
       }));
 
-      const classification = await classifyNotesIntoUnits(ocrResults, existingUnits);
+      const classification = await classifyNotesIntoUnits(ocrResults, existingUnits, {
+        waitForSlot: true,
+        onWaiting,
+      });
 
       if (!classification.success) {
         Alert.alert(
@@ -1931,24 +1984,32 @@ export function CourseDetailScreen({
       const result = await ImagePicker.launchImageLibraryAsync({
         quality: 0.85,
         mediaTypes: ['images'],
+        allowsMultipleSelection: true,
         base64: true,
       });
 
-      if (result.canceled || !result.assets[0]) return;
-      const asset = result.assets[0];
-
-      let base64Data = asset.base64 || undefined;
-      if (!base64Data && asset.uri) {
-        try {
-          base64Data = await FileSystemLegacy.readAsStringAsync(asset.uri, {
-            encoding: FileSystemLegacy.EncodingType.Base64,
-          });
-        } catch { /* fallback */ }
+      if (result.canceled || !result.assets?.length) return;
+      if (result.assets.length > MAX_SCAN_PAGES) {
+        Alert.alert('Page Limit', PAGE_LIMIT_MESSAGE);
       }
-
-      if (base64Data) {
-        const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
-        setScannedNotePages([{ uri: asset.uri, base64: base64Data, mimeType }]);
+      const selectedAssets = result.assets.slice(0, MAX_SCAN_PAGES);
+      const pages: ScannedNotePage[] = [];
+      for (const asset of selectedAssets) {
+        let base64Data = asset.base64 || undefined;
+        if (!base64Data && asset.uri) {
+          try {
+            base64Data = await FileSystemLegacy.readAsStringAsync(asset.uri, {
+              encoding: FileSystemLegacy.EncodingType.Base64,
+            });
+          } catch { /* fallback */ }
+        }
+        if (base64Data) {
+          const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
+          pages.push({ uri: asset.uri, base64: base64Data, mimeType });
+        }
+      }
+      if (pages.length > 0) {
+        setScannedNotePages(pages);
         setNoteStep(2); // Go to multi-page staging step
       }
     } finally {
@@ -1959,6 +2020,10 @@ export function CourseDetailScreen({
   // Add additional page from camera
   const addNotePageFromCamera = async () => {
     setNoteScanPermissionMsg(null);
+    if (scannedNotePages.length >= MAX_SCAN_PAGES) {
+      Alert.alert('Page Limit', PAGE_LIMIT_MESSAGE);
+      return;
+    }
     const permission = await ImagePicker.requestCameraPermissionsAsync();
     if (!permission.granted) {
       setNoteScanPermissionMsg('Camera access is off. Turn it on in Settings.');
@@ -1987,6 +2052,10 @@ export function CourseDetailScreen({
   // Add additional page from photo library
   const addNotePageFromLibrary = async () => {
     setNoteScanPermissionMsg(null);
+    if (scannedNotePages.length >= MAX_SCAN_PAGES) {
+      Alert.alert('Page Limit', PAGE_LIMIT_MESSAGE);
+      return;
+    }
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
       setNoteScanPermissionMsg('Photo library access is off. Turn it on in Settings.');
@@ -1997,19 +2066,30 @@ export function CourseDetailScreen({
       const result = await ImagePicker.launchImageLibraryAsync({
         quality: 0.85,
         mediaTypes: ['images'],
+        allowsMultipleSelection: true,
         base64: true,
       });
-      if (!result.canceled && result.assets[0]) {
-        const asset = result.assets[0];
-        let base64Data = asset.base64 || undefined;
-        if (!base64Data && asset.uri) {
-          try {
-            base64Data = await FileSystemLegacy.readAsStringAsync(asset.uri, { encoding: FileSystemLegacy.EncodingType.Base64 });
-          } catch { /* fallback */ }
+      if (!result.canceled && result.assets?.length) {
+        const remainingSlots = Math.max(0, MAX_SCAN_PAGES - scannedNotePages.length);
+        if (result.assets.length > remainingSlots) {
+          Alert.alert('Page Limit', PAGE_LIMIT_MESSAGE);
         }
-        if (base64Data) {
-          const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
-          setScannedNotePages(prev => [...prev, { uri: asset.uri, base64: base64Data!, mimeType }]);
+        const allowedAssets = result.assets.slice(0, remainingSlots);
+        const added: ScannedNotePage[] = [];
+        for (const asset of allowedAssets) {
+          let base64Data = asset.base64 || undefined;
+          if (!base64Data && asset.uri) {
+            try {
+              base64Data = await FileSystemLegacy.readAsStringAsync(asset.uri, { encoding: FileSystemLegacy.EncodingType.Base64 });
+            } catch { /* fallback */ }
+          }
+          if (base64Data) {
+            const mimeType = asset.uri?.toLowerCase().includes('.png') ? 'image/png' : 'image/jpeg';
+            added.push({ uri: asset.uri, base64: base64Data, mimeType });
+          }
+        }
+        if (added.length > 0) {
+          setScannedNotePages(prev => [...prev, ...added]);
         }
       }
     } finally {
