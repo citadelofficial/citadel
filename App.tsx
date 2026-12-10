@@ -195,6 +195,9 @@ export default function App() {
   const pendingClassesSaveRef = useRef(false);
   const latestClassesRef = useRef<ClassData[]>(classes);
   latestClassesRef.current = classes;
+  const lastSavedClassesRef = useRef<ClassData[]>([]);
+  const removeActionOccurredRef = useRef(false);
+  const saveClassesRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const removedCodesRef = useRef<Set<string>>(new Set());
 
   const resetOnboardingState = useCallback((incrementKey = true) => {
@@ -1068,12 +1071,14 @@ export default function App() {
         }
 
         const sorted = sortClassesByBlock(loaded);
+        lastSavedClassesRef.current = sorted;
         if (duplicateClassesRemoved === 0) {
           skipClassesSaveRef.current = true;
         }
         setClasses(sorted);
         return sorted.length > 0;
       } else {
+        lastSavedClassesRef.current = [];
         skipClassesSaveRef.current = true;
         setClasses([]);
         return false;
@@ -1084,30 +1089,89 @@ export default function App() {
     }
   };
 
-  const saveClasses = useCallback(async (classesData: ClassData[]) => {
+  const saveClasses = useCallback(async (classesData: ClassData[], isRetry = false) => {
     if (!session?.user?.id || !dataLoadedRef.current) return;
     const userId = session.user.id;
 
-    try {
-      // Delete existing and re-insert
-      await supabase.from('user_classes').delete().eq('user_id', userId);
+    if (
+      classesData.length === 0 &&
+      lastSavedClassesRef.current.length > 0 &&
+      !removeActionOccurredRef.current
+    ) {
+      console.log('[Classes] Skipping empty saveClasses: last known list was non-empty and no remove action occurred');
+      return;
+    }
 
-      if (classesData.length > 0) {
-        const sorted = sortClassesByBlock(classesData.map((cls) => ({
-          ...cls,
-          image: resolveClassImage(cls.image, cls.title),
-        })));
-        const rows = sorted.map((cls) => ({
-          user_id: userId,
-          class_data: cls,
-        }));
-        await supabase.from('user_classes').insert(rows);
+    try {
+      const sorted =
+        classesData.length > 0
+          ? sortClassesByBlock(
+              classesData.map((cls) => ({
+                ...cls,
+                image: resolveClassImage(cls.image, cls.title),
+              }))
+            )
+          : [];
+
+      const { error: rpcError } = await supabase.rpc('replace_user_classes', { p_classes: sorted });
+      if (rpcError) {
+        const isMissingRpc =
+          rpcError.code === 'PGRST202' ||
+          /function.*not found|could not find the function/i.test(rpcError.message || '');
+        if (!isMissingRpc) {
+          console.error('Error in replace_user_classes RPC:', rpcError);
+          throw rpcError;
+        }
+
+        const { error: deleteError } = await supabase.from('user_classes').delete().eq('user_id', userId);
+        if (deleteError) {
+          console.error('Error deleting user_classes:', deleteError);
+          throw deleteError;
+        }
+
+        if (sorted.length > 0) {
+          const rows = sorted.map((cls) => ({
+            user_id: userId,
+            class_data: cls,
+          }));
+          const { error: insertError } = await supabase.from('user_classes').insert(rows);
+          if (insertError) {
+            console.error('Error inserting user_classes:', insertError);
+            const prevClasses = lastSavedClassesRef.current;
+            if (prevClasses.length > 0) {
+              const prevRows = prevClasses.map((cls) => ({
+                user_id: userId,
+                class_data: cls,
+              }));
+              const { error: restoreError } = await supabase.from('user_classes').insert(prevRows);
+              if (restoreError) {
+                console.error('Error restoring previous user_classes:', restoreError);
+              }
+            }
+            throw insertError;
+          }
+        }
+      }
+
+      lastSavedClassesRef.current = sorted;
+      if (saveClassesRetryTimerRef.current) {
+        clearTimeout(saveClassesRetryTimerRef.current);
+        saveClassesRetryTimerRef.current = null;
       }
 
       // Sync class codes to the registry for cross-user discovery
       await syncClassCodes(userId, classesData);
     } catch (err) {
       console.error('Error saving classes:', err);
+      if (!isRetry) {
+        if (saveClassesRetryTimerRef.current) {
+          clearTimeout(saveClassesRetryTimerRef.current);
+        }
+        saveClassesRetryTimerRef.current = setTimeout(() => {
+          saveClassesRetryTimerRef.current = null;
+          saveClasses(latestClassesRef.current, true);
+        }, 3000);
+      }
     }
   }, [session?.user?.id]);
 
@@ -1898,6 +1962,7 @@ export default function App() {
     });
   };
   const handleRemoveClass = async (id: string) => {
+    removeActionOccurredRef.current = true;
     const target = classes.find((c) => c.id === id);
     const normalized = target?.classCode ? normalizeClassCode(target.classCode) : '';
     if (normalized) {
@@ -2074,6 +2139,12 @@ export default function App() {
       clearTimeout(classesSaveTimerRef.current);
       classesSaveTimerRef.current = null;
     }
+    if (saveClassesRetryTimerRef.current) {
+      clearTimeout(saveClassesRetryTimerRef.current);
+      saveClassesRetryTimerRef.current = null;
+    }
+    lastSavedClassesRef.current = [];
+    removeActionOccurredRef.current = false;
     dataLoadedRef.current = false;
     skipClassesSaveRef.current = false;
     pendingClassesSaveRef.current = false;
