@@ -29,7 +29,13 @@ import { AddClassSheet } from '../components/AddClassSheet';
 import { success, error as hapticError } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import type { ClassData, FileData, UnitData, UserData } from '../types';
-import { extractTextFromImage, extractTextFromMultipleImages, classifyNotesIntoUnits } from '../lib/gemini';
+import {
+  classifyNotesIntoUnits,
+  cloneUnitsForClassification,
+  extractTextFromImage,
+  extractTextFromMultipleImages,
+  placeClassifiedNoteInUnits,
+} from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
 import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding } from '../lib/activeTaskStore';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -632,15 +638,18 @@ export function ScanScreen({
       setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Organizing notes...', step: 2 });
       updateActiveTask({ subtitle: 'Placing each note...', progress: 0.9 });
       
-      const updatedUnits = [...targetClass.units];
+      const initialUnitCount = targetClass.units.length;
+      const updatedUnits = cloneUnitsForClassification(targetClass.units);
       const newFiles: FileData[] = [];
       const results: { noteTitle: string; unitTitle: string; isNew: boolean }[] = [];
+      const handledNoteIndices = new Set<number>();
       const today = new Date();
       const dateStr = `${String(today.getMonth() + 1).padStart(2, '0')}/${String(today.getDate()).padStart(2, '0')}/${today.getFullYear()}`;
 
       for (const cls of classification.classifications) {
         const ocrNote = ocrResults[cls.noteIndex];
         if (!ocrNote) continue;
+        handledNoteIndices.add(cls.noteIndex);
 
         const noteTitle = cls.suggestedNoteTitle || ocrNote.title;
         let pageStoragePath = scannedPages[cls.noteIndex]?.uri || '';
@@ -682,44 +691,36 @@ export function ScanScreen({
           content: ocrNote.content,
         };
 
-        if (cls.isNewUnit) {
-          // Check if we already created this new unit in this batch
-          let existingNewUnit = updatedUnits.find((u) => u.title === cls.unitTitle);
-          if (!existingNewUnit) {
-            const newUnitId = updatedUnits.length > 0
-              ? Math.max(...updatedUnits.map((u) => u.id)) + 1
-              : 1;
-            existingNewUnit = {
-              id: newUnitId,
-              title: cls.unitTitle,
-              pages: 0,
-              collaborators: 0,
-              examDate: 'TBD',
-              daysLeft: 0,
-              subUnits: [
-                { id: `${newUnitId}.1`, title: 'Core Concepts', notes: [] },
-                { id: `${newUnitId}.2`, title: 'Review Questions', notes: [] },
-              ],
-            };
-            updatedUnits.push(existingNewUnit);
-          }
-          // Add note to the first sub-unit (Core Concepts) or matched sub-unit
-          const targetSub = existingNewUnit.subUnits.find((s) => s.title === cls.subUnitTitle) || existingNewUnit.subUnits[0];
-          if (targetSub) {
-            targetSub.notes.push(newNote);
-          }
-        } else {
-          // Find existing unit and sub-unit
-          const targetUnit = updatedUnits.find((u) => u.title === cls.unitTitle);
-          if (targetUnit) {
-            const targetSub = targetUnit.subUnits.find((s) => s.title === cls.subUnitTitle) || targetUnit.subUnits[0];
-            if (targetSub) {
-              targetSub.notes.push(newNote);
-            }
-          }
-        }
+        const placed = placeClassifiedNoteInUnits(updatedUnits, initialUnitCount, cls, newNote);
+        results.push({ noteTitle, unitTitle: placed.unitTitle, isNew: placed.isNew });
+      }
 
-        results.push({ noteTitle, unitTitle: cls.unitTitle, isNew: cls.isNewUnit });
+      // Guarantee any omitted note lands in "Unsorted" rather than being dropped
+      for (let i = 0; i < ocrResults.length; i++) {
+        if (handledNoteIndices.has(i)) continue;
+        const ocrNote = ocrResults[i];
+        const noteTitle = ocrNote.title;
+        const pageStoragePath = scannedPages[i]?.uri || '';
+        newFiles.push({
+          id: Date.now() + i,
+          name: `${noteTitle.replace(/[^a-zA-Z0-9 ]/g, '').slice(0, 30)}.jpg`,
+          date: dateStr,
+          thumbnail: pageStoragePath,
+          pages: 1,
+          size: '0.5MB',
+          readTime: '2 Min Read',
+          previewTitle: noteTitle,
+          previewText: ocrNote.content,
+          source: 'camera' as const,
+          pageImages: [pageStoragePath],
+        });
+        const placed = placeClassifiedNoteInUnits(
+          updatedUnits,
+          initialUnitCount,
+          { noteIndex: i, unitIndex: null, subUnitIndex: null, isNewUnit: false, suggestedNoteTitle: noteTitle },
+          { id: Date.now() + i + 1000, title: noteTitle, author: userName || 'You', date: dateStr, pages: 1, content: ocrNote.content },
+        );
+        results.push({ noteTitle, unitTitle: placed.unitTitle, isNew: placed.isNew });
       }
 
       let succeeded = false;

@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import type { SubUnitNote, UnitData } from '../types';
 
 // ─── Configuration ───────────────────────────────────────────────
 // The Gemini API key is stored server-side in the Supabase Edge Function.
@@ -682,8 +683,10 @@ ${noteContent}`;
 // ─── Auto-Sort: Classify Notes into Units ───────────────────────
 export interface NoteClassification {
   noteIndex: number;
-  unitTitle: string;
-  subUnitTitle: string;
+  unitIndex: number | null;
+  subUnitIndex: number | null;
+  unitTitle?: string;
+  subUnitTitle?: string;
   isNewUnit: boolean;
   suggestedNoteTitle: string;
 }
@@ -692,6 +695,120 @@ export interface ClassifyNotesResult {
   success: boolean;
   classifications: NoteClassification[];
   error?: string;
+}
+
+export function normalizeUnitTitleForMatch(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/^unit\s*\d+\s*[:.\-]?\s*/i, '')
+    .replace(/[^\w\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function cloneUnitsForClassification(units: UnitData[]): UnitData[] {
+  return units.map((u) => ({
+    ...u,
+    subUnits: u.subUnits.map((s) => ({
+      ...s,
+      notes: s.notes.map((n) => ({ ...n })),
+      quizzes: s.quizzes ? s.quizzes.map((q) => ({ ...q })) : undefined,
+    })),
+  }));
+}
+
+export function resolveClassifiedExistingTarget(
+  units: UnitData[],
+  cls: NoteClassification,
+  maxExistingCount = units.length,
+): { unit: UnitData; subUnit: UnitData['subUnits'][number] | undefined } | null {
+  const pool = units.slice(0, maxExistingCount);
+  let targetUnit: UnitData | undefined;
+
+  if (cls.unitIndex !== null && Number.isInteger(cls.unitIndex) && cls.unitIndex >= 0 && cls.unitIndex < pool.length) {
+    targetUnit = pool[cls.unitIndex];
+  } else if (cls.unitTitle?.trim()) {
+    const exactKey = cls.unitTitle.toLowerCase().trim();
+    const normKey = normalizeUnitTitleForMatch(cls.unitTitle);
+    targetUnit =
+      pool.find((u) => u.title.toLowerCase().trim() === exactKey) ||
+      (normKey ? pool.find((u) => normalizeUnitTitleForMatch(u.title) === normKey) : undefined);
+  }
+
+  if (!targetUnit) return null;
+
+  let targetSub =
+    cls.subUnitIndex !== null &&
+    Number.isInteger(cls.subUnitIndex) &&
+    cls.subUnitIndex >= 0 &&
+    cls.subUnitIndex < targetUnit.subUnits.length
+      ? targetUnit.subUnits[cls.subUnitIndex]
+      : undefined;
+
+  if (!targetSub && cls.subUnitTitle?.trim()) {
+    const exactSubKey = cls.subUnitTitle.toLowerCase().trim();
+    const normSubKey = normalizeUnitTitleForMatch(cls.subUnitTitle);
+    targetSub =
+      targetUnit.subUnits.find((s) => s.title.toLowerCase().trim() === exactSubKey) ||
+      (normSubKey ? targetUnit.subUnits.find((s) => normalizeUnitTitleForMatch(s.title) === normSubKey) : undefined);
+  }
+
+  return { unit: targetUnit, subUnit: targetSub || targetUnit.subUnits[0] };
+}
+
+export function placeClassifiedNoteInUnits(
+  updatedUnits: UnitData[],
+  initialUnitCount: number,
+  cls: NoteClassification,
+  newNote: SubUnitNote,
+): { unitTitle: string; isNew: boolean } {
+  if (!cls.isNewUnit) {
+    const resolved = resolveClassifiedExistingTarget(updatedUnits, cls, initialUnitCount);
+    if (resolved) {
+      if (resolved.unit.subUnits.length === 0) {
+        resolved.unit.subUnits.push({
+          id: `${resolved.unit.id}.1`,
+          title: 'Core Concepts',
+          notes: [],
+        });
+      }
+      const sub = resolved.subUnit || resolved.unit.subUnits[0];
+      sub.notes.push(newNote);
+      return { unitTitle: resolved.unit.title, isNew: false };
+    }
+  }
+
+  const desiredTitle = cls.isNewUnit ? cls.unitTitle?.trim() || 'Unsorted' : 'Unsorted';
+  const desiredLower = desiredTitle.toLowerCase();
+  let targetNewUnit = updatedUnits.find((u) => u.title.toLowerCase().trim() === desiredLower);
+  const createdFresh = !targetNewUnit;
+
+  if (!targetNewUnit) {
+    const newUnitId = updatedUnits.length > 0 ? Math.max(...updatedUnits.map((u) => u.id)) + 1 : 1;
+    targetNewUnit = {
+      id: newUnitId,
+      title: desiredTitle,
+      pages: 0,
+      collaborators: 0,
+      examDate: 'TBD',
+      daysLeft: 0,
+      subUnits: [
+        { id: `${newUnitId}.1`, title: 'Core Concepts', notes: [] },
+        { id: `${newUnitId}.2`, title: 'Review Questions', notes: [] },
+      ],
+    };
+    updatedUnits.push(targetNewUnit);
+  }
+
+  const subLower = (cls.subUnitTitle || '').toLowerCase().trim();
+  const targetSub =
+    (subLower ? targetNewUnit.subUnits.find((s) => s.title.toLowerCase().trim() === subLower) : undefined) ||
+    targetNewUnit.subUnits[0];
+  if (targetSub) {
+    targetSub.notes.push(newNote);
+  }
+
+  return { unitTitle: targetNewUnit.title, isNew: cls.isNewUnit || desiredTitle === 'Unsorted' || createdFresh };
 }
 
 export async function classifyNotesIntoUnits(
@@ -706,7 +823,7 @@ export async function classifyNotesIntoUnits(
         ? existingUnits
             .map(
               (u, i) =>
-                `Unit ${i + 1}: "${u.title}"\n  Sections: ${u.subUnits.map((s) => `"${s.title}"`).join(', ')}`,
+                `[${i}] ${u.title}\n  Sections: ${u.subUnits.map((s, j) => `[${j}] ${s.title}`).join(', ')}`,
             )
             .join('\n')
         : 'No existing units — you must create new ones for every note.';
@@ -729,10 +846,10 @@ ${unitsDescription}
 ${notesDescription}
 
 ## Rules:
-- Assign each note to the BEST matching existing unit and section based on topic/subject alignment
-- If a note clearly does not fit any existing unit, set "isNewUnit" to true and provide a descriptive unit title (e.g. "Cellular Respiration", "World War II Causes")
+- Assign each note to the BEST matching existing unit and section based on topic/subject alignment using their zero-based indices:
+  - "isNewUnit": false, "unitIndex": [i] (number), "subUnitIndex": [j] (number)
+- If a note clearly does not fit any existing unit, set "isNewUnit": true, "unitIndex": null, "subUnitIndex": null, "unitTitle" to a descriptive title (e.g. "Cellular Respiration", "World War II Causes"), and "subUnitTitle" to "Core Concepts"
 - When creating new units, group related notes into the SAME new unit when they cover similar topics
-- For new units, set the subUnitTitle to "Core Concepts"
 - Provide a clean, descriptive suggestedNoteTitle for each note (e.g. "Mitosis vs Meiosis" not "scan_1726943821.jpg")
 - Every note MUST be classified — do not skip any
 
@@ -741,8 +858,10 @@ You MUST respond with valid JSON only, no markdown, no code fences. Use this exa
   "classifications": [
     {
       "noteIndex": 0,
-      "unitTitle": "Exact existing unit title OR new unit title",
-      "subUnitTitle": "Exact existing section title OR 'Core Concepts' for new units",
+      "unitIndex": 0,
+      "subUnitIndex": 0,
+      "unitTitle": null,
+      "subUnitTitle": null,
       "isNewUnit": false,
       "suggestedNoteTitle": "Clean descriptive title"
     }
@@ -768,19 +887,51 @@ You MUST respond with valid JSON only, no markdown, no code fences. Use this exa
           typeof c.noteIndex === 'number' &&
           c.noteIndex >= 0 &&
           c.noteIndex < notes.length &&
-          typeof c.unitTitle === 'string' &&
-          c.unitTitle.trim().length > 0 &&
-          typeof c.subUnitTitle === 'string' &&
           typeof c.isNewUnit === 'boolean' &&
           typeof c.suggestedNoteTitle === 'string',
       )
-      .map((c: any) => ({
-        noteIndex: c.noteIndex,
-        unitTitle: c.unitTitle.trim(),
-        subUnitTitle: c.subUnitTitle.trim() || 'Core Concepts',
-        isNewUnit: c.isNewUnit,
-        suggestedNoteTitle: c.suggestedNoteTitle.trim(),
-      }));
+      .map((c: any) => {
+        const rawUnitIdx =
+          !c.isNewUnit &&
+          typeof c.unitIndex === 'number' &&
+          Number.isInteger(c.unitIndex) &&
+          c.unitIndex >= 0 &&
+          c.unitIndex < existingUnits.length
+            ? c.unitIndex
+            : null;
+        const rawSubIdx =
+          rawUnitIdx !== null &&
+          typeof c.subUnitIndex === 'number' &&
+          Number.isInteger(c.subUnitIndex) &&
+          c.subUnitIndex >= 0 &&
+          c.subUnitIndex < existingUnits[rawUnitIdx].subUnits.length
+            ? c.subUnitIndex
+            : null;
+        const rawUnitTitle =
+          typeof c.unitTitle === 'string' && c.unitTitle.trim().length > 0
+            ? c.unitTitle.trim()
+            : rawUnitIdx !== null
+              ? existingUnits[rawUnitIdx].title
+              : undefined;
+        const rawSubTitle =
+          typeof c.subUnitTitle === 'string' && c.subUnitTitle.trim().length > 0
+            ? c.subUnitTitle.trim()
+            : rawSubIdx !== null && rawUnitIdx !== null
+              ? existingUnits[rawUnitIdx].subUnits[rawSubIdx].title
+              : c.isNewUnit
+                ? 'Core Concepts'
+                : undefined;
+
+        return {
+          noteIndex: c.noteIndex,
+          unitIndex: rawUnitIdx,
+          subUnitIndex: rawSubIdx,
+          unitTitle: rawUnitTitle,
+          subUnitTitle: rawSubTitle,
+          isNewUnit: c.isNewUnit,
+          suggestedNoteTitle: c.suggestedNoteTitle.trim() || notes[c.noteIndex]?.title || `Note ${c.noteIndex + 1}`,
+        };
+      });
 
     if (validClassifications.length === 0) {
       return { success: false, classifications: [], error: 'No valid classifications generated' };

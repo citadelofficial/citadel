@@ -51,7 +51,7 @@ import { friendsDirectory } from '../data/friends';
 import { getAPCourseFramework } from '../data/apCourseFrameworks';
 import { CLASS_TEMPLATES, buildAPUnits, pickClassTemplate, type ClassTemplateId } from '../lib/classTemplates';
 import { isCustomClassPhoto, resolveClassImage } from '../data/classImages';
-import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, generateClassSummary } from '../lib/gemini';
+import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, cloneUnitsForClassification, placeClassifiedNoteInUnits, resolveClassifiedExistingTarget, generateClassSummary } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
 import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding } from '../lib/activeTaskStore';
 import * as FileSystemLegacy from 'expo-file-system/legacy';
@@ -314,22 +314,74 @@ export function CourseDetailScreen({
   const [scanPickerUnitId, setScanPickerUnitId] = useState<number | null>(null);
   const [scanPickerSubUnitId, setScanPickerSubUnitId] = useState<string | null>(null);
   const [scanNewUnitTitle, setScanNewUnitTitle] = useState('');
+  const [scanPickerSuggesting, setScanPickerSuggesting] = useState(false);
+  const scanPickerUserTouchedRef = useRef(false);
 
   useEffect(() => {
-    if (pendingScanNote) {
-      if (classData.units.length === 0) {
-        // No units — auto-show create unit flow
-        setShowScanUnitPicker(true);
-        setScanPickerUnitId(null);
-        setScanPickerSubUnitId(null);
-      } else {
-        // Has units — show picker
-        setShowScanUnitPicker(true);
-        setScanPickerUnitId(classData.units[0].id);
-        const firstSub = classData.units[0].subUnits[0];
-        setScanPickerSubUnitId(firstSub?.id || null);
-      }
+    if (!pendingScanNote) {
+      setScanPickerSuggesting(false);
+      return;
     }
+
+    let cancelled = false;
+    scanPickerUserTouchedRef.current = false;
+    setScanNewUnitTitle('');
+
+    let units = classDataRef.current.units;
+    if (units.length === 0 && apCourseFramework) {
+      units = buildAPUnits(apCourseFramework);
+      seededAPClassIdsRef.current.add(classDataRef.current.id);
+      const updated = { ...classDataRef.current, units };
+      classDataRef.current = updated;
+      onUpdateClass(updated);
+    }
+
+    setShowScanUnitPicker(true);
+
+    if (selectedUnitRef.current) {
+      const currentOpenUnit = units.find((u) => u.id === selectedUnitRef.current?.id) || selectedUnitRef.current;
+      setScanPickerUnitId(currentOpenUnit.id);
+      setScanPickerSubUnitId(currentOpenUnit.subUnits[0]?.id || null);
+      setScanPickerSuggesting(false);
+      return;
+    }
+
+    setScanPickerUnitId(null);
+    setScanPickerSubUnitId(null);
+
+    if (units.length > 0 && hasAIConsent) {
+      setScanPickerSuggesting(true);
+      const existingUnitsForAI = units.map((u) => ({
+        title: u.title,
+        subUnits: u.subUnits.map((s) => ({ title: s.title })),
+      }));
+      classifyNotesIntoUnits(
+        [{ title: pendingScanNote.title, content: pendingScanNote.content }],
+        existingUnitsForAI,
+      )
+        .then((res) => {
+          if (cancelled) return;
+          setScanPickerSuggesting(false);
+          if (scanPickerUserTouchedRef.current) return;
+          if (!res.success || res.classifications.length === 0) return;
+          const pick = res.classifications[0];
+          if (pick.isNewUnit) return;
+          const target = resolveClassifiedExistingTarget(units, pick);
+          if (target) {
+            setScanPickerUnitId(target.unit.id);
+            setScanPickerSubUnitId(target.subUnit?.id || target.unit.subUnits[0]?.id || null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setScanPickerSuggesting(false);
+        });
+    } else {
+      setScanPickerSuggesting(false);
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, [pendingScanNote]);
 
   const confirmScanToUnit = () => {
@@ -1405,14 +1457,18 @@ export function CourseDetailScreen({
       setAutoSortProgress({ current: totalPages, total: totalPages, phase: 'Organizing notes...', step: 2 });
       updateActiveTask({ subtitle: 'Placing each note...', progress: 0.9 });
 
-      const updatedUnits = [...classData.units.map((u) => ({ ...u, subUnits: u.subUnits.map((s) => ({ ...s, notes: [...s.notes] })) }))];
+      const latestClass = classDataRef.current;
+      const initialUnitCount = latestClass.units.length;
+      const updatedUnits = cloneUnitsForClassification(latestClass.units);
       const newFiles: FileData[] = [];
       const results: { noteTitle: string; unitTitle: string; isNew: boolean }[] = [];
+      const handledNoteIndices = new Set<number>();
       const dateStr = formatToday();
 
       for (const cls of classification.classifications) {
         const ocrNote = ocrResults[cls.noteIndex];
         if (!ocrNote) continue;
+        handledNoteIndices.add(cls.noteIndex);
 
         const noteTitle = cls.suggestedNoteTitle || ocrNote.title;
 
@@ -1441,39 +1497,38 @@ export function CourseDetailScreen({
           content: ocrNote.content,
         };
 
-        if (cls.isNewUnit) {
-          let existingNewUnit = updatedUnits.find((u) => u.title === cls.unitTitle);
-          if (!existingNewUnit) {
-            const newUnitId = updatedUnits.length > 0 ? Math.max(...updatedUnits.map((u) => u.id)) + 1 : 1;
-            existingNewUnit = {
-              id: newUnitId,
-              title: cls.unitTitle,
-              pages: 0,
-              collaborators: 0,
-              examDate: 'TBD',
-              daysLeft: 0,
-              subUnits: [
-                { id: `${newUnitId}.1`, title: 'Core Concepts', notes: [] },
-                { id: `${newUnitId}.2`, title: 'Review Questions', notes: [] },
-              ],
-            };
-            updatedUnits.push(existingNewUnit);
-          }
-          const targetSub = existingNewUnit.subUnits.find((s) => s.title === cls.subUnitTitle) || existingNewUnit.subUnits[0];
-          if (targetSub) targetSub.notes.push(newNote);
-        } else {
-          const targetUnit = updatedUnits.find((u) => u.title === cls.unitTitle);
-          if (targetUnit) {
-            const targetSub = targetUnit.subUnits.find((s) => s.title === cls.subUnitTitle) || targetUnit.subUnits[0];
-            if (targetSub) targetSub.notes.push(newNote);
-          }
-        }
+        const placed = placeClassifiedNoteInUnits(updatedUnits, initialUnitCount, cls, newNote);
+        results.push({ noteTitle, unitTitle: placed.unitTitle, isNew: placed.isNew });
+      }
 
-        results.push({ noteTitle, unitTitle: cls.unitTitle, isNew: cls.isNewUnit });
+      for (let i = 0; i < ocrResults.length; i++) {
+        if (handledNoteIndices.has(i)) continue;
+        const ocrNote = ocrResults[i];
+        const noteTitle = ocrNote.title;
+        newFiles.push({
+          id: Date.now() + i,
+          name: `${noteTitle.replace(/[^a-zA-Z0-9 ]/g, '').slice(0, 30)}.jpg`,
+          date: dateStr,
+          thumbnail: autoSortPages[i]?.uri || '',
+          pages: 1,
+          size: '0.5MB',
+          readTime: '2 Min Read',
+          previewTitle: noteTitle,
+          previewText: ocrNote.content,
+          source: 'camera' as const,
+          pageImages: [autoSortPages[i]?.uri || ''],
+        });
+        const placed = placeClassifiedNoteInUnits(
+          updatedUnits,
+          initialUnitCount,
+          { noteIndex: i, unitIndex: null, subUnitIndex: null, isNewUnit: false, suggestedNoteTitle: noteTitle },
+          { id: Date.now() + i + 1000, title: noteTitle, author: userName || 'You', date: dateStr, pages: 1, content: ocrNote.content },
+        );
+        results.push({ noteTitle, unitTitle: placed.unitTitle, isNew: placed.isNew });
       }
 
       // Apply changes
-      const updatedClass = { ...classData, units: updatedUnits, files: [...newFiles, ...classData.files], documents: classData.documents + newFiles.length };
+      const updatedClass = { ...latestClass, units: updatedUnits, files: [...newFiles, ...latestClass.files], documents: latestClass.documents + newFiles.length };
       onUpdateClass(updatedClass);
 
       if (Date.now() - startedAt >= 300) {
@@ -5342,9 +5397,14 @@ export function CourseDetailScreen({
         title="Add Note to Unit"
         actionLabel="Add"
         onAction={confirmScanToUnit}
-        actionDisabled={!scanPickerSubUnitId && !scanNewUnitTitle.trim()}
+        actionDisabled={(!scanPickerUnitId || !scanPickerSubUnitId) && !scanNewUnitTitle.trim()}
       >
         <Text style={scanToUnitStyles.sub}>"{pendingScanNote?.title}" — choose where to save it</Text>
+        {scanPickerSuggesting && (
+          <Text style={[scanToUnitStyles.sub, { marginTop: -4, marginBottom: 10, fontStyle: 'italic' }]}>
+            Finding the best unit...
+          </Text>
+        )}
 
         {classData.units.length > 0 ? (
           <View>
@@ -5356,6 +5416,7 @@ export function CourseDetailScreen({
                   style={[scanToUnitStyles.chip, scanPickerUnitId === unit.id && scanToUnitStyles.chipActive]}
                   onPress={() => {
                     select();
+                    scanPickerUserTouchedRef.current = true;
                     setScanPickerUnitId(unit.id);
                     setScanPickerSubUnitId(unit.subUnits[0]?.id || null);
                   }}
@@ -5376,7 +5437,7 @@ export function CourseDetailScreen({
                       <TouchableOpacity
                         key={sub.id}
                         style={[scanToUnitStyles.chip, scanPickerSubUnitId === sub.id && scanToUnitStyles.chipActive]}
-                        onPress={() => { select(); setScanPickerSubUnitId(sub.id); }}
+                        onPress={() => { select(); scanPickerUserTouchedRef.current = true; setScanPickerSubUnitId(sub.id); }}
                       >
                         <Text style={[scanToUnitStyles.chipText, scanPickerSubUnitId === sub.id && scanToUnitStyles.chipTextActive]}>{sub.title}</Text>
                       </TouchableOpacity>
@@ -5394,7 +5455,10 @@ export function CourseDetailScreen({
               placeholder="Unit name (e.g. Unit 1: Basics)"
               placeholderTextColor="#B8A090"
               value={scanNewUnitTitle}
-              onChangeText={setScanNewUnitTitle}
+              onChangeText={(text) => {
+                scanPickerUserTouchedRef.current = true;
+                setScanNewUnitTitle(text);
+              }}
               autoFocus
             />
           </View>
