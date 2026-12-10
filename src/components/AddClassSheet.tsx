@@ -41,7 +41,8 @@ import {
   resolveScheduleClassSchool,
   titleKey,
 } from '../lib/matching';
-import { buildStarterUnits, classTemplateLabel, pickClassTemplate } from '../lib/classTemplates';
+import { getAPCourseFramework } from '../data/apCourseFrameworks';
+import { buildAPUnits, buildStarterUnits, classTemplateLabel, pickClassTemplate } from '../lib/classTemplates';
 import { getClassImage } from '../data/classImages';
 import { parseScheduleImage, type ScheduleClass } from '../lib/gemini';
 import { error as hapticError, select, success, tap } from '../utils/haptics';
@@ -717,6 +718,7 @@ export function AddClassSheet({
 
     const claimedCode = claimResult.code;
     const template = pickClassTemplate(title);
+    const apFramework = getAPCourseFramework(title);
     const newClass: ClassData = {
       id: Date.now().toString(),
       title,
@@ -729,7 +731,7 @@ export function AddClassSheet({
       color: colors.maroon,
       description: `${classTemplateLabel(template)} class`,
       files: [],
-      units: buildStarterUnits(template),
+      units: apFramework ? buildAPUnits(apFramework) : buildStarterUnits(template),
       school: selectedSchool || undefined,
       teacher: createTeacher.trim() || undefined,
       template,
@@ -1453,6 +1455,7 @@ export function AddClassSheet({
             }
           } else {
             const template = pickClassTemplate(title);
+            const apFramework = getAPCourseFramework(title);
             const newClass: ClassData = {
               id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
               title,
@@ -1465,7 +1468,7 @@ export function AddClassSheet({
               color: colors.maroon,
               description: `${classTemplateLabel(template)} class`,
               files: [],
-              units: buildStarterUnits(template),
+              units: apFramework ? buildAPUnits(apFramework) : buildStarterUnits(template),
               school: targetSchool,
               teacher: row.teacher.trim() || undefined,
               template,

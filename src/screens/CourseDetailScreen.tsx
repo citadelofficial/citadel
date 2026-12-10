@@ -49,7 +49,7 @@ import { tap, select, success, warning, error } from '../utils/haptics';
 import { colors, fonts } from '../theme';
 import { friendsDirectory } from '../data/friends';
 import { getAPCourseFramework } from '../data/apCourseFrameworks';
-import { CLASS_TEMPLATES, pickClassTemplate, type ClassTemplateId } from '../lib/classTemplates';
+import { CLASS_TEMPLATES, buildAPUnits, pickClassTemplate, type ClassTemplateId } from '../lib/classTemplates';
 import { isCustomClassPhoto, resolveClassImage } from '../data/classImages';
 import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, generateClassSummary } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
@@ -1990,6 +1990,10 @@ export function CourseDetailScreen({
       let hasChanges = false;
 
       // ── 1. Merge units, sub-units, notes, and quizzes (deep copy so React state is never mutated in place) ──
+      const peerAPFramework = getAPCourseFramework(base.title);
+      const frameworkUnitTitles = peerAPFramework
+        ? new Set(peerAPFramework.units.map((u) => u.title.toLowerCase().trim()))
+        : null;
       const mergedUnits: UnitData[] = base.units.map((u) => ({
         ...u,
         subUnits: u.subUnits.map((s) => ({
@@ -2007,6 +2011,12 @@ export function CourseDetailScreen({
           const localUnit = localUnitMap.get(localKey);
 
           if (!localUnit) {
+            const remoteHasContent = (remoteUnit.subUnits || []).some(
+              (s) => (s.notes && s.notes.length > 0) || (s.quizzes && s.quizzes.length > 0)
+            );
+            if (frameworkUnitTitles && !remoteHasContent && !frameworkUnitTitles.has(localKey)) {
+              continue;
+            }
             // New unit from classmate — assign fresh id and rewrite section ids to avoid collisions
             const newUnitId = mergedUnits.length > 0 ? Math.max(...mergedUnits.map((u) => u.id)) + 1 : 1;
             const newUnit: UnitData = {
@@ -2144,6 +2154,26 @@ export function CourseDetailScreen({
 
   const syncPeersRef = useRef(syncClassFromPeers);
   syncPeersRef.current = syncClassFromPeers;
+  const seededAPClassIdsRef = useRef<Set<string>>(new Set());
+
+  // Seed official College Board units once per AP class when empty of notes/quizzes
+  useEffect(() => {
+    const current = classDataRef.current;
+    if (!apCourseFramework || seededAPClassIdsRef.current.has(current.id)) return;
+    seededAPClassIdsRef.current.add(current.id);
+    const hasAnyContent = current.units.some((u) =>
+      u.subUnits.some((s) => (s.notes && s.notes.length > 0) || (s.quizzes && s.quizzes.length > 0))
+    );
+    if (hasAnyContent) return;
+    const apUnits = buildAPUnits(apCourseFramework);
+    const alreadySeeded =
+      current.units.length === apUnits.length &&
+      current.units.every((u, idx) => u.title === apUnits[idx].title);
+    if (alreadySeeded) return;
+    const updated = { ...current, units: apUnits };
+    classDataRef.current = updated;
+    onUpdateClass(updated);
+  }, [classData.id, apCourseFramework, onUpdateClass]);
 
   // Sync on mount + live real-time sync
   useEffect(() => {

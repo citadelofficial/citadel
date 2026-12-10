@@ -334,17 +334,119 @@ export const AP_COURSE_FRAMEWORKS: Record<string, APCourseFramework> = {
   },
 };
 
+const AP_COURSE_ALIASES: Record<string, string> = {
+  'ap bio': 'AP Biology',
+  'ap chem': 'AP Chemistry',
+  'ap us history': 'AP US History',
+  'ap u s history': 'AP US History',
+  'apush': 'AP US History',
+  'ap american history': 'AP US History',
+  'ap united states history': 'AP US History',
+  'ap gov': 'AP Government',
+  'ap us gov': 'AP Government',
+  'ap government': 'AP Government',
+  'ap us government': 'AP Government',
+  'ap government and politics': 'AP Government',
+  'ap government politics': 'AP Government',
+  'ap united states government and politics': 'AP Government',
+  'ap united states government politics': 'AP Government',
+  'ap us government and politics': 'AP Government',
+  'ap us government politics': 'AP Government',
+  'ap world': 'AP World History',
+  'ap world history': 'AP World History',
+  'ap world history modern': 'AP World History',
+  'ap world history: modern': 'AP World History',
+  'ap euro': 'AP European History',
+  'ap european history': 'AP European History',
+  'ap lang': 'AP English Language',
+  'ap english lang': 'AP English Language',
+  'ap english language': 'AP English Language',
+  'ap english language and composition': 'AP English Language',
+  'ap english language composition': 'AP English Language',
+  'ap english 11': 'AP English Language',
+  'ap lit': 'AP English Literature',
+  'ap english lit': 'AP English Literature',
+  'ap english literature': 'AP English Literature',
+  'ap english literature and composition': 'AP English Literature',
+  'ap english literature composition': 'AP English Literature',
+  'ap english 12': 'AP English Literature',
+  'ap calc ab': 'AP Calculus AB',
+  'ap calculus ab': 'AP Calculus AB',
+  'ap calc bc': 'AP Calculus BC',
+  'ap calculus bc': 'AP Calculus BC',
+  'ap stats': 'AP Statistics',
+  'ap stat': 'AP Statistics',
+  'ap csa': 'AP Computer Science A',
+  'ap cs a': 'AP Computer Science A',
+  'ap computer science': 'AP Computer Science A',
+  'ap comp sci a': 'AP Computer Science A',
+  'ap csp': 'AP Computer Science Principles',
+  'ap cs principles': 'AP Computer Science Principles',
+  'ap comp sci principles': 'AP Computer Science Principles',
+  'ap psych': 'AP Psychology',
+  'apes': 'AP Environmental Science',
+  'ap enviro': 'AP Environmental Science',
+  'ap environmental': 'AP Environmental Science',
+  'ap hug': 'AP Human Geography',
+  'ap human geo': 'AP Human Geography',
+  'aphg': 'AP Human Geography',
+  'ap macro': 'AP Macroeconomics',
+  'ap micro': 'AP Microeconomics',
+  'ap physics c mech': 'AP Physics C: Mechanics',
+  'ap physics c mechanics': 'AP Physics C: Mechanics',
+  'ap physics c: mechanics': 'AP Physics C: Mechanics',
+  'ap physics c': 'AP Physics C: Mechanics',
+  'ap physics c em': 'AP Physics C: E&M',
+  'ap physics c: em': 'AP Physics C: E&M',
+  'ap physics c e m': 'AP Physics C: E&M',
+  'ap physics c electricity and magnetism': 'AP Physics C: E&M',
+  'ap physics c electricity magnetism': 'AP Physics C: E&M',
+  'ap spanish': 'AP Spanish',
+  'ap spanish language': 'AP Spanish',
+  'ap spanish language and culture': 'AP Spanish',
+  'ap spanish language culture': 'AP Spanish',
+  'ap french': 'AP French',
+  'ap french language': 'AP French',
+  'ap french language and culture': 'AP French',
+  'ap french language culture': 'AP French',
+};
+
+function cleanAPCourseTitle(raw: string): string {
+  let cleaned = raw.trim().toLowerCase().replace(/\badvanced placement\b/g, 'ap');
+  let prev = '';
+  while (cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned
+      .replace(/\s*\([^)]*\)\s*$/g, '')
+      .replace(/\s+-\s+.*$/g, '')
+      .trim();
+  }
+  return cleaned;
+}
+
 export function getAPCourseFramework(courseTitle: string): APCourseFramework | null {
-  const normalizedTitle = courseTitle.trim().toLowerCase();
+  const cleanedTitle = cleanAPCourseTitle(courseTitle);
+  if (!cleanedTitle) return null;
+
   const directMatch = Object.entries(AP_COURSE_FRAMEWORKS).find(
     ([key, framework]) =>
-      key.toLowerCase() === normalizedTitle ||
-      framework.course.toLowerCase() === normalizedTitle
+      key.toLowerCase() === cleanedTitle ||
+      framework.course.toLowerCase() === cleanedTitle
   );
   if (directMatch) return directMatch[1];
 
-  return Object.values(AP_COURSE_FRAMEWORKS).find((framework) => {
-    const key = framework.course.toLowerCase();
-    return normalizedTitle.includes(key) || key.includes(normalizedTitle);
-  }) || null;
+  const aliasKey = cleanedTitle.replace(/[.&]/g, '').replace(/\s+/g, ' ').trim();
+  const aliasTarget =
+    AP_COURSE_ALIASES[aliasKey] ||
+    AP_COURSE_ALIASES[aliasKey.replace(/:/g, '').replace(/\s+/g, ' ').trim()];
+  if (aliasTarget && AP_COURSE_FRAMEWORKS[aliasTarget]) {
+    return AP_COURSE_FRAMEWORKS[aliasTarget];
+  }
+
+  const fallbackMatch = Object.entries(AP_COURSE_FRAMEWORKS).find(([key, framework]) => {
+    const shortKey = key.toLowerCase();
+    const courseKey = framework.course.toLowerCase();
+    return cleanedTitle.includes(shortKey) || cleanedTitle.includes(courseKey);
+  });
+  return fallbackMatch ? fallbackMatch[1] : null;
 }

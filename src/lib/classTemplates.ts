@@ -1,3 +1,4 @@
+import type { APCourseFramework } from '../data/apCourseFrameworks';
 import type { UnitData } from '../types';
 
 /**
@@ -59,6 +60,25 @@ export function buildStarterUnits(template: ClassTemplateId): UnitData[] {
         title: `${unitNum}.${section}`,
         notes: [],
       })),
+    };
+  });
+}
+
+/** Builds official College Board units for an AP course framework. */
+export function buildAPUnits(framework: APCourseFramework): UnitData[] {
+  return framework.units.map((unit, idx) => {
+    const unitNum = idx + 1;
+    return {
+      id: unitNum,
+      title: unit.title,
+      pages: 0,
+      collaborators: 0,
+      examDate: 'TBD',
+      daysLeft: 0,
+      subUnits: [
+        { id: `${unitNum}.1`, title: 'Core Concepts', notes: [] },
+        { id: `${unitNum}.2`, title: 'Review Questions', notes: [] },
+      ],
     };
   });
 }
