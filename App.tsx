@@ -193,6 +193,7 @@ export default function App() {
   const classesSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const classesSavingRef = useRef(false);
   const pendingClassesSaveRef = useRef(false);
+  const immediateClassesSaveRef = useRef(false);
   const latestClassesRef = useRef<ClassData[]>(classes);
   latestClassesRef.current = classes;
   const lastSavedClassesRef = useRef<ClassData[]>([]);
@@ -1251,6 +1252,12 @@ export default function App() {
       clearTimeout(classesSaveTimerRef.current);
     }
 
+    if (immediateClassesSaveRef.current) {
+      immediateClassesSaveRef.current = false;
+      triggerClassesSave(latestClassesRef.current);
+      return;
+    }
+
     // Debounce: wait 500ms after last change before saving
     classesSaveTimerRef.current = setTimeout(() => {
       triggerClassesSave(latestClassesRef.current);
@@ -1996,7 +2003,13 @@ export default function App() {
       }
     }
   };
-  const handleUpdateClass = (updatedClass: ClassData) => {
+  const handleUpdateClass = (updatedClass: ClassData, options?: { immediate?: boolean }) => {
+    if (options?.immediate || updatedClass.deleted) {
+      const prevTarget = latestClassesRef.current.find((c) => c.id === updatedClass.id);
+      if (options?.immediate || (prevTarget && prevTarget.deleted !== updatedClass.deleted)) {
+        immediateClassesSaveRef.current = true;
+      }
+    }
     const classWithImage = {
       ...updatedClass,
       image: resolveClassImage(updatedClass.image, updatedClass.title),
@@ -2148,6 +2161,7 @@ export default function App() {
     dataLoadedRef.current = false;
     skipClassesSaveRef.current = false;
     pendingClassesSaveRef.current = false;
+    immediateClassesSaveRef.current = false;
     removedCodesRef.current.clear();
     aiDeclinedThisSessionRef.current = false;
 

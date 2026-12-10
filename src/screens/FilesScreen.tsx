@@ -28,6 +28,7 @@ import { useTabBottomPadding } from '../lib/activeTaskStore';
 import { mergeNotesWithAI, generateNoteSummary } from '../lib/gemini';
 import { getNoteSignedUrls, deleteNoteFiles } from '../lib/storage';
 import { supabase } from '../lib/supabase';
+import { withDeletedTombstones } from '../lib/classSync';
 import type { ClassData, FileData, UnitData } from '../types';
 
 const EMPTY_FILES: FileData[] = [];
@@ -38,7 +39,7 @@ interface Props {
   initialFileId?: number | null;
   onBack: () => void;
   onScan?: () => void;
-  onUpdateClass: (updatedClass: ClassData) => void;
+  onUpdateClass: (updatedClass: ClassData, options?: { immediate?: boolean }) => void;
   onRequestAIConsent?: (featureName?: string) => Promise<boolean>;
   requireAIConsent?: (featureName?: string) => Promise<boolean>;
   hasAIConsent?: boolean;
@@ -110,6 +111,8 @@ export function FilesScreen({
   const insets = useSafeAreaInsets();
   const { bottomPadding, scrollIndicatorInsets } = useTabBottomPadding();
   const currentClass = classes[activeTab] || classes[0];
+  const currentClassRef = useRef(currentClass);
+  currentClassRef.current = currentClass;
   const classAccent = currentClass?.color || colors.maroon;
   const files = useMemo(() => currentClass?.files ?? EMPTY_FILES, [currentClass?.files]);
 
@@ -285,20 +288,30 @@ export function FilesScreen({
             });
             deleteNoteFiles(pathsToDelete);
 
-            updateCurrentClass((cls) => ({
-              ...cls,
-              files: cls.files.filter((f) => !selectedFileIds.includes(f.id)),
-              documents: Math.max(0, cls.documents - count),
-              units: cls.units.map((unit) => ({
+            const removedNoteIds: number[] = [];
+            updateCurrentClass((cls) => {
+              const updatedUnits = cls.units.map((unit) => ({
                 ...unit,
                 subUnits: unit.subUnits.map((sub) => ({
                   ...sub,
-                  notes: sub.notes.filter((note) =>
-                    !titlesToRemove.has(note.title) && !namesToRemove.has(note.title)
-                  ),
+                  notes: sub.notes.filter((note) => {
+                    const shouldRemove = titlesToRemove.has(note.title) || namesToRemove.has(note.title);
+                    if (shouldRemove) removedNoteIds.push(note.id);
+                    return !shouldRemove;
+                  }),
                 })),
-              })),
-            }));
+              }));
+              return {
+                ...cls,
+                files: cls.files.filter((f) => !selectedFileIds.includes(f.id)),
+                documents: Math.max(0, cls.documents - count),
+                units: updatedUnits,
+                deleted: withDeletedTombstones(cls, {
+                  files: selectedFileIds,
+                  notes: removedNoteIds,
+                }),
+              };
+            }, { immediate: true });
             setSelectedFileIds([]);
             setBatchMode(false);
             setStatus(`${count} file${count > 1 ? 's' : ''} and linked notes deleted.`);
@@ -395,9 +408,12 @@ export function FilesScreen({
     setTimeout(() => setActionStatus(''), 1600);
   };
 
-  const updateCurrentClass = (updater: (cls: ClassData) => ClassData) => {
-    if (!currentClass) return;
-    onUpdateClass(updater(currentClass));
+  const updateCurrentClass = (updater: (cls: ClassData) => ClassData, options?: { immediate?: boolean }) => {
+    const latest = currentClassRef.current;
+    if (!latest) return;
+    const next = updater(latest);
+    currentClassRef.current = next;
+    onUpdateClass(next, options);
   };
 
   const openMoveToUnit = () => {
@@ -651,21 +667,33 @@ export function FilesScreen({
             if (selectedFile.pageImages) pathsToDelete.push(...selectedFile.pageImages);
             deleteNoteFiles(pathsToDelete);
 
-            updateCurrentClass((cls) => ({
-              ...cls,
-              files: cls.files.filter((file) => file.id !== selectedFile.id),
-              documents: Math.max(0, cls.documents - 1),
-              units: cls.units.map((unit) => ({
+            const removedNoteIds: number[] = [];
+            const targetFileId = selectedFile.id;
+            const previewTitle = selectedFile.previewTitle;
+            const strippedName = selectedFile.name.replace(/\.[^/.]+$/, '');
+            updateCurrentClass((cls) => {
+              const updatedUnits = cls.units.map((unit) => ({
                 ...unit,
                 subUnits: unit.subUnits.map((sub) => ({
                   ...sub,
-                  notes: sub.notes.filter((note) =>
-                    note.title !== selectedFile.previewTitle &&
-                    note.title !== selectedFile.name.replace(/\.[^/.]+$/, '')
-                  ),
+                  notes: sub.notes.filter((note) => {
+                    const shouldRemove = note.title === previewTitle || note.title === strippedName;
+                    if (shouldRemove) removedNoteIds.push(note.id);
+                    return !shouldRemove;
+                  }),
                 })),
-              })),
-            }));
+              }));
+              return {
+                ...cls,
+                files: cls.files.filter((file) => file.id !== targetFileId),
+                documents: Math.max(0, cls.documents - 1),
+                units: updatedUnits,
+                deleted: withDeletedTombstones(cls, {
+                  files: [targetFileId],
+                  notes: removedNoteIds,
+                }),
+              };
+            }, { immediate: true });
             setSelectedFile(null);
             setStatus('File and linked notes deleted.');
             setShowMenuModal(false);

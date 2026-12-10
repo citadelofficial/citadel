@@ -18,6 +18,7 @@ import { select } from '../utils/haptics';
 import { supabase } from '../lib/supabase';
 import { askNotesWithAI, type AskNoteExcerpt } from '../lib/gemini';
 import { noteToPreviewSnippet } from '../lib/notePreview';
+import { normalizeTombstoneUnitTitle } from '../lib/classSync';
 import { useTabBottomPadding } from '../lib/activeTaskStore';
 import type { ClassData, FriendData } from '../types';
 
@@ -442,11 +443,18 @@ export function SearchScreen({
         targetClassId: string,
         targetClassName: string,
         sourceClass: ClassData,
-        options: { isOwnRow: boolean; peerFallback?: string; allowFileOpen: boolean; rowPrefix: string }
+        options: { isOwnRow: boolean; peerFallback?: string; allowFileOpen: boolean; rowPrefix: string },
+        tombstones?: ClassData['deleted'],
       ) => {
+        const deletedNoteSet = new Set(tombstones?.notes || []);
+        const deletedFileSet = new Set(tombstones?.files || []);
+        const deletedUnitSet = new Set((tombstones?.units || []).map(normalizeTombstoneUnitTitle));
+
         for (const unit of sourceClass.units || []) {
+          if (deletedUnitSet.has(normalizeTombstoneUnitTitle(unit.title))) continue;
           for (const sub of unit.subUnits || []) {
             for (const note of sub.notes || []) {
+              if (deletedNoteSet.has(note.id)) continue;
               const title = (note.title || '').trim() || sub.title || unit.title;
               const plainSnippet = stripMarkdown(note.content || '').slice(0, 80).toLowerCase();
               addCandidate({
@@ -463,6 +471,7 @@ export function SearchScreen({
         }
 
         for (const file of sourceClass.files || []) {
+          if (deletedFileSet.has(file.id)) continue;
           if (!file.previewText || !file.previewText.trim()) continue;
           const title = (file.previewTitle || file.name || '').trim() || 'Scanned Note';
           const plainSnippet = stripMarkdown(file.previewText).slice(0, 80).toLowerCase();
@@ -520,7 +529,7 @@ export function SearchScreen({
               peerFallback,
               allowFileOpen: false,
               rowPrefix: `peer-${rowIdx}`,
-            });
+            }, targetClass.deleted);
           });
         } catch {
           // Proceed with local class notes if remote query fails

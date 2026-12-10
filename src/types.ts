@@ -110,6 +110,13 @@ export interface ClassData {
   files: FileData[];
   units: UnitData[];
   apPracticeTests?: Quiz[];
+  deleted?: {
+    notes?: number[];
+    quizzes?: number[];
+    files?: (string | number)[];
+    apTests?: number[];
+    units?: string[];
+  };
   school?: string;
   teacher?: string;
   template?: 'math' | 'science' | 'history' | 'writing' | 'default';

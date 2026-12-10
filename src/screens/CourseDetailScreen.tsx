@@ -53,6 +53,7 @@ import { CLASS_TEMPLATES, buildAPUnits, pickClassTemplate, type ClassTemplateId 
 import { isCustomClassPhoto, resolveClassImage } from '../data/classImages';
 import { mergeNotesWithAI, extractTextFromImage, extractTextFromMultipleImages, generateQuizFromNotes, generateQuizHint, generateAPPracticeTest, generateAnswerExplanation, generateQuizAdvice, classifyNotesIntoUnits, cloneUnitsForClassification, placeClassifiedNoteInUnits, resolveClassifiedExistingTarget, generateClassSummary } from '../lib/gemini';
 import { uploadScanImage } from '../lib/storage';
+import { normalizeTombstoneUnitTitle, withDeletedTombstones } from '../lib/classSync';
 import { setActiveTask, updateActiveTask, clearActiveTask, useTabBottomPadding } from '../lib/activeTaskStore';
 import * as FileSystemLegacy from 'expo-file-system/legacy';
 import type { ClassData, FileData, SubUnitNote, UnitData, Quiz, QuizQuestion, QuizAttempt } from '../types';
@@ -60,7 +61,7 @@ import type { ClassData, FileData, SubUnitNote, UnitData, Quiz, QuizQuestion, Qu
 interface Props {
   classData: ClassData;
   onBack: () => void;
-  onUpdateClass: (updatedClass: ClassData) => void;
+  onUpdateClass: (updatedClass: ClassData, options?: { immediate?: boolean }) => void;
   onPersonOpen?: (name: string) => void;
   unitProgress: Record<string, boolean>;
   onUpdateProgress: (progress: Record<string, boolean>) => void;
@@ -1181,6 +1182,7 @@ export function CourseDetailScreen({
   };
 
   const deleteQuiz = (subUnitId: string, quizId: number) => {
+    const openUnitId = selectedUnitRef.current?.id ?? null;
     warning();
     Alert.alert('Delete Quiz', 'Remove this quiz? This cannot be undone.', [
       { text: 'Cancel', style: 'cancel' },
@@ -1188,14 +1190,31 @@ export function CourseDetailScreen({
         text: 'Delete',
         style: 'destructive',
         onPress: () => {
-          updateSelectedUnit((unit) => ({
-            ...unit,
-            subUnits: unit.subUnits.map((sub) =>
-              sub.id === subUnitId
-                ? { ...sub, quizzes: (sub.quizzes || []).filter((q) => q.id !== quizId) }
-                : sub
-            ),
-          }));
+          const current = classDataRef.current;
+          const updatedUnits = current.units.map((unit) =>
+            openUnitId === null || unit.id === openUnitId
+              ? {
+                  ...unit,
+                  subUnits: unit.subUnits.map((sub) =>
+                    sub.id === subUnitId
+                      ? { ...sub, quizzes: (sub.quizzes || []).filter((q) => q.id !== quizId) }
+                      : sub
+                  ),
+                }
+              : unit
+          );
+          const updated: ClassData = {
+            ...current,
+            units: updatedUnits,
+            deleted: withDeletedTombstones(current, { quizzes: [quizId] }),
+          };
+          classDataRef.current = updated;
+          onUpdateClass(updated, { immediate: true });
+          syncNotesToRegistry(updated);
+          if (selectedUnitRef.current && openUnitId !== null) {
+            const refreshed = updatedUnits.find((u) => u.id === openUnitId);
+            if (refreshed) setSelectedUnit(refreshed);
+          }
         },
       },
     ]);
@@ -1209,10 +1228,15 @@ export function CourseDetailScreen({
         text: 'Delete',
         style: 'destructive',
         onPress: () => {
-          onUpdateClass({
-            ...classData,
-            apPracticeTests: (classData.apPracticeTests || []).filter((quiz) => quiz.id !== quizId),
-          });
+          const current = classDataRef.current;
+          const updated: ClassData = {
+            ...current,
+            apPracticeTests: (current.apPracticeTests || []).filter((quiz) => quiz.id !== quizId),
+            deleted: withDeletedTombstones(current, { apTests: [quizId] }),
+          };
+          classDataRef.current = updated;
+          onUpdateClass(updated, { immediate: true });
+          syncNotesToRegistry(updated);
         },
       },
     ]);
@@ -1728,8 +1752,27 @@ export function CourseDetailScreen({
         text: 'Delete',
         style: 'destructive',
         onPress: () => {
-          updateClassUnits((units) => units.filter((unit) => unit.id !== unitId));
-          if (selectedUnit?.id === unitId) {
+          const current = classDataRef.current;
+          const targetUnit = current.units.find((unit) => unit.id === unitId);
+          const childNoteIds = targetUnit
+            ? targetUnit.subUnits.flatMap((s) => s.notes.map((n) => n.id))
+            : [];
+          const childQuizIds = targetUnit
+            ? targetUnit.subUnits.flatMap((s) => (s.quizzes || []).map((q) => q.id))
+            : [];
+          const updated: ClassData = {
+            ...current,
+            units: current.units.filter((unit) => unit.id !== unitId),
+            deleted: withDeletedTombstones(current, {
+              units: targetUnit ? [targetUnit.title] : [],
+              notes: childNoteIds,
+              quizzes: childQuizIds,
+            }),
+          };
+          classDataRef.current = updated;
+          onUpdateClass(updated, { immediate: true });
+          syncNotesToRegistry(updated);
+          if (selectedUnitRef.current?.id === unitId) {
             setSelectedUnit(null);
           }
         },
@@ -2116,25 +2159,62 @@ export function CourseDetailScreen({
         return;
       }
 
-      // Collect all remote class data from classmates
-      const remoteClasses: ClassData[] = [];
+      // Collect all remote class data from classmates along with peer user_id
+      const remoteEntries: { userId?: string; data: ClassData }[] = [];
       for (const row of data) {
         if (currentUserId && (row as any).user_id === currentUserId) continue;
         const rc = row.class_data as ClassData;
-        if (rc) remoteClasses.push(rc);
+        if (rc) remoteEntries.push({ userId: (row as any).user_id as string | undefined, data: rc });
       }
+      const remoteClasses = remoteEntries.map((entry) => entry.data);
 
-      if (remoteClasses.length === 0) {
+      if (remoteEntries.length === 0) {
         isSyncingRef.current = false;
         return;
       }
 
       let hasChanges = false;
 
+      // Collect local tombstones + author-deleted IDs reported by peers
+      const deletedNotes = new Set<number>(base.deleted?.notes || []);
+      const deletedQuizzes = new Set<number>(base.deleted?.quizzes || []);
+      const deletedFiles = new Set<string | number>(base.deleted?.files || []);
+      const deletedAPTests = new Set<number>(base.deleted?.apTests || []);
+      const deletedUnits = new Set<string>(
+        (base.deleted?.units || []).map(normalizeTombstoneUnitTitle)
+      );
+
+      const peerDeletedNotesByPeer = new Map<string, Set<number>>();
+      const peerDeletedQuizzesByPeer = new Map<string, Set<number>>();
+      const peerDeletedAPByPeer = new Map<string, Set<number>>();
+      for (const entry of remoteEntries) {
+        if (!entry.userId) continue;
+        if (entry.data.deleted?.notes?.length) {
+          peerDeletedNotesByPeer.set(entry.userId, new Set(entry.data.deleted.notes));
+        }
+        if (entry.data.deleted?.quizzes?.length) {
+          peerDeletedQuizzesByPeer.set(entry.userId, new Set(entry.data.deleted.quizzes));
+        }
+        if (entry.data.deleted?.apTests?.length) {
+          peerDeletedAPByPeer.set(entry.userId, new Set(entry.data.deleted.apTests));
+        }
+      }
+
+      const isAuthorDeletedNote = (note: { id: number; authorId?: string }) =>
+        Boolean(note.authorId && peerDeletedNotesByPeer.get(note.authorId)?.has(note.id));
+      const isAuthorDeletedQuiz = (quiz: { id: number; authorId?: string }) =>
+        Boolean(quiz.authorId && peerDeletedQuizzesByPeer.get(quiz.authorId)?.has(quiz.id));
+      const isAuthorDeletedAP = (quiz: { id: number; authorId?: string }) =>
+        Boolean(quiz.authorId && peerDeletedAPByPeer.get(quiz.authorId)?.has(quiz.id));
+
+      const newlyTombstonedNotes: number[] = [];
+      const newlyTombstonedQuizzes: number[] = [];
+      const newlyTombstonedAP: number[] = [];
+
       // ── 1. Merge units, sub-units, notes, and quizzes (deep copy so React state is never mutated in place) ──
       const peerAPFramework = getAPCourseFramework(base.title);
       const frameworkUnitTitles = peerAPFramework
-        ? new Set(peerAPFramework.units.map((u) => u.title.toLowerCase().trim()))
+        ? new Set(peerAPFramework.units.map((u) => normalizeTombstoneUnitTitle(u.title)))
         : null;
       const mergedUnits: UnitData[] = base.units.map((u) => ({
         ...u,
@@ -2144,17 +2224,50 @@ export function CourseDetailScreen({
           quizzes: s.quizzes ? s.quizzes.map((q) => ({ ...q })) : undefined,
         })),
       }));
-      const localUnitMap = new Map(mergedUnits.map((u) => [u.title.toLowerCase().trim(), u]));
 
-      for (const rc of remoteClasses) {
+      // Remove local items deleted by their original author
+      for (const unit of mergedUnits) {
+        for (const sub of unit.subUnits) {
+          const keptNotes = sub.notes.filter((n) => {
+            if (isAuthorDeletedNote(n as any)) {
+              deletedNotes.add(n.id);
+              newlyTombstonedNotes.push(n.id);
+              hasChanges = true;
+              return false;
+            }
+            return true;
+          });
+          sub.notes = keptNotes;
+
+          if (sub.quizzes && sub.quizzes.length > 0) {
+            sub.quizzes = sub.quizzes.filter((q) => {
+              if (isAuthorDeletedQuiz(q as any)) {
+                deletedQuizzes.add(q.id);
+                newlyTombstonedQuizzes.push(q.id);
+                hasChanges = true;
+                return false;
+              }
+              return true;
+            });
+          }
+        }
+      }
+
+      const localUnitMap = new Map(mergedUnits.map((u) => [normalizeTombstoneUnitTitle(u.title), u]));
+
+      for (const entry of remoteEntries) {
+        const rc = entry.data;
         if (!rc.units) continue;
         for (const remoteUnit of rc.units) {
-          const localKey = remoteUnit.title.toLowerCase().trim();
+          const localKey = normalizeTombstoneUnitTitle(remoteUnit.title);
+          if (deletedUnits.has(localKey)) continue;
           const localUnit = localUnitMap.get(localKey);
 
           if (!localUnit) {
             const remoteHasContent = (remoteUnit.subUnits || []).some(
-              (s) => (s.notes && s.notes.length > 0) || (s.quizzes && s.quizzes.length > 0)
+              (s) =>
+                (s.notes && s.notes.some((n) => !deletedNotes.has(n.id) && !isAuthorDeletedNote(n as any))) ||
+                (s.quizzes && s.quizzes.some((q) => q.status === 'ready' && !deletedQuizzes.has(q.id) && !isAuthorDeletedQuiz(q as any)))
             );
             if (frameworkUnitTitles && !remoteHasContent && !frameworkUnitTitles.has(localKey)) {
               continue;
@@ -2167,10 +2280,12 @@ export function CourseDetailScreen({
               subUnits: (remoteUnit.subUnits || []).map((s, idx) => ({
                 ...s,
                 id: `${newUnitId}.${idx + 1}`,
-                notes: (s.notes || []).map((n) => ({ ...n })),
+                notes: (s.notes || [])
+                  .filter((n) => !deletedNotes.has(n.id) && !isAuthorDeletedNote(n as any))
+                  .map((n) => ({ ...n })),
                 quizzes: s.quizzes
                   ? s.quizzes
-                      .filter((q) => q.status === 'ready')
+                      .filter((q) => q.status === 'ready' && !deletedQuizzes.has(q.id) && !isAuthorDeletedQuiz(q as any))
                       .map((q) => ({ ...q, score: undefined, scoreHistory: [] }))
                   : undefined,
               })),
@@ -2197,10 +2312,12 @@ export function CourseDetailScreen({
               const newSub: UnitData['subUnits'][number] = {
                 ...remoteSub,
                 id: remoteSub.id.startsWith(`${localUnit.id}.`) && !existingSubIds.has(remoteSub.id) ? remoteSub.id : safeSubId,
-                notes: (remoteSub.notes || []).map((n) => ({ ...n })),
+                notes: (remoteSub.notes || [])
+                  .filter((n) => !deletedNotes.has(n.id) && !isAuthorDeletedNote(n as any))
+                  .map((n) => ({ ...n })),
                 quizzes: remoteSub.quizzes
                   ? remoteSub.quizzes
-                      .filter((q) => q.status === 'ready')
+                      .filter((q) => q.status === 'ready' && !deletedQuizzes.has(q.id) && !isAuthorDeletedQuiz(q as any))
                       .map((q) => ({ ...q, score: undefined, scoreHistory: [] }))
                   : undefined,
               };
@@ -2214,6 +2331,7 @@ export function CourseDetailScreen({
             // Merge notes into existing sub-unit
             const localNoteIds = new Set(localSub.notes.map((n) => n.id));
             for (const rn of remoteSub.notes) {
+              if (deletedNotes.has(rn.id) || isAuthorDeletedNote(rn as any)) continue;
               if (!localNoteIds.has(rn.id)) {
                 localSub.notes.push({ ...rn });
                 localNoteIds.add(rn.id);
@@ -2226,6 +2344,7 @@ export function CourseDetailScreen({
               if (!localSub.quizzes) localSub.quizzes = [];
               const localQuizIds = new Set(localSub.quizzes.map((q) => q.id));
               for (const rq of remoteSub.quizzes) {
+                if (deletedQuizzes.has(rq.id) || isAuthorDeletedQuiz(rq as any)) continue;
                 if (!localQuizIds.has(rq.id) && rq.status === 'ready') {
                   localSub.quizzes.push({ ...rq, score: undefined, scoreHistory: [] });
                   localQuizIds.add(rq.id);
@@ -2243,6 +2362,7 @@ export function CourseDetailScreen({
       for (const rc of remoteClasses) {
         if (!rc.files) continue;
         for (const rf of rc.files) {
+          if (deletedFiles.has(rf.id)) continue;
           if (!localFileIds.has(rf.id)) {
             mergedFiles.push({ ...rf });
             localFileIds.add(rf.id);
@@ -2252,11 +2372,22 @@ export function CourseDetailScreen({
       }
 
       // ── 3. Merge AP practice tests ──
-      const localAPIds = new Set((base.apPracticeTests || []).map((t) => t.id));
-      const mergedAP = (base.apPracticeTests || []).map((t) => ({ ...t }));
+      const mergedAP = (base.apPracticeTests || [])
+        .filter((t) => {
+          if (isAuthorDeletedAP(t as any)) {
+            deletedAPTests.add(t.id);
+            newlyTombstonedAP.push(t.id);
+            hasChanges = true;
+            return false;
+          }
+          return true;
+        })
+        .map((t) => ({ ...t }));
+      const localAPIds = new Set(mergedAP.map((t) => t.id));
       for (const rc of remoteClasses) {
         if (!rc.apPracticeTests) continue;
         for (const rt of rc.apPracticeTests) {
+          if (deletedAPTests.has(rt.id) || isAuthorDeletedAP(rt as any)) continue;
           if (!localAPIds.has(rt.id) && rt.status === 'ready') {
             mergedAP.push({ ...rt, score: undefined, scoreHistory: [] });
             localAPIds.add(rt.id);
@@ -2277,11 +2408,20 @@ export function CourseDetailScreen({
       }
 
       if (hasChanges || base.classmates !== totalMembers || classmateNames.size !== (base.classmateNames || []).length) {
+        const nextDeleted =
+          newlyTombstonedNotes.length > 0 || newlyTombstonedQuizzes.length > 0 || newlyTombstonedAP.length > 0
+            ? withDeletedTombstones(base, {
+                ...(newlyTombstonedNotes.length > 0 ? { notes: newlyTombstonedNotes } : {}),
+                ...(newlyTombstonedQuizzes.length > 0 ? { quizzes: newlyTombstonedQuizzes } : {}),
+                ...(newlyTombstonedAP.length > 0 ? { apTests: newlyTombstonedAP } : {}),
+              })
+            : base.deleted;
         onUpdateClass({
           ...base,
           units: mergedUnits,
           files: mergedFiles,
           apPracticeTests: mergedAP,
+          deleted: nextDeleted,
           classmates: totalMembers,
           classmateNames: Array.from(classmateNames),
         });
@@ -2679,6 +2819,8 @@ export function CourseDetailScreen({
 
   const deleteNote = () => {
     if (!activeNote || !selectedUnit) return;
+    const targetNoteId = activeNote.note.id;
+    const openUnitId = selectedUnit.id;
     warning();
     Alert.alert(
       'Delete Note',
@@ -2689,13 +2831,30 @@ export function CourseDetailScreen({
           text: 'Delete',
           style: 'destructive',
           onPress: () => {
-            updateSelectedUnit((unit) => ({
-              ...unit,
-              subUnits: unit.subUnits.map((sub) => ({
-                ...sub,
-                notes: sub.notes.filter((note) => note.id !== activeNote.note.id),
-              })),
-            }));
+            const current = classDataRef.current;
+            const updatedUnits = current.units.map((unit) =>
+              unit.id === openUnitId
+                ? {
+                    ...unit,
+                    subUnits: unit.subUnits.map((sub) => ({
+                      ...sub,
+                      notes: sub.notes.filter((note) => note.id !== targetNoteId),
+                    })),
+                  }
+                : unit
+            );
+            const updated: ClassData = {
+              ...current,
+              units: updatedUnits,
+              deleted: withDeletedTombstones(current, { notes: [targetNoteId] }),
+            };
+            classDataRef.current = updated;
+            onUpdateClass(updated, { immediate: true });
+            syncNotesToRegistry(updated);
+            if (selectedUnitRef.current?.id === openUnitId) {
+              const refreshed = updatedUnits.find((u) => u.id === openUnitId);
+              if (refreshed) setSelectedUnit(refreshed);
+            }
             setActiveNote(null);
           },
         },
