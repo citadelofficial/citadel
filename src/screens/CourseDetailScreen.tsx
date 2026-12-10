@@ -394,6 +394,7 @@ export function CourseDetailScreen({
     if (!scanPickerUnitId && scanNewUnitTitle.trim()) {
       const existingUnits = updatedClass.units;
       const newUnitId = existingUnits.length > 0 ? Math.max(...existingUnits.map((u) => u.id)) + 1 : 1;
+      const nowIso = new Date().toISOString();
       const newUnit: UnitData = {
         id: newUnitId,
         title: scanNewUnitTitle.trim(),
@@ -402,13 +403,14 @@ export function CourseDetailScreen({
         examDate: 'TBD',
         daysLeft: 0,
         subUnits: [
-          { id: `${newUnitId}.1`, title: `${newUnitId}.1`, notes: [{ id: Date.now() + 1, title: pendingScanNote.title, author: userName || 'You', date: formatToday(), pages: 1, content: pendingScanNote.content }] },
+          { id: `${newUnitId}.1`, title: `${newUnitId}.1`, notes: [{ id: Date.now() + 1, title: pendingScanNote.title, author: userName || 'You', updatedAt: nowIso, date: formatToday(), pages: 1, content: pendingScanNote.content }] },
           { id: `${newUnitId}.2`, title: `${newUnitId}.2`, notes: [] },
           { id: `${newUnitId}.3`, title: `${newUnitId}.3`, notes: [] },
         ],
       };
       updatedClass = { ...updatedClass, units: [...updatedClass.units, newUnit] };
     } else if (scanPickerUnitId && scanPickerSubUnitId) {
+      const nowIso = new Date().toISOString();
       // Add to existing unit/subunit
       updatedClass = {
         ...updatedClass,
@@ -420,7 +422,7 @@ export function CourseDetailScreen({
                 sub.id === scanPickerSubUnitId
                   ? {
                     ...sub,
-                    notes: [...sub.notes, { id: Date.now() + 1, title: pendingScanNote.title, author: userName || 'You', date: formatToday(), pages: 1, content: pendingScanNote.content }],
+                    notes: [...sub.notes, { id: Date.now() + 1, title: pendingScanNote.title, author: userName || 'You', updatedAt: nowIso, date: formatToday(), pages: 1, content: pendingScanNote.content }],
                   }
                   : sub
               ),
@@ -708,6 +710,7 @@ export function CourseDetailScreen({
       id: quizId,
       title: 'Generating quiz…',
       questions: count,
+      updatedAt: new Date().toISOString(),
       date: formatToday(),
       status: 'generating',
     };
@@ -787,6 +790,7 @@ export function CourseDetailScreen({
         const updatedEntry = updateQuizById(quizId, (q) => ({
           ...q,
           title: result.title,
+          updatedAt: new Date().toISOString(),
           status: 'ready' as const,
           questions: result.questions.length,
           questionData: result.questions.map((rq) => ({
@@ -928,6 +932,7 @@ export function CourseDetailScreen({
       id: Date.now(),
       title: result.title || `AP Practice: ${classData.title}`,
       questions: result.questions.length,
+      updatedAt: new Date().toISOString(),
       date: formatToday(),
       type: 'ap-practice',
       status: 'ready',
@@ -1168,7 +1173,7 @@ export function CourseDetailScreen({
             ...sub,
             quizzes: (sub.quizzes || []).map((q) =>
               q.id === editingQuizId
-                ? { ...q, title: quizTitle.trim(), questions: parseInt(quizQuestionCount) || 5 }
+                ? { ...q, title: quizTitle.trim(), questions: parseInt(quizQuestionCount) || 5, updatedAt: new Date().toISOString() }
                 : q
             ),
           }
@@ -1603,6 +1608,7 @@ export function CourseDetailScreen({
           id: Date.now() + cls.noteIndex + 1000,
           title: noteTitle,
           author: userName || 'You',
+          updatedAt: new Date().toISOString(),
           date: dateStr,
           pages: 1,
           content: ocrNote.content,
@@ -1633,7 +1639,7 @@ export function CourseDetailScreen({
           updatedUnits,
           initialUnitCount,
           { noteIndex: i, unitIndex: null, subUnitIndex: null, isNewUnit: false, suggestedNoteTitle: noteTitle },
-          { id: Date.now() + i + 1000, title: noteTitle, author: userName || 'You', date: dateStr, pages: 1, content: ocrNote.content },
+          { id: Date.now() + i + 1000, title: noteTitle, author: userName || 'You', updatedAt: new Date().toISOString(), date: dateStr, pages: 1, content: ocrNote.content },
         );
         results.push({ noteTitle, unitTitle: placed.unitTitle, isNew: placed.isNew });
       }
@@ -2070,6 +2076,7 @@ export function CourseDetailScreen({
                       id: Date.now() + 1,
                       title: noteTitle,
                       author: userName || 'You',
+                      updatedAt: new Date().toISOString(),
                       date: formatToday(),
                       pages: scannedNotePages.length,
                       content: noteContent,
@@ -2328,14 +2335,30 @@ export function CourseDetailScreen({
               continue;
             }
 
-            // Merge notes into existing sub-unit
-            const localNoteIds = new Set(localSub.notes.map((n) => n.id));
+            // Merge notes into existing sub-unit (and accept newer edits from original author)
+            const parseTimestampMs = (iso?: string) => {
+              if (!iso) return 0;
+              const ms = Date.parse(iso);
+              return Number.isFinite(ms) ? ms : 0;
+            };
+            const localNoteIndexMap = new Map(localSub.notes.map((n, idx) => [n.id, idx]));
             for (const rn of remoteSub.notes) {
               if (deletedNotes.has(rn.id) || isAuthorDeletedNote(rn as any)) continue;
-              if (!localNoteIds.has(rn.id)) {
+              const existingIdx = localNoteIndexMap.get(rn.id);
+              if (existingIdx === undefined) {
+                localNoteIndexMap.set(rn.id, localSub.notes.length);
                 localSub.notes.push({ ...rn });
-                localNoteIds.add(rn.id);
                 hasChanges = true;
+              } else {
+                const localNote = localSub.notes[existingIdx];
+                const expectedAuthorId =
+                  (localNote as { authorId?: string }).authorId ??
+                  (rn as { authorId?: string }).authorId;
+                const peerIsAuthor = Boolean(entry.userId && expectedAuthorId && entry.userId === expectedAuthorId);
+                if (peerIsAuthor && parseTimestampMs(rn.updatedAt) > parseTimestampMs(localNote.updatedAt)) {
+                  localSub.notes[existingIdx] = { ...rn };
+                  hasChanges = true;
+                }
               }
             }
 
@@ -2542,6 +2565,7 @@ export function CourseDetailScreen({
                     id: Date.now(),
                     title,
                     author: newNoteAuthor.trim() || userName || 'You',
+                    updatedAt: new Date().toISOString(),
                     date: formatToday(),
                     pages: sourcePages,
                     content,
@@ -2689,6 +2713,7 @@ export function CourseDetailScreen({
               id: Date.now(),
               title: result.title,
               author: 'Citadel AI',
+              updatedAt: new Date().toISOString(),
               date: formatToday(),
               pages: 1,
               content: result.content,
@@ -2795,22 +2820,34 @@ export function CourseDetailScreen({
     if (!activeNote || !selectedUnit) return;
     const newTitle = editNoteTitle.trim() || activeNote.note.title;
     const newContent = editNoteContent.trim() || activeNote.note.content;
+    const editedAt = new Date().toISOString();
 
-    updateSelectedUnit((unit) => ({
-      ...unit,
-      subUnits: unit.subUnits.map((sub) => ({
-        ...sub,
-        notes: sub.notes.map((note) =>
-          note.id === activeNote.note.id
-            ? { ...note, title: newTitle, content: newContent }
-            : note
-        ),
-      })),
-    }));
+    const current = classDataRef.current;
+    const updatedUnits = current.units.map((unit) =>
+      unit.id === selectedUnit.id
+        ? {
+            ...unit,
+            subUnits: unit.subUnits.map((sub) => ({
+              ...sub,
+              notes: sub.notes.map((note) =>
+                note.id === activeNote.note.id
+                  ? { ...note, title: newTitle, content: newContent, updatedAt: editedAt }
+                  : note
+              ),
+            })),
+          }
+        : unit
+    );
+    const updatedClass = { ...current, units: updatedUnits };
+    classDataRef.current = updatedClass;
+    onUpdateClass(updatedClass);
+    syncNotesToRegistry(updatedClass);
+    const refreshed = updatedUnits.find((u) => u.id === selectedUnit.id);
+    if (refreshed) setSelectedUnit(refreshed);
 
     setActiveNote({
       ...activeNote,
-      note: { ...activeNote.note, title: newTitle, content: newContent },
+      note: { ...activeNote.note, title: newTitle, content: newContent, updatedAt: editedAt },
     });
     setIsEditingNote(false);
     setNoteActionStatus('Note updated.');

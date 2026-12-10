@@ -43,6 +43,7 @@ export interface SubUnitNote {
   id: number;
   title: string;
   author: string;
+  updatedAt?: string;
   date: string;
   pages: number;
   content: string;
@@ -70,6 +71,7 @@ export interface Quiz {
   id: number;
   title: string;
   questions: number;
+  updatedAt?: string;
   score?: number; // best score for current user (percentage 0-100)
   date: string;
   type?: 'quiz' | 'ap-practice';

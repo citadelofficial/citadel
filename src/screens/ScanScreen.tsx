@@ -686,6 +686,7 @@ export function ScanScreen({
           id: Date.now() + cls.noteIndex + 1000,
           title: noteTitle,
           author: userName || 'You',
+          updatedAt: new Date().toISOString(),
           date: dateStr,
           pages: 1,
           content: ocrNote.content,
@@ -718,7 +719,7 @@ export function ScanScreen({
           updatedUnits,
           initialUnitCount,
           { noteIndex: i, unitIndex: null, subUnitIndex: null, isNewUnit: false, suggestedNoteTitle: noteTitle },
-          { id: Date.now() + i + 1000, title: noteTitle, author: userName || 'You', date: dateStr, pages: 1, content: ocrNote.content },
+          { id: Date.now() + i + 1000, title: noteTitle, author: userName || 'You', updatedAt: new Date().toISOString(), date: dateStr, pages: 1, content: ocrNote.content },
         );
         results.push({ noteTitle, unitTitle: placed.unitTitle, isNew: placed.isNew });
       }
