@@ -201,6 +201,8 @@ export default function App() {
   const removeActionOccurredRef = useRef(false);
   const saveClassesRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const removedCodesRef = useRef<Set<string>>(new Set());
+  const syncedClassSigRef = useRef<Map<string, string>>(new Map());
+  const registeredCodesSessionRef = useRef<Set<string>>(new Set());
 
   const resetOnboardingState = useCallback((incrementKey = true) => {
     AsyncStorage.multiRemove([
@@ -1168,48 +1170,77 @@ export default function App() {
     }
   }, [session?.user?.id]);
 
+  const computeClassSyncSignature = (cls: ClassData): string => {
+    const serialized = JSON.stringify(cls);
+    let hash = 0;
+    for (let i = 0; i < serialized.length; i += 1) {
+      hash = (Math.imul(31, hash) + serialized.charCodeAt(i)) | 0;
+    }
+    return `${serialized.length}:${hash >>> 0}`;
+  };
+
   // Sync class codes via RPC so other users can join by code without direct registry table access
   const syncClassCodes = async (userId: string, classesData: ClassData[]) => {
-    try {
-      // 1. Register public metadata via security-definer RPC (first registrant keeps ownership)
-      for (const cls of classesData) {
-        const normalized = normalizeClassCode(cls.classCode || '');
-        if (!normalized || removedCodesRef.current.has(normalized)) continue;
+    for (const cls of classesData) {
+      const normalized = normalizeClassCode(cls.classCode || '');
+      if (!normalized || removedCodesRef.current.has(normalized)) continue;
 
-        const { data: registeredCode } = await supabase.rpc('register_class_code', {
-          p_code: cls.classCode,
-          p_title: cls.title,
-          p_block: cls.block,
-          p_teacher: cls.teacher || '',
-          p_school: cls.school || '',
-        });
+      const sig = computeClassSyncSignature(cls);
+      if (syncedClassSigRef.current.get(normalized) === sig) continue;
 
-        // Stop if this class was removed while register_class_code was in flight
-        // or if the server matched an existing class with a different code.
-        if (removedCodesRef.current.has(normalized)) continue;
-        if (
-          typeof registeredCode === 'string' &&
-          registeredCode.trim() &&
-          normalizeClassCode(registeredCode) !== normalized
-        ) {
-          continue;
+      try {
+        // 1. Register & join once per code per app session
+        if (!registeredCodesSessionRef.current.has(normalized)) {
+          const { data: registeredCode, error: regError } = await supabase.rpc('register_class_code', {
+            p_code: cls.classCode,
+            p_title: cls.title,
+            p_block: cls.block,
+            p_teacher: cls.teacher || '',
+            p_school: cls.school || '',
+          });
+          if (regError) {
+            console.error(`[Sync] register_class_code failed for ${normalized}:`, regError);
+            continue;
+          }
+
+          // Stop if this class was removed while register_class_code was in flight
+          // or if the server matched an existing class with a different code.
+          if (removedCodesRef.current.has(normalized)) continue;
+          if (
+            typeof registeredCode === 'string' &&
+            registeredCode.trim() &&
+            normalizeClassCode(registeredCode) !== normalized
+          ) {
+            continue;
+          }
+
+          const { error: joinError } = await supabase.rpc('join_class', { code: normalized });
+          if (joinError) {
+            console.error(`[Sync] join_class failed for ${normalized}:`, joinError);
+            continue;
+          }
+
+          registeredCodesSessionRef.current.add(normalized);
         }
-
-        // Ensure user is in class_members
-        await supabase.rpc('join_class', { code: normalized });
 
         if (removedCodesRef.current.has(normalized)) continue;
 
         // 2. Sync full notes & units to class_notes (restricted to verified class members)
-        await supabase
+        const { error: upsertError } = await supabase
           .from('class_notes')
           .upsert(
             { class_code: normalized, user_id: userId, class_data: cls, updated_at: new Date().toISOString() },
             { onConflict: 'class_code,user_id' }
           );
+        if (upsertError) {
+          console.error(`[Sync] class_notes upsert failed for ${normalized}:`, upsertError);
+          continue;
+        }
+
+        syncedClassSigRef.current.set(normalized, sig);
+      } catch (e) {
+        console.error(`[Sync] Error syncing class ${normalized}:`, e);
       }
-    } catch (e) {
-      console.log('Error syncing class codes and notes:', e);
     }
   };
 
@@ -1966,6 +1997,8 @@ export default function App() {
     const normalized = target?.classCode ? normalizeClassCode(target.classCode) : '';
     if (normalized) {
       removedCodesRef.current.add(normalized);
+      syncedClassSigRef.current.delete(normalized);
+      registeredCodesSessionRef.current.delete(normalized);
     }
     setClasses((prev) => prev.filter((c) => c.id !== id));
     invalidateAddClassSchoolCache();
@@ -2155,6 +2188,8 @@ export default function App() {
     pendingClassesSaveRef.current = false;
     immediateClassesSaveRef.current = false;
     removedCodesRef.current.clear();
+    syncedClassSigRef.current.clear();
+    registeredCodesSessionRef.current.clear();
     aiDeclinedThisSessionRef.current = false;
 
     await signOutFromGoogle().catch(() => {});
